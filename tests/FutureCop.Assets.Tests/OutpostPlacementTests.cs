@@ -8,7 +8,7 @@ using Xunit;
 namespace FutureCop.Assets.Tests;
 
 /// <summary>
-/// Todo 250: the captured type-0x24 outpost family of CONFT.MIS. Retail spawns the pair through
+/// Captured-tower symptom: the captured type-0x24 outpost family of CONFT.MIS. Retail spawns the pair through
 /// gInitObjectFromDef (func_8002C584): the type-11 child part from aRSL entry 1 at the record
 /// position with the tACT +0x46 yaw (<c>gInitType11Entity.c:139-148,170-180</c>), then the
 /// outpost object itself on that part's vertex 0 under the tACT +0x38 heading
@@ -18,7 +18,7 @@ public sealed class OutpostPlacementTests
 {
     private const string Conft = "PA/CONFT.MIS";
 
-    /// <summary>CONFT type-0x24 record the capture tests use (todo 120, todo 230).</summary>
+    /// <summary>CONFT type-0x24 record the capture tests use (the odd-turret report, todo 230).</summary>
     private const int Outpost113 = 113;
 
     private sealed record RecordedTriangle(
@@ -148,6 +148,8 @@ public sealed class OutpostPlacementTests
         Assert.Equal(platformBasis, parentPose.W);
 
         // Hold the walker next to the outpost so the pair is in view, and freeze texture flipbooks.
+        // Pin the controlled caller camera (fixture inspection of outpost placement, not chase-spring settling).
+        scene.UseOrbitElevationAndBoomForTests = true;
         scene.TextureAnimationsDisabled = true;
         var walker = scene.Walker!;
         (walker.X, walker.Y, walker.Z) = (outpost.X + 0x2000, outpost.Y, outpost.Z);
@@ -169,7 +171,7 @@ public sealed class OutpostPlacementTests
         foreach (var triangle in expectedPlatform.Concat(expectedShaft))
             Assert.Contains(triangle, sink.Textured);
 
-        // The pre-250 placement - the platform unrotated at the record origin - is not drawn: its
+        // The old placement - the platform unrotated at the record origin - is not drawn: its
         // origin is 510 units too low. The shaft's own +0x46 yaw is invisible in the raster because
         // model 32 is symmetric under a quarter turn, which is why only the platform carries a
         // negative here; the shaft's positive check above still pins its position.
@@ -190,7 +192,7 @@ public sealed class OutpostPlacementTests
     }
 
     /// <summary>
-    /// Data census for the "they do not turn and do not fire" half of todo 250, not executed
+    /// Data census for the "they do not turn and do not fire" half of the captured-tower symptom, not executed
     /// behaviour: every shipped type-0x24 record carries nothing retail could act on.
     /// <para>
     /// Turning: tACT +0x38 seeds both the heading (obj+0xEC) and the yaw (obj+0xF2,

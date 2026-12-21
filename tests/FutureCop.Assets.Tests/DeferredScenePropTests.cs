@@ -453,6 +453,10 @@ public sealed class DeferredScenePropTests
     public void ConftModel62Nodes_MatchRetailComposedCameraSpaceAndProjectedRender()
     {
         var scene = new LevelScene(Mission());
+        // Record-driven camera: controlled caller cameras (0 deg / 90 deg via the record yaw) against the QEMU
+        // C oracle - restore the caller elevation and boom through the attribution switch (record
+        // yaw kept), see the HK test above.
+        scene.UseOrbitElevationAndBoomForTests = true;
         scene.EnableObjectives();
         var props = scene.ObjectRegistry.SceneProps;
 
@@ -543,6 +547,11 @@ public sealed class DeferredScenePropTests
     public void HkNonPadType96Nodes_MatchRetailBasisAndComposedCameraSpace()
     {
         var scene = new LevelScene(HkMission());
+        // Record-driven camera: this test pins the composition path against the QEMU C oracle under its
+        // controlled caller camera; once a record exists the drawn view takes elevation and boom
+        // from the record, so the attribution switch restores the caller elevation and boom
+        // (the record yaw still drives, as before the record-driven camera).
+        scene.UseOrbitElevationAndBoomForTests = true;
         scene.EnableObjectives();
         var props = scene.ObjectRegistry.SceneProps;
 
@@ -591,6 +600,9 @@ public sealed class DeferredScenePropTests
     {
         string mis = Path.Combine(LevelTerrainTests.FindDisc()!, "CW", "M2C.MIS");
         var scene = new LevelScene(mis);
+        // Record-driven camera: controlled caller camera against the QEMU C oracle - restore the caller
+        // elevation and boom through the attribution switch (record yaw kept), see the HK test.
+        scene.UseOrbitElevationAndBoomForTests = true;
         scene.EnableObjectives();
         var prop284 = scene.ObjectRegistry.PlacedProps.Single(p => p.Id == 284);
 
@@ -839,6 +851,10 @@ public sealed class DeferredScenePropTests
     private static SignGeometry SubmittedSignGeometry(LevelScene scene, SpawnedCsacUnit sign)
     {
         var camera = new LevelCamera(0.0, 20.0, 0x1200);
+        // Record-driven camera: controlled caller camera for the submitted-pixel pins; with a live record the
+        // drawn view takes elevation and boom from the record, so the attribution switch restores
+        // the caller elevation and boom (record yaw kept, as before the record-driven camera).
+        scene.UseOrbitElevationAndBoomForTests = true;
         scene.AttachWalker(new MechBody { X = sign.X, Y = sign.Y, Z = sign.Z - 2500, Form = 0 });
         var previousSink = scene.Sink;
         int runtimeId = sign.RuntimeId;

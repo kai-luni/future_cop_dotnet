@@ -126,6 +126,18 @@ public sealed class ChaseCameraState
     /// <summary>Active camera eye (<c>gCamera-&gt;eye</c> at <c>+0x7C/+0x80/+0x84</c>, <c>gSetCameraPosition.c:54</c>).</summary>
     public (int X, int Y, int Z) Eye { get; private set; }
 
+    /// <summary>
+    /// Active camera eye before the two shake <c>gVectorMulAdd</c> displacements
+    /// (<c>gUpdateChaseCamera.c:513-533</c>); equals <see cref="Eye"/> when no shake ran.
+    /// </summary>
+    public (int X, int Y, int Z) UnshakenEye { get; private set; }
+
+    /// <summary>
+    /// Row-major 16.16 camera rotation <c>gCamera-&gt;rotation</c> (<c>+0x58..+0x78</c>, built by
+    /// <c>gBuildRotationMatrix(CameraYaw, CameraPitch, 0)</c> inside <c>gSetCameraRotation</c>).
+    /// </summary>
+    public ReadOnlySpan<int> Rotation => _rotation;
+
     /// <summary>Spring-eased follow height (<c>info+0xD4</c>, <c>gSpringFollowHeight.c:44-89</c>).</summary>
     public int FollowHeight { get; private set; }
 
@@ -260,6 +272,7 @@ public sealed class ChaseCameraState
         CameraYaw = 0;
         CameraPitch = 0;
         Eye = default;
+        UnshakenEye = default;
         FollowHeight = 0;
         Zoom = 0;
         _followAccum = 0;
@@ -274,15 +287,22 @@ public sealed class ChaseCameraState
 
     /// <summary>
     /// Initializes the chase camera at player spawn (<c>gResetActorAndPlaceView</c>,
-    /// <c>src/game/gameplay-ai/gResetActorAndPlaceView.c:237-289</c>).
+    /// <c>src/game/gameplay-ai/gResetActorAndPlaceView.c:237-289</c>). Retail clears the
+    /// form-change progress word (<c>state+0xBC</c>) to 0 before the spawn eye call
+    /// (<c>gResetActorAndPlaceView.c:241,278-281</c>), so the spawn eye always passes
+    /// <c>gComputeCameraEye</c>'s <c>arg8</c> height bias 0; the hover value 0x10000 is written
+    /// only afterwards by <c>gResetCompoundEntityAnimation.c:127-129</c>, called at the end of
+    /// <c>gInitPlayerUnit</c>. <paramref name="heightBias"/> remains for callers that place a
+    /// camera outside the retail spawn path.
     /// </summary>
-    public void PlaceAtSpawn(int posX, int posY, int posZ, int heading)
+    public void PlaceAtSpawn(int posX, int posY, int posZ, int heading, int heightBias = 0)
     {
         Reset();
         var entry = ViewPresetTable[PresetIndices[0][1]];
         int yaw = unchecked(heading + entry.Yaw);
         Eye = ComputeCameraEye(posX, posY, posZ, heading, yaw, entry.Pitch, entry.Distance,
-            entry.OffsetX, entry.OffsetY, entry.OffsetZ, zoom: 0, heightBias: 0);
+            entry.OffsetX, entry.OffsetY, entry.OffsetZ, zoom: 0, heightBias: heightBias);
+        UnshakenEye = Eye;
         SetCameraRotation(yaw, entry.Pitch);
         _offsetX = entry.OffsetX;
         _offsetY = entry.OffsetY;
@@ -295,8 +315,11 @@ public sealed class ChaseCameraState
     /// <summary>
     /// Updates the camera transform for one frame (<c>gUpdateChaseCamera</c>,
     /// <c>src/game/gpu-2d-hud/gUpdateChaseCamera.c:249-564</c>): spring follow height, sight-line
-    /// fallback, yaw/pitch smoothing, offset lerp, <c>gComputeCameraEye</c>,
-    /// <c>gSetCameraRotation</c>, zoom shift, shake jitter, and <c>gSetCameraPosition</c>.
+    /// fallback, yaw/pitch smoothing, offset lerp, <c>gComputeCameraEye</c> with
+    /// <paramref name="heightBias"/> (<c>info-&gt;distance</c> / <c>state+0xBC</c> /
+    /// <c>MechBody.Progress</c>, <c>gUpdateChaseCamera.c:371,399,418,511</c>,
+    /// <c>gPlaceCameraFromPreset.c:79-81</c>), <c>gSetCameraRotation</c>, zoom shift, shake jitter,
+    /// and <c>gSetCameraPosition</c>.
     /// </summary>
     public void StepTransform(
         int posX,
@@ -305,7 +328,8 @@ public sealed class ChaseCameraState
         (int X, int Y, int Z) aimPoint,
         int heading,
         int elapsed,
-        LevelMap? map = null)
+        LevelMap? map = null,
+        int heightBias = 0)
     {
         int speed = unchecked(elapsed + _halfTickAccum) >> 1;
         _halfTickAccum = unchecked(elapsed + _halfTickAccum) & 1;
@@ -337,9 +361,10 @@ public sealed class ChaseCameraState
         if ((flags & 4) != 0 && map is not null)
         {
             var probe = ViewPresetTable[indices[_currentSlot]];
+            // gUpdateChaseCamera.c:371: arg8 = info->distance (state+0xBC / MechBody.Progress).
             var testEye = ComputeCameraEye(posX, followY, posZ, heading,
                 unchecked(heading + probe.Yaw), probe.Pitch, probe.Distance,
-                probe.OffsetX, probe.OffsetY, probe.OffsetZ, Zoom, heightBias: 0);
+                probe.OffsetX, probe.OffsetY, probe.OffsetZ, Zoom, heightBias);
             int blocked = TestCameraSightLine(map, aimPoint, testEye);
             if (blocked != 0 || _currentSlot != 1)
             {
@@ -350,9 +375,10 @@ public sealed class ChaseCameraState
                     if (_currentSlot != 1)
                     {
                         var primary = ViewPresetTable[indices[1]];
+                        // gUpdateChaseCamera.c:399: arg8 = info->distance (state+0xBC / MechBody.Progress).
                         var primaryEye = ComputeCameraEye(posX, followY, posZ, heading,
                             unchecked(heading + primary.Yaw), primary.Pitch, primary.Distance,
-                            primary.OffsetX, primary.OffsetY, primary.OffsetZ, Zoom, heightBias: 0);
+                            primary.OffsetX, primary.OffsetY, primary.OffsetZ, Zoom, heightBias);
                         if (TestCameraSightLine(map, aimPoint, primaryEye) == 0)
                         {
                             blocked = 0;
@@ -365,9 +391,10 @@ public sealed class ChaseCameraState
                         _nextSlot++;
                         if (indices[_nextSlot] < 0) _nextSlot = 2;
                         var candidate = ViewPresetTable[indices[_nextSlot]];
+                        // gUpdateChaseCamera.c:418: arg8 = info->distance (state+0xBC / MechBody.Progress).
                         var candidateEye = ComputeCameraEye(posX, followY, posZ, heading,
                             unchecked(heading + candidate.Yaw), candidate.Pitch, candidate.Distance,
-                            candidate.OffsetX, candidate.OffsetY, candidate.OffsetZ, Zoom, heightBias: 0);
+                            candidate.OffsetX, candidate.OffsetY, candidate.OffsetZ, Zoom, heightBias);
                         if (TestCameraSightLine(map, aimPoint, candidateEye) == 0)
                             _currentSlot = _nextSlot;
                         else
@@ -435,10 +462,12 @@ public sealed class ChaseCameraState
             _offsetZ = unchecked(_offsetZ + MechMath.Fmul(dz, offsetRate));
         }
 
+        // gUpdateChaseCamera.c:511: arg8 = info->distance (state+0xBC / MechBody.Progress).
         var eye = ComputeCameraEye(posX, followY, posZ, heading, yaw, pitch, distance,
-            _offsetX, _offsetY, _offsetZ, Zoom, heightBias: 0);
+            _offsetX, _offsetY, _offsetZ, Zoom, heightBias);
         SetCameraRotation(yaw, pitch);
         eye = VectorMulAdd(eye, _rotation[6], _rotation[7], _rotation[8], unchecked(Zoom << 7));
+        UnshakenEye = eye;
         // The shake draws both func_80019668 values right here, inside the camera update
         // (gUpdateChaseCamera.c:516-533, called from gUpdatePlayerEntity.c:292), so they take their
         // place in the primary stream in frame order. The renderer reuses the stored pair.

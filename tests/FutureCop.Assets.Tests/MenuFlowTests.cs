@@ -287,7 +287,7 @@ public class MenuFlowTests
         }
     }
 
-    // Todo 309: shipped Crime War negative-heading rows (M3A, OV, M1A1, M4A1) and Precinct Assault
+    // Negative-heading start: shipped Crime War negative-heading rows (M3A, OV, M1A1, M4A1) and Precinct Assault
     // 2P HK.MIS start both players through the production menu path with retail hover initialization
     // (gResetActorAndPlaceView.c:209-219, gResetCompoundEntityAnimation.c:127-142, gInitPlayerUnit.c).
     [RetailFact]
@@ -298,7 +298,9 @@ public class MenuFlowTests
             (true, 1, "m3a", 18, -4096, 346, -4096),
             (true, 3, "ov", 19, -1024, 52, -1024),
             (true, 4, "m1a1", 1, -3072, 303, -3072),
-            (true, 7, "m4a1", 288, -2048, 1, -2048),
+            // gInitPlayerUnit.c:176-189 uses the signed preference before the first free slot:
+            // M4A1 record 288 requests slot 1, and record 1 requests slot 0.
+            (true, 7, "m4a1", 1, -2048, 288, -2048),
             (false, 2, "hk", 12, -3072, 16, -1024),
         };
         var frame = new byte[640 * 480 * 4];

@@ -6,7 +6,7 @@ using Xunit;
 namespace FutureCop.Assets.Tests;
 
 /// <summary>
-/// Todo 252: the two downstream passes of the kind-0xF projectile that todo 97 carried, driven from the
+/// Weapon visual/effect passes: the two downstream passes of the kind-0xF projectile that todo 97 carried, driven from the
 /// shipped static lob (id 0x22, action 0x05) through the production frame
 /// (pad -&gt; LevelScene.AdvanceSoloFrame -&gt; LevelWeapons.AdvanceKind15).
 /// <list type="bullet">

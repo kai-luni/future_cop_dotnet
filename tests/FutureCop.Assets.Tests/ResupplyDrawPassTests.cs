@@ -8,7 +8,7 @@ using Xunit;
 namespace FutureCop.Assets.Tests;
 
 /// <summary>
-/// Todo 259: message 3 of the type-32 resupply pad (<c>gHandleResupplyEntity.c:87-96</c>, func_80030960).
+/// Resupply 0x80000 invulnerability binding: message 3 of the type-32 resupply pad (<c>gHandleResupplyEntity.c:87-96</c>, func_80030960).
 /// The fallback of <c>:100</c> submits the pad's own <c>obj+0x28</c> model in every state through
 /// <c>gSubmitModelWithUvOffset(object, 1)</c> (<c>asm/us/main.s:32267-32272</c>); only states 2 and 5
 /// also submit the second instance at <c>obj+0xD4</c> (<c>:88</c>), with the spin matrix of
@@ -34,7 +34,7 @@ public sealed class ResupplyDrawPassTests
     /// The first shipped type-32 record of the mission, spawned into the live level at its own
     /// archive placement with the mech standing on it.
     /// </summary>
-    private static Pad StartPad(Func<int, Model?>? resolveModel = null)
+    private static Pad StartPad()
     {
         string path = RetailMissions.Find(Mission)!;
         var scene = new LevelScene(path);
@@ -46,10 +46,10 @@ public sealed class ResupplyDrawPassTests
         // third entry as the second instance, and every shipped type-32 record carries both.
         Assert.NotEqual(0, record.Model());
         Assert.Equal("Cobj", record.Resources[2].Type);
-        var pad = ResupplyActorLoader.SpawnRecord(record, scene.Entities!, resolveModel ?? scene.ModelById,
-            (x, z, rank) => LevelGround.PlacementHeight(scene.Map, x, z, rank) ?? 0,
-            scene.PrimaryRandom.Next, () => scene.ResupplyWriter, scene.ResupplyCellFor);
-        Assert.NotNull(pad);
+        // gLoadActorChunk already spawned this record in the archive walk; do not spawn a second
+        // copy at the same coordinates, whose message-3 submissions would double the draw counts.
+        var pad = Assert.Single(scene.Entities!.Units.OfType<ResupplyActorEntity>()
+            .Where(p => p.Record.Container == EntityContainer.Cact && p.RecordId == record.Id));
         Assert.Equal(record.X, pad.X);
         Assert.Equal(record.Z, pad.Z);
         scene.AttachWalker(new MechBody { X = pad.X, Y = pad.Y, Z = pad.Z, Form = 0 });
@@ -120,7 +120,7 @@ public sealed class ResupplyDrawPassTests
         Assert.True(second > 0, "the second instance would queue nothing in any state");
         // :100: every state but 2 and 5 submits the obj+0x28 model alone.
         Assert.Equal(main, level.ResupplyPadPrimitives);
-        var submission = Assert.Single(level.DrawnResupplyModels);
+        var submission = Assert.Single(level.DrawnResupplyModels.Where(s => s.RecordId == pad.Record.Id));
         Assert.False(submission.Second);
         Assert.Equal(pad.Record.Id, submission.RecordId);
         Assert.Equal(pad.Record.Model(), submission.Model.Id);
@@ -157,8 +157,9 @@ public sealed class ResupplyDrawPassTests
         Assert.Equal(main + second, level.ResupplyPadPrimitives);
         // The instance is the obj+0xD4 model at the spell-written obj+0xD8 matrix, the obj+0x12C
         // frame and the obj+0xFC point, in the C's order after the base submission (:90-96).
-        Assert.Equal(2, level.DrawnResupplyModels.Count);
-        var instance = level.DrawnResupplyModels[1];
+        var submissions = level.DrawnResupplyModels.Where(s => s.RecordId == pad.Record.Id).ToArray();
+        Assert.Equal(2, submissions.Length);
+        var instance = submissions[1];
         Assert.True(instance.Second);
         Assert.Equal(entity.SecondModel!.Id, instance.Model.Id);
         Assert.Equal(entity.SecondFrame, instance.Frame);

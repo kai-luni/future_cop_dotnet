@@ -26,6 +26,8 @@ public sealed class MisFile
     public IReadOnlyList<int> SectionOffsets { get; }
     public IReadOnlyList<Model> Models { get; }
     public IReadOnlyList<PlayerActor> PlayerActors { get; }
+    /// <summary>Assigned player slots, including gaps between occupied slots.</summary>
+    public IReadOnlyDictionary<int, PlayerActor> PlayerSlots { get; }
 
     private static readonly uint CobjTag = ChunkReader.TagValue("Cobj");
     private static readonly uint CtrlTag = ChunkReader.TagValue("CTRL");
@@ -37,12 +39,13 @@ public sealed class MisFile
         _data = File.ReadAllBytes(path);
         SectionOffsets = ReadSections();
         Models = ReadModels();
-        PlayerActors = ReadPlayerActors();
+        PlayerSlots = ReadPlayerActors();
+        PlayerActors = PlayerSlots.OrderBy(pair => pair.Key).Select(pair => pair.Value).ToArray();
     }
 
-    private IReadOnlyList<PlayerActor> ReadPlayerActors()
+    private IReadOnlyDictionary<int, PlayerActor> ReadPlayerActors()
     {
-        var actors = new List<PlayerActor>();
+        var slots = new SortedDictionary<int, PlayerActor>();
         uint tact = ChunkReader.TagValue("tACT"), lsra = ChunkReader.TagValue("aRSL");
         for (int p = 0; p + 12 <= _data.Length; p += 4)
         {
@@ -71,9 +74,21 @@ public sealed class MisFile
                     unchecked((sbyte)spawn[0x26]),
                     BinaryPrimitives.ReadUInt16LittleEndian(spawn[0x18..])) };
             }
-            actors.Add(actor);
+            // gInitPlayerUnit.c:176-189: prefer the signed byte at spawn +0x27 when free;
+            // -1 or an occupied preference takes the first vacant slot. Missing spawn data
+            // has no preference and remains in archive order.
+            int preferred = length >= 0x30 ? unchecked((sbyte)_data[p + 0x2f]) : -1;
+            if (preferred < -1)
+                throw new InvalidDataException($"Actor {id} has invalid preferred player slot {preferred}");
+            int slot = preferred;
+            if (slot == -1 || slots.ContainsKey(slot))
+            {
+                slot = 0;
+                while (slots.ContainsKey(slot)) slot++;
+            }
+            slots.Add(slot, actor);
         }
-        return actors;
+        return slots;
     }
 
     private IReadOnlyList<int> ReadSections()

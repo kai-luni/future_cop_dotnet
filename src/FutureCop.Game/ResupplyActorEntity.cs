@@ -82,12 +82,12 @@ public sealed record ResupplyCell(
 /// obj+0xD4, at the spin matrix of :205 and the frame of :198 (see
 /// <see cref="DrawsSecondInstance"/>). The flag word of :91-95 - bit 0x2000000, the darkened part
 /// mode of gDrawModelInstanceParts.c:73-81 - is not carried by the port's face walk, which has no
-/// colour-mode input (todo 259, Open).
+/// colour-mode input (resupply-binding residual).
 /// </para>
 /// <para>
 /// <b>Not modelled.</b> The +0xA0 word of the owner's control block (:174, :187): written after a
 /// payout on a type-1 owner and never read anywhere in the decompilation, so the port does not
-/// write it (todo 259, Open).
+/// write it (resupply-binding residual).
 /// </para>
 /// </remarks>
 public sealed class ResupplyActorEntity : LiveEntity, ICsacNodeId
@@ -159,14 +159,14 @@ public sealed class ResupplyActorEntity : LiveEntity, ICsacNodeId
     }
 
     /// <summary>
-    /// Builds the pad of one <c>Cact</c> type-32 record: the message-2 initializer func_800302E8 at
-    /// load time, as <see cref="CactType11Entity"/> does for its own handler.
+    /// Builds the pad of a <c>Cact</c> or <c>Csac</c> type-32 record using the message-2
+    /// initializer func_800302E8.
     /// </summary>
     /// <param name="record">The mission record.</param>
     /// <param name="resolveModel">Cobj lookup of the record's aRSL model id.</param>
     /// <param name="querySurfaceHeight">func_80067684: ground height under x/z for a terrain rank.</param>
     /// <param name="nextRandom">The mission generator the clip flags of func_80044B34 consume.</param>
-    /// <returns>The pad, or null when the record is not a modelled type-32 Cact record.</returns>
+    /// <returns>The pad, or null when the record is not a modelled type-32 Cact or Csac record.</returns>
     public static ResupplyActorEntity? Create(EntityRecord record, Func<int, Model?> resolveModel,
         Func<int, int, int, int> querySurfaceHeight, Func<int> nextRandom)
     {
@@ -174,7 +174,7 @@ public sealed class ResupplyActorEntity : LiveEntity, ICsacNodeId
         ArgumentNullException.ThrowIfNull(resolveModel);
         ArgumentNullException.ThrowIfNull(querySurfaceHeight);
         ArgumentNullException.ThrowIfNull(nextRandom);
-        if (record is not { Container: EntityContainer.Cact, Type: EntityType, Source.Length: >= 0x36 })
+        if (record is not { Container: EntityContainer.Cact or EntityContainer.Csac, Type: EntityType, Source.Length: >= 0x36 })
             return null;
         // func_800302E8:145 reads self->model unconditionally (func_80010234 on model +0x34).
         if (resolveModel(record.Model()) is not { } model) return null;
@@ -220,7 +220,7 @@ public sealed class ResupplyActorEntity : LiveEntity, ICsacNodeId
         return hasPoint ? PlayerAssembly.Point(model, 0, 0, new Gte.Mat(pad.Basis, pad.X, pad.Y, pad.Z)) : null;
     }
 
-    /// <summary>Original <c>Cact</c> mission record.</summary>
+    /// <summary>Original <c>Cact</c> or <c>Csac</c> mission record.</summary>
     public EntityRecord Record { get; }
 
     /// <summary>The record's first Cobj (<c>obj +0x28</c>).</summary>
@@ -621,12 +621,12 @@ public static class ResupplyActorLoader
     public static ResupplyActorEntity? SpawnRecord(EntityRecord record, EntityWorld world,
         Func<int, Model?> resolveModel, Func<int, int, int, int> querySurfaceHeight,
         Func<int> nextRandom, Func<ResupplyWrite?>? sink,
-        Func<PlayerResupplyState, ResupplyCell?>? cellSink = null)
+        Func<PlayerResupplyState, ResupplyCell?>? cellSink = null, bool targetable = false)
     {
         ArgumentNullException.ThrowIfNull(world);
         var pad = ResupplyActorEntity.Create(record, resolveModel, querySurfaceHeight, nextRandom);
         if (pad is null) return null;
-        world.Spawn(pad);
+        world.Spawn(pad, targetable);
         pad.Sink = sink;
         pad.CellSink = cellSink;
         return pad;

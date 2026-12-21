@@ -42,7 +42,17 @@ public sealed record WeaponEffectSpawn(
 {
     internal WeaponRibbonEmitter? RibbonEmitter { get; init; }
     internal PeriodicParticleEmitter? PeriodicEmitter { get; init; }
+    /// <summary>Todo 313: the ported kind-0x5D light object (func_80040E60) of the requested record.</summary>
+    internal LightObjectEffect? LightObject { get; init; }
+    /// <summary>Todo 313: the D_8009F784 light nodes this spawn's func_80040734 requests materialized.</summary>
+    internal List<ParticleLight>? LightNodes { get; init; }
 }
+
+/// <summary>
+/// Todo 313: one gEmitObjectBeamSegment (func_800596C4) emission - the firing side, the world
+/// from/to points and the D_8009AF94 color word gDrawBeamQuad receives at descriptor +0x10.
+/// </summary>
+internal readonly record struct BeamSegment(int Side, (int X, int Y, int Z) From, (int X, int Y, int Z) To, uint ColorWord);
 
 /// <summary>
 /// The player's fire path inside a level: which button fires which slot, where the shot starts and
@@ -198,6 +208,31 @@ public sealed class LevelWeapons
     /// (gInitEmitterParticle.c:270-272, gSpawnParticleLight.c:85-107).
     /// </summary>
     public List<ParticleLight> ParticleLights { get; } = new();
+
+    /// <summary>
+    /// Todo 313: the D_8009F784 light nodes of kind-0x5D light objects (func_80040E60) spawned
+    /// through <see cref="SpawnEffect"/>, materialized from their func_80040734 requests
+    /// (gSpawnLightForEffect). Tracked separately from <see cref="ParticleLights"/> because that
+    /// list is the emitter-particle path (gSpawnParticleLight) pinned by its own tests; retail
+    /// allocates both from the one D_8009F784 pool (gSpawnDynamicLightNode.c, func_80049C38).
+    /// Data coverage only: the port has no map-lighting renderer, so no pixels come from these.
+    /// </summary>
+    public List<ParticleLight> LightObjectNodes { get; } = new();
+
+    /// <summary>
+    /// Todo 313: the control +0x2FC word (state-&gt;part of func_800596C4). The type-0x0A branch of
+    /// gBeamPartUpdate stores the firing side s7 here (gBeamPartUpdate.c:407-408),
+    /// gUpdatePlayerEntity clears it to -1 every frame (gUpdatePlayerEntity.c:209), and the player
+    /// draw handler reads it to emit the gDrawBeamQuad segment (gDrawGlowDiscEffect.c:316).
+    /// </summary>
+    internal int BeamControlPart { get; private set; } = -1;
+
+    /// <summary>
+    /// Clears the control <c>+0x2FC</c> word to <c>-1</c> (<c>gUpdatePlayerEntity.c:209</c>).
+    /// Called every frame for each player entity independent of the dead/respawn poll gate so a
+    /// laser fired on the death frame cannot leave a stale segment for the respawn frame.
+    /// </summary>
+    internal void ResetBeamControlPart() => BeamControlPart = -1;
 
     /// <summary>
     /// The beam geometry of the live beams, rebuilt by every <see cref="AdvanceBeams"/> call from
@@ -379,6 +414,11 @@ public sealed class LevelWeapons
         ArgumentNullException.ThrowIfNull(parts);
         _lastBody = body;
         _lastParts = parts;
+        // gUpdatePlayerEntity.c:209: the control +0x2FC word is reset to -1 at the top of the
+        // player update, before any slot is read, so the beam segment of gDrawGlowDiscEffect.c:316
+        // exists only on frames whose own gBeamPartUpdate call stored a side. LevelScene also calls
+        // ResetBeamControlPart every frame independent of the dead/respawn poll gate.
+        ResetBeamControlPart();
         Slots.AdvanceTimers(delta);
 
         // func_80055E10:61: a locked control block returns before any slot is read, so a paused or
@@ -1389,6 +1429,13 @@ public sealed class LevelWeapons
             if (BeamGroundMap is { } ground) beam.ClipToGround(ground);
             _beamTracers[beam] = BeamGeometry.Tracer(beam, Random());
         }
+        else if (half.Action == 0x0A)
+        {
+            // gBeamPartUpdate.c:407-408: the type-0x0A branch stores the firing side s7 at the
+            // control +0x2FC word; the player draw handler reads it the same frame
+            // (gDrawGlowDiscEffect.c:316 -> func_800596C4) and emits the beam segment.
+            BeamControlPart = beamSide;
+        }
         Beams.Add(beam);
 
         Slots.Cycles[slot] = state.Cycle;
@@ -1578,6 +1625,37 @@ public sealed class LevelWeapons
     }
 
     /// <summary>
+    /// Todo 313: func_800596C4 gEmitObjectBeamSegment, called from the player draw path like
+    /// gDrawGlowDiscEffect.c:316. Reads the control +0x2FC word (<see cref="BeamControlPart"/>)
+    /// and returns null when negative; otherwise transforms vertex 0 of the arm instance
+    /// state + 0x178 + side * 76 (<see cref="Muzzle"/>), offsets the end point by the instance's
+    /// +0x1C/+0x20/+0x24 words written as <c>(w &lt;&lt; 4) &gt;&gt; 8</c> per axis, and picks
+    /// D_8009AF94[func_80019668() % 3] for the descriptor's +0x10 word.
+    /// </summary>
+    /// <remarks>
+    /// The instance +0x1C/+0x20/+0x24 words are the third column of its rotation matrix:
+    /// func_80010750 loads the coord block column-major (block word [3c+r] = M[r][c], confirmed
+    /// against the retail asm of func_80010750 and func_80017668), which is the port's
+    /// <see cref="Gte.Mat.W"/> layout, so the words are W[6], W[7], W[8] - the arm instance's own
+    /// Z axis, the direction the laser segment extends along.
+    /// </remarks>
+    internal BeamSegment? EmitBeamSegment()
+    {
+        int side = BeamControlPart;
+        if (side < 0 || _lastBody is not { } body || _lastParts is not { } parts)
+            return null;
+        var arm = ArmMatrix(body, parts, side);
+        var from = Muzzle(body, parts, side);
+        var to = (unchecked(from.X + ((arm.W[6] << 4) >> 8)),
+            unchecked(from.Y + ((arm.W[7] << 4) >> 8)),
+            unchecked(from.Z + ((arm.W[8] << 4) >> 8)));
+        // gEmitObjectBeamSegment.c:86 draws from func_80019668 (the shared primary stream) during
+        // rendering; like retail, this assumes a 1:1 render-to-simulation frame cadence.
+        uint color = BeamGeometry.BeamSparkColorTable[(int)(Random() % 3u)];
+        return new BeamSegment(side, from, to, color);
+    }
+
+    /// <summary>
     /// Advances every live projectile by <paramref name="frames"/> 60 Hz frames of slowed retail time
     /// (<see cref="RetailClock.TicksPerFrame"/> / <see cref="ShotSlowMotion"/> ticks each) and drops
     /// the expired ones.
@@ -1678,8 +1756,11 @@ public sealed class LevelWeapons
             if (_beamTracers.TryGetValue(beam, out var tracer))
                 BeamPrimitives.Add(tracer);
         }
-        // 0x0A only stores s7 at b->unk2FC (:408) and 0x0E only attaches its arm sprite below:
-        // neither emits beam geometry, so no line and no primitive is produced for them.
+        // 0x0A stores s7 at the control +0x2FC word in the shot's own gBeamPartUpdate call
+        // (gBeamPartUpdate.c:407-408, ported in <see cref="FireBeam"/> as
+        // <see cref="BeamControlPart"/>); the segment itself is emitted from the player draw path
+        // (func_800596C4 via gDrawGlowDiscEffect.c:316), not here, and 0x0E only attaches its arm
+        // sprite below: neither emits geometry into <see cref="BeamPrimitives"/>.
 
         bool fp = beam.ClippedToGround || beam.HitEntityThisFrame;
         // Impact effect, gBeamPartUpdate.c:424-429: column s3->unk1A (def + 0x1A) at the far end
@@ -1764,8 +1845,38 @@ public sealed class LevelWeapons
         // gSpawnObjectFromTable.c:347-351 / gApplySpawnTypeFlags.c:38-44: periodic emitters are
         // constructed solely through SpawnFactory so cell flags and row-1 bits apply in retail order.
         PeriodicParticleEmitter? periodicEmitter = _created.Count > 0 ? _created[0].PeriodicEmitter : null;
+        // Todo 313: kind-0x5D light objects (func_80040E60) of the requested record and its child
+        // chain (gSpawnObjectFromTable.c:500) get their constructor and their func_80040734 light
+        // request; each request materializes as a D_8009F784 node in <see cref="LightObjectNodes"/>.
+        // The negative-angle randomization draw of gSpawnDynamicLightNode.c is not reproduced (the
+        // node's angle is data only - the port has no map-lighting renderer - and the draw would
+        // shift the shared mission Prng stream); the raw request word is kept instead.
+        LightObjectEffect? lightObject = null;
+        List<ParticleLight>? lightNodes = null;
+        foreach (var created in _created)
+        {
+            if (created.Record.Kind != LightObjectEffect.SpawnKind) continue;
+            var light = new LightObjectEffect(created.Record);
+            var request = light.BuildLightRequest((x, y, z));
+            var node = new ParticleLight
+            {
+                X = x, Y = y, Z = z,
+                Red = request.Red, Green = request.Green, Blue = request.Blue,
+                Radius = request.Width << 4,
+                Angle = request.Angle,
+                Kind = (byte)request.Kind,
+                Lifetime = -1,
+            };
+            LightObjectNodes.Add(node);
+            (lightNodes ??= new List<ParticleLight>()).Add(node);
+            if (created.Depth == 0) lightObject = light;
+        }
         EffectSpawns.Add(new WeaponEffectSpawn(column, record.Kind, 1, paramWord, lifetimeTicks,
-            x, y, z, anchorShot, armSide, nearPlayer) { RibbonEmitter = emitter, PeriodicEmitter = periodicEmitter });
+            x, y, z, anchorShot, armSide, nearPlayer)
+        {
+            RibbonEmitter = emitter, PeriodicEmitter = periodicEmitter,
+            LightObject = lightObject, LightNodes = lightNodes,
+        });
     }
 
     /// <summary>
@@ -1898,6 +2009,19 @@ public sealed class LevelWeapons
     }
 
     /// <summary>
+    /// Todo 313: removes the effect spawn at <paramref name="i"/> and releases the D_8009F784
+    /// light nodes its kind-0x5D objects materialized (gHandleLightObjectMsg.c:77-83 message 10
+    /// frees the light with the object).
+    /// </summary>
+    private void RemoveEffectSpawnAt(int i)
+    {
+        if (EffectSpawns[i].LightNodes is { } nodes)
+            foreach (var node in nodes)
+                LightObjectNodes.Remove(node);
+        EffectSpawns.RemoveAt(i);
+    }
+
+    /// <summary>
     /// Ages the effect spawns by one 60 Hz frame of retail ticks: shot-anchored entries follow their
     /// projectile and die with it, the rest after their <see cref="WeaponEffectSpawn.LifetimeTicks"/>.
     /// </summary>
@@ -1910,7 +2034,7 @@ public sealed class LevelWeapons
             if (e.AnchorShot is { } shot)
             {
                 if (!Shots.Contains(shot))
-                    EffectSpawns.RemoveAt(i);
+                    RemoveEffectSpawnAt(i);
                 else
                     EffectSpawns[i] = e with { X = shot.X, Y = shot.Y, Z = shot.Z };
                 continue;
@@ -1918,7 +2042,7 @@ public sealed class LevelWeapons
             var aged = e with { Age = e.Age + RetailClock.TicksPerFrame };
             if (ReferenceEquals(e, _attachedEffect)) _attachedEffect = aged;
             if (aged.Age > aged.LifetimeTicks)
-                EffectSpawns.RemoveAt(i);
+                RemoveEffectSpawnAt(i);
             else
                 EffectSpawns[i] = aged;
         }
@@ -1940,7 +2064,7 @@ public sealed class LevelWeapons
                     : (effect.X, effect.Y, effect.Z);
             bool retired = shot is null ? effect.Age + step > effect.LifetimeTicks : !Shots.Contains(shot);
             if (!emitter.Advance(step, position, retired, ground))
-                EffectSpawns.RemoveAt(i);
+                RemoveEffectSpawnAt(i);
             else
                 EffectSpawns[i] = effect with { Age = effect.Age + step, X = position.Item1,
                     Y = position.Item2, Z = position.Item3 };
@@ -1994,13 +2118,13 @@ public sealed class LevelWeapons
                     : null;
                 if (!emitter.AdvanceFrame(step, standalonePool, groundHeight))
                 {
-                    EffectSpawns.RemoveAt(i);
+                    RemoveEffectSpawnAt(i);
                     continue;
                 }
             }
 
             if (emitter.IsRetired || emitter.IsFreed)
-                EffectSpawns.RemoveAt(i);
+                RemoveEffectSpawnAt(i);
         }
     }
 

@@ -135,7 +135,7 @@ public sealed class RailMoverGroundRegistrationTests
     }
 
     /// <summary>
-    /// Todo 253 open item 1: the shipped <c>Cact</c> class-5 records (types 5/26/28) have a loader
+    /// Todo 253: the shipped <c>Cact</c> class-5 records (types 5/20/26/28) have a loader
     /// again. The production archive walk of <see cref="LevelScene"/> dispatches every one of them to
     /// <see cref="CactClassFiveLoader"/>, whose message-2 arm is
     /// <c>gHandleType5Entity</c> -&gt; <c>gInitRailMoverEntity</c> (<c>800382B4.c</c>
@@ -158,7 +158,7 @@ public sealed class RailMoverGroundRegistrationTests
         var loaded = scene.Entities!.Units.OfType<CactClassFiveEntity>().ToList();
 
         // The walk is the producer: one live entity per shipped record, none dropped, none invented.
-        Assert.Equal(27, expected.Count);
+        Assert.Equal(33, expected.Count);
         Assert.Equal(expected.Count, loaded.Count);
         Assert.Equal(expected.Select(r => r.Id), loaded.OrderBy(e => e.RuntimeId).Select(e => e.RecordId));
 

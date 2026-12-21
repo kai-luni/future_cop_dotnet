@@ -18,6 +18,82 @@ Port the guarded cooperative selector and consume its transition in MenuFlow. Re
 - The first request names `cwrules.wve` (retail executable string); re-entry clears the pending movie without requesting it again. A non-3 selector leaves state unchanged. Exercise the live menu and show the old index filter fails the test.
 
 ## Status
+Delivered in pkg 1223 (task/1223-270); the residual criteria in Open remain open.
+
+PARTIAL — 2026-12-20, base `d122c97`, branch `task/1223-270`: the gPlayMovieClip audio/timing
+guards and the front-end clip audio mixing are ported. `tools/FcMainMenu/MenuFlow.cs` carries the
+guard state and logic where the test project reaches it: `FrameTickCounter` (D_8009FA2C, :186; +5 per
+front-end frame in `AdvanceFrontEnd` :1399 per gFrameCallback.c:60, and +5 per waited movie vblank via
+`AdvanceMovieWaitFrame` :194), `IdleDeadline` (D_8009F870, :202), `OverlayDelay` (D_8009F874, :209,
+initialized -1 like gSetupFrontEndMenus.c:153), `AudioPlaybackEnabled`/`AudioPlaybackEnabledChanged`
+(:216,:223) and the new `FrameTickMovieClock` (:1643) — an IMovieAudioClock decorator that adds the
++5 on each clock `Wait()` (the demux deadline spin of gMovieStreamDemux.c:185-187 calls gVSyncWait(0)
+per pass, one vblank each) and delegates the audio transport calls so the chunks keep flowing to the
+mixer. `PlayPendingMovie` (:676) now runs the retail sequence of gPlayMovieClip.c:44-59 around the
+clip: save the counter and `SetAudioPlaybackEnabled(false)` (:45) before the draw, play, then
+`SetAudioPlaybackEnabled(true)` (:57), `OverlayDelay = -1` (:58) and `IdleDeadline += FrameTickCounter
+- start` (:59), in that order; the disable halts the attached front-end mixer (`StopAll`,
+gSoundHaltAllVoices(0)) and raises the event, the enable only raises it (retail restarts the stream,
+not the halted effect voices). `tools/FcMainMenu/Program.cs`: the boot transport (`BootMovieAudio`,
+renamed `MovieAudio` :164) now lives for the whole session instead of being disposed after the boot
+block, and both the boot sequence and `flow.FrontEndMovies` play through one
+`FrameTickMovieClock(flow, movieAudio.Clock)` (:55) — the front-end clips' audio chunks are mixed
+through the SoundMixer voice-22/23 pw-play transport instead of only counted, and the
+`StopwatchMovieClock` pacing is gone (todo 286 decision extended: without the transport the movies
+are skipped, not stopwatch-paced). `MenuAudio` gained `SetPlaybackEnabled` (:309): the
+`AudioPlaybackEnabledChanged` handler (:78) halts the music stream while a clip plays (silence to the
+pipe, voices already stopped by MenuFlow) and resumes it at its current position after — the C
+evidence (gSetAudioPlaybackEnabled.c:31-39) does not show a rewind, so none is invented. New file
+`tests/FutureCop.Assets.Tests/FrontEndMovieGuardTests.cs` (class `FrontEndMovieGuardTests`, 5 tests:
+3 `[Fact]`s + 2 `[RetailFact]`s) drives the live menu path: guard ordering/values around a missing
+resource (disable before the draw opens, re-enable after it closes, :58/:59 still pending at the
+re-enable), per-frame +5, a synthetic audio-only clip whose chunks reach a real `SoundMixer` at their
+file offsets, the shipped cwrules.wve with a deterministic clock (1303 frames, 326 au00/au01 chunks,
+1302 waits, idle deadline + 5 x waits, gMovieAudioStart once between the first and second present per
+gMovieStreamDemux.c:178-181) and the same clip through the real mixer transport with a hot mixing
+consumer (326 chunks at their retail offsets, `TotalMovieChunksReceived` 326).
+
+Filtered Retail-required results at this base (test-project build exit 0, 26 warnings; FcMainMenu
+build exit 0, 3 warnings / 0 errors; every filter ran with `FC_REQUIRE_RETAIL=1`,
+`FC_RETAIL_DISC=$PWD/build/disc/files`, `FUTURECOP_SLUS=$PWD/build/disc/files/SLUS_007.39` and
+`--no-build -m:1`; counts are Failed/Passed/Skipped):
+
+| `FullyQualifiedName~` filter | exit | F / P / S |
+| --- | --- | --- |
+| `FrontEndMovieGuardTests` | 0 | 0 / 5 / 0 |
+| `MenuFlowTests` | 0 | 0 / 76 / 0 |
+| `FrontEndMovieTests` | 0 | 0 / 5 / 0 |
+| `FrontEndBackdropPictureTests` | 0 | 0 / 13 / 0 |
+| `FrontEndBackdropPanelMappingTests` | 0 | 0 / 18 / 0 |
+| `BootIntroMovieTests` | 0 | 0 / 5 / 0 |
+| `MovieAudioTests` | 0 | 0 / 10 / 0 |
+
+Mutation witness (each armed on `tools/FcMainMenu/MenuFlow.cs`, forced
+`dotnet build tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj -m:1 --no-incremental` exit 0,
+then `FullyQualifiedName~FrontEndMovieGuardTests` red, restored byte-identically from a pre-mutation
+copy — the work was uncommitted, so `git checkout --` was not usable — sha256 before and after every
+restore `5eabde51a20f1db4309a7f6cbe5f322364f2509dd0973f5204470d6105dd8761`, final rebuild exit 0 and
+rerun exit 0, 0 failed / 5 passed / 0 skipped):
+
+| mutation | red result (F / P / S) |
+| --- | --- |
+| `SetAudioPlaybackEnabled(false);` commented out (:45 disable) | 2 / 3 / 0 |
+| `SetAudioPlaybackEnabled(true);` commented out (:57 re-enable) | 2 / 3 / 0 |
+| `OverlayDelay = -1;` → `OverlayDelay = 0;` (:58) | 2 / 3 / 0 |
+| `IdleDeadline += FrameTickCounter - start;` → `+= 0;` (:59) | 1 / 4 / 0 |
+| `AdvanceMovieWaitFrame()` body emptied (wait-tick +5) | 1 / 4 / 0 |
+| `FrameTickMovieClock.PushAudio/PushSplitAudio` delegation emptied | 3 / 2 / 0 |
+| `FrameTickCounter += FrameTickStep;` removed from `AdvanceFrontEnd` | 1 / 4 / 0 |
+
+What remains open for these guards: Kai's audible check (no device, window or listening playtest was
+performed here; the mixing is proven by chunk counts and bytes, not by ear), the idle deadline still
+has no ported reader (the attract loop of gUpdateAndDrawFrontEndMenu.c:166-178, including the :166
+button-change reset, is unported) and `OverlayDelay` no ported reader (the gComposeScreenSlices slice
+cache), and scene frames do not advance `FrameTickCounter` yet. One observation for a future task,
+not changed here (src/FutureCop.Audio was out of scope): `SoundMixer.MixAdditive` advances the movie
+stream's consumed-sample count per mixed output frame even when the ring is empty, so a consumer that
+outpaces the demux free-runs the movie clock ahead of the frame deadlines; the launcher's pw-play
+writer paces it in real time, which masks this.
 
 PARTIAL — 2026-12-20, package base `4a190bb1b1a9cc3c43110d746c24c04f0d130178`, branch
 `task/1222-270`. New file `tests/FutureCop.Assets.Tests/CrimeWarCoopListMarkerTests.cs`
@@ -87,7 +163,7 @@ Crime War rows and confirmed both players: M2C, M3B, UN and LAX1 entered
 Scene; M3A, OV, M1A1 and M4A1 remained in Loadout with `Actor <id> has no
 supported WALK spawn record`. HK, tested via the two-player Precinct Assault
 menu, failed likewise. The actual actor IDs, disc offsets, C spawn/form path,
-and a future regression requirement are in todo 309. No retail console run is
+and a future regression requirement are in the negative-heading start report. No retail console run is
 claimed. The four passing Crime War starts also have a persistent test checking
 both bodies; the failure census was diagnostic, not a green assertion that a
 throw is correct.
@@ -467,7 +543,7 @@ Assault split-screen tests (`SplitScreenViewTests`, `SplitScreenFrameDriverTests
   brings the 0x5226 marker with +0x5C alone and the level badge only when +0x0C is 1 as well
   (`gDrawProfileSlotList.c:157-166,169-181,190-215`). The positive marker/badge arms are reader
   probes: no retail path draws the Crime War table with +0x5C == 1. `MenuFlowTests.cs` was not
-  touched (todo 309 owns it) and no src/ file changed.
+  touched (the negative-heading start owns it) and no src/ file changed.
 
 ## Open
 
@@ -503,17 +579,22 @@ the approval channel), and the following items remain open:
   table with +0x5C == 1; in retail the marker and badge appear only under the Precinct Assault
   selectors, as `CrimeWarEntryTests.cs:143-183` checks — and the text-panel assertions are not a
   visual sprite-layout test.
-- Four Crime War missions and HK fail level start as recorded in todo 309;
-  that task tracks the shared negative-heading initialization divergence.
+- Four Crime War missions and HK fail level start as recorded in the negative-heading start report;
+  that work tracked the shared negative-heading initialization divergence.
   Objectives, full mission flow, `gPlayCrimeWarMissionMovies` and radar behavior
   beyond the filtered assertions are not claimed.
 - Kai's human playtest of 2 PLAYER COOPERATIVE remains unproven; no device, window or visual playtest
   was performed here. No full Retail suite or asset-free CI was run under this filtered-only assignment.
 - Front-end movie playback is wired for the two pending-movie sites of
-  `gUpdateAndDrawFrontEndMenu.c:376-382` only. Other callers (attract loop `:173`, credits of
-  `gResetProfileListState.c:58`, `gPlayCrimeWarMissionMovies.c:47,55`,
-  `gPlayPrecinctMissionMovies.c:44,52`) and their movie screens remain unported. The launcher counts
-  the front-end clip's audio chunks but does not mix them; it uses the host stopwatch.
-- `gPlayMovieClip` audio and timing guards remain unported: audio disable/enable is at
-  `gPlayMovieClip.c:45,57`, overlay delay at `:58`, idle-deadline correction at `:59`. Menu music can
-  continue over the clip and the port has no idle deadline from which to subtract playback time.
+  `gUpdateAndDrawFrontEndMenu.c:376-382` only, now with the clip's audio chunks mixed through the
+  session movie transport instead of only counted (latest Status). Other callers (attract loop
+  `:173`, credits of `gResetProfileListState.c:58`, `gPlayCrimeWarMissionMovies.c:47,55`,
+  `gPlayPrecinctMissionMovies.c:44,52`) and their movie screens remain unported. Kai's audible check
+  of the mixed clip audio is still pending; no device, window or listening playtest was performed.
+- The `gPlayMovieClip` audio and timing guards are ported at `MenuFlow.PlayPendingMovie`
+  (audio disable/enable at `gPlayMovieClip.c:45,57`, overlay delay at `:58`, idle-deadline
+  correction at `:59`; latest Status). What remains: Kai's audible check of the music halt/restart
+  around a clip; the idle deadline (D_8009F870) still has no ported reader — the attract loop of
+  `gUpdateAndDrawFrontEndMenu.c:166-178` with its `:166` button-change reset is unported — and
+  `OverlayDelay` (D_8009F874) no ported reader (the gComposeScreenSlices slice cache); scene frames
+  do not advance `FrameTickCounter` yet.

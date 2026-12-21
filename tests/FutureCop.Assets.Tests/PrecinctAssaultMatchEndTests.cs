@@ -93,13 +93,14 @@ public class PrecinctAssaultMatchEndTests
         // CONFT session, gGameMain.c:207 sets +0x4C = 0, gHandleProfileListItem.c:150-180 writes 0
         // (SLUS_007.39 D_8009B4E4[3].unk1F == 0), CONFT.MIS scripts only read +0x4C, and
         // gInitStrategicDrone.c:134-139 clamps 0..9 without changing 0, so the first round is 1.
-        // The port's Sky Captain strategy default (S4C = 4 -> GameSession[19] = 4) remains isolated.
+        // The same word is the Captain's strategy level, so the spawn ran at level 0 and the level
+        // follows the increment (one block, D_8009FA94).
         const int expectedFirstRound = 1;
         int expectedCounterAfterFirstDraw = outcome == MatchOutcome.Victory ? 1 : 0;
         Assert.Equal(expectedFirstRound, level.ResultRound);
-        Assert.Equal(expectedCounterAfterFirstDraw, level.SoloResultsRoundCounter);
-        Assert.Equal(4, level.SkyCaptain!.Difficulty);
-        Assert.Equal(4, vm.GameSession[19]);
+        Assert.Equal(expectedCounterAfterFirstDraw, level.SessionRoundWord);
+        Assert.Equal(expectedCounterAfterFirstDraw, level.SkyCaptain!.Difficulty);
+        Assert.Equal(expectedCounterAfterFirstDraw, vm.GameSession[19]);
 
         flow.HandleKey(enter);
         Assert.Equal(MenuScreen.Results, flow.Screen);
@@ -125,7 +126,7 @@ public class PrecinctAssaultMatchEndTests
         Assert.Equal("Round 01", reread.Round);
         Assert.Equal(panel.Entries, reread.Entries);
         Assert.Equal(expectedFirstRound, level.ResultRound);
-        Assert.Equal(expectedCounterAfterFirstDraw, level.SoloResultsRoundCounter);
+        Assert.Equal(expectedCounterAfterFirstDraw, level.SessionRoundWord);
 
         int frameTime = flow.Globals.FrameTime;
         long steps = level.WalkerSteps;
@@ -141,20 +142,44 @@ public class PrecinctAssaultMatchEndTests
         Assert.Equal(1, matchEnded);
         Assert.Equal(0, sceneLeft);
         Assert.Equal(expectedFirstRound, level.ResultRound);
-        Assert.Equal(expectedCounterAfterFirstDraw, level.SoloResultsRoundCounter);
-        Assert.Equal(4, level.SkyCaptain!.Difficulty);
-        Assert.Equal(4, vm.GameSession[19]);
+        Assert.Equal(expectedCounterAfterFirstDraw, level.SessionRoundWord);
+        Assert.Equal(expectedCounterAfterFirstDraw, vm.GameSession[19]);
 
+        // gFinishScreenModule state 9 (gFinishScreenModule.c:115-121): equal result words (the red
+        // goal stored +0x40 = 1 = +0x44) return to the front end; different words (blue goal, +0x40
+        // left at 0) set unk10 = 1 and gGameMain runs the same mission module again
+        // (gGameMain.c:280-298 -> :263) with the advanced round word - the next round.
         flow.HandleKey(enter);
-        Assert.Equal(MenuScreen.Loadout, flow.Screen);
-        Assert.Null(flow.Level);
-        Assert.Equal(1, sceneLeft);
-        flow.HandleKey(enter); // repeat must not launch a new match from loadout
-        Assert.Equal(MenuScreen.Loadout, flow.Screen);
-        flow.HandleKeyRelease(enter);
+        if (outcome == MatchOutcome.Defeat)
+        {
+            Assert.Equal(MenuScreen.Loadout, flow.Screen);
+            Assert.Null(flow.Level);
+            Assert.Equal(1, sceneLeft);
+            Assert.Equal(0, flow.FrontEnd.Session.LevelRow);
+            flow.HandleKey(enter); // repeat must not launch a new match from loadout
+            Assert.Equal(MenuScreen.Loadout, flow.Screen);
+            flow.HandleKeyRelease(enter);
+            flow.HandleKey(enter);
+            Assert.Equal(MenuScreen.Scene, flow.Screen);
+            Assert.NotSame(level, flow.Level);
+            Assert.Equal(0, flow.Level!.PurchasePads!.VmState.SessionPointerBank[2]);
+            return;
+        }
+
+        Assert.Equal(MenuScreen.Scene, flow.Screen);
+        Assert.Equal(0, sceneLeft);
+        var next = Assert.IsType<LevelScene>(flow.Level);
+        Assert.NotSame(level, next);
+        Assert.Equal("CONFT.MIS", Path.GetFileName(next.MissionPath));
+        Assert.Equal(1, flow.FrontEnd.Session.LevelRow);
+        Assert.Equal(1, next.SessionRoundWord);
+        Assert.Equal(1, next.SkyCaptain!.Difficulty);
+        Assert.Equal(287, next.SkyCaptain.Record!.Id); // round band < 3 of the CONFT ladder
+        Assert.Null(next.MatchResult);
+        Assert.Equal(0, next.PurchasePads!.VmState.SessionPointerBank[2]);
+        // The held confirm key does not leak into the new round.
         flow.HandleKey(enter);
         Assert.Equal(MenuScreen.Scene, flow.Screen);
-        Assert.NotSame(level, flow.Level);
-        Assert.Equal(0, flow.Level!.PurchasePads!.VmState.SessionPointerBank[2]);
+        Assert.Same(next, flow.Level);
     }
 }

@@ -55,8 +55,12 @@ public sealed class SkyCaptainSystem
     /// <summary>AI block +0x24 (800331CC.c:177: the scaled +0xF4). func_8003526C restores +0xF4 from it.</summary>
     public int BaseF4 { get; private set; }
 
-    /// <summary>The persistent Precinct Assault build-order state (D_8009FA94).</summary>
-    public DroneStrategy.Glob Economy { get; } = new() { S4C = 4 };
+    /// <summary>
+    /// The persistent Precinct Assault build-order state (D_8009FA94). Its strategy level
+    /// <see cref="DroneStrategy.Glob.S4C"/> is the session round word +0x4C, which a fresh boot
+    /// clears (gGameMain.c:207); the scene sets it from the live word before the spawn reads it.
+    /// </summary>
+    public DroneStrategy.Glob Economy { get; } = new();
 
     /// <summary>
     /// Conscious port extension beyond retail: spawns visible, moving tank and aircraft units
@@ -98,7 +102,10 @@ public sealed class SkyCaptainSystem
     public IReadOnlyList<DroneStrategy.StrategyUnit> StrategyUnits =>
         _strategyUnits.Select(u => u.Strategy).ToList();
 
-    /// <summary>gGameSession +0x4C, clamped at spawn by func_800331CC.</summary>
+    /// <summary>
+    /// gGameSession +0x4C, the Precinct Assault round word that doubles as the strategy level, clamped
+    /// at spawn by func_800331CC (gInitStrategicDrone.c:134-139).
+    /// </summary>
     public int Difficulty { get => Economy.S4C; set => Economy.S4C = value; }
 
     /// <summary>Spawn at the player when the mission carries no type-0x25 record. Off by default.</summary>
@@ -308,6 +315,22 @@ public sealed class SkyCaptainSystem
     }
 
     /// <summary>
+    /// Re-targets the prepared spawn to the type-0x25 Cact record the load walk actually built: every
+    /// shipped Captain record is one rung of the round ladder, its first inline load script tests
+    /// <c>GameSession[19]</c> (the round word), and only the request whose scripts pass reaches
+    /// gLoadActorChunk (gCreateModuleAssetFromHeader.c:74-83) - so the round decides the record, not
+    /// the archive order. No-op after the drone exists or without a prepared spawn.
+    /// </summary>
+    public void SelectWalkRecord(EntityRecord record)
+    {
+        ArgumentNullException.ThrowIfNull(record);
+        if (record.Type != SkyCaptainType || Drone is not null || _pendingSpawn is null) return;
+        Record = record;
+        ModelId = record.Model();
+        Team = record.Team;
+    }
+
+    /// <summary>
     /// Message 2 of func_800357C0 for the prepared record: the base init, func_80032180 and
     /// func_800331CC with their four func_80019668 draws (gInitHoverEnemy.c:263,
     /// gInitStrategicDrone.c:198,207,217), then the target block. No-op without a prepared record.
@@ -413,7 +436,18 @@ public sealed class SkyCaptainSystem
             o.Flags24 = r.Flags;                     // 8002A5F4.c:133
             o.Pos[0] = r.X; o.Pos[1] = r.Y; o.Pos[2] = r.Z; // 8002A5F4.c:159
 
+            // func_800331CC (gInitStrategicDrone.c:134-139): the round word +0x4C, clamped to 0..9 and
+            // stored back before anything else of the spawn reads it.
+            int w = StrategicDroneInit.ClampDifficulty(Difficulty);
+            Difficulty = w;
+
             // gInitHoverEnemy.c:205 and gInitStrategicDrone.c:164-165.
+            // Deviation (todo 312, Open): retail first rewrites the angle-gate bits of the body
+            // descriptor's +0x26 (gInitStrategicDrone.c:141-147: |0x20, &0xFFF8, then |2 for a round
+            // word above 0, |6 at round 0) and of slot 0's +0x5A (:155-162: |6 below round 3, |2 below
+            // round 7). The port keeps the record's own flags because the Captain's fire owner carries
+            // no facing word (+0x44 is zero in TickWorld.StepSlot), so the gate of 8005F6E8.c:302-320
+            // would classify every target as "side" and the round-0 bits would refuse all of them.
             if (AttackEnv.Table.Entries.Length != 0)
             {
                 EnemyAttackScheduler.InitSlot(d.BodySlot, ReadAttackDescriptor(r, 0x24), AttackEnv.Table);
@@ -484,9 +518,7 @@ public sealed class SkyCaptainSystem
                 o.AnimCounter = 1;                   // model +0x10 non-zero: the message-6 gate
             }
 
-            // func_800331CC (800331CC.c:134-237).
-            int w = StrategicDroneInit.ClampDifficulty(Difficulty); // :134-139
-            Difficulty = w;
+            // func_800331CC (800331CC.c:134-237); w is the clamped round word of :134-139 above.
             var ai = d.Ai;
             StrategicDroneInit.Apply(o, ai, w, Random.Next());     // :169-203
             BaseF4 = ai.BaseF4;                      // :177 ai+0x24

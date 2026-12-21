@@ -89,6 +89,7 @@ public sealed class MenuFlowCameraPresetTests
         walker.X = zone.WorldX;
         walker.Y = zoneGroundY;
         walker.Z = zone.WorldZ;
+        level.ChaseCamera.PlaceAtSpawn(walker.X, walker.Y, walker.Z, walker.Angle);
         flow.Advance(0.033);
         Assert.Equal(0, flow.Camera.PresetState);
         Assert.Equal(0, level.ChaseCamera.State);
@@ -147,7 +148,9 @@ public sealed class MenuFlowCameraPresetTests
         Assert.Equal(drawnYaw, level.ActiveSoundListener.Angle);
         Assert.NotEqual(state0Eye, level.Eye);
         Assert.False(MatricesEqual(state0View, level.LastView!.Value));
-        for (int i = 0; i < 120 && level.ChaseCamera.CameraYaw != initialYaw; i++)
+        // Wait for the whole chase record (yaw, pitch, zoom, follow height, offset) to finish
+        // easing back from state 5 to state 0 (gUpdateChaseCamera.c:310-513).
+        for (int i = 0; i < 240 && (level.ChaseCamera.CameraYaw != initialYaw || level.ChaseCamera.Eye != state0Eye); i++)
             flow.Advance(0.033);
         Assert.Equal(initialYaw, level.ChaseCamera.CameraYaw);
         Assert.Equal(state0Camera, flow.Camera);

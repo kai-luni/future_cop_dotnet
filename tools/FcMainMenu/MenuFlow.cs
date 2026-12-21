@@ -170,6 +170,58 @@ public sealed class MenuFlow
     /// </summary>
     public FrontEndMoviePlayer? FrontEndMovies { get; set; }
 
+    // ---- gPlayMovieClip timing/audio guards (func_80082DDC, gPlayMovieClip.c:44-59) ----
+
+    /// <summary>The +5 a retail frame callback adds to D_8009FA2C (gFrameCallback.c:60).</summary>
+    public const int FrameTickStep = 5;
+
+    /// <summary>
+    /// D_8009FA2C: retail's frame tick counter. The per-vblank frame callback adds 5 to it on every
+    /// frame (gFrameCallback.c:60), including the vblanks a blocking movie playback waits through -
+    /// the demux deadline spin of gMovieStreamDemux.c:185-187 calls gVSyncWait(0) once per pass. This
+    /// port advances it by <see cref="FrameTickStep"/> per front-end frame (<see cref="AdvanceFrontEnd"/>)
+    /// and per waited movie vblank (<see cref="AdvanceMovieWaitFrame"/>); scene frames do not advance
+    /// it yet.
+    /// </summary>
+    public int FrameTickCounter { get; private set; }
+
+    /// <summary>
+    /// One waited vblank of a movie playback: gVSyncWait(0) in the demux deadline spin
+    /// (gMovieStreamDemux.c:185-187) waits for the next vblank, whose frame callback adds
+    /// <see cref="FrameTickStep"/> to D_8009FA2C (gFrameCallback.c:60). The host's movie clock calls
+    /// this from each wait (<see cref="FrameTickMovieClock"/>).
+    /// </summary>
+    public void AdvanceMovieWaitFrame() => FrameTickCounter += FrameTickStep;
+
+    /// <summary>
+    /// D_8009F870: the front-end idle deadline. Retail resets it to the frame counter + 9000 on a
+    /// button change (gUpdateAndDrawFrontEndMenu.c:166) and starts the attract loop once the counter
+    /// passes it (:168-177, not ported); gPlayMovieClip.c:59 extends it by the playback's elapsed
+    /// frame ticks so a watched clip does not count against the idle timeout.
+    /// </summary>
+    public int IdleDeadline { get; set; }
+
+    /// <summary>
+    /// D_8009F874: the composed-slice cache index of gComposeScreenSlices (gComposeScreenSlices.c:26
+    /// caches the descriptor index there); -1 means no slice is cached. gSetupFrontEndMenus.c:153
+    /// initializes it to -1 and gPlayMovieClip.c:58 resets it to -1 after every clip.
+    /// </summary>
+    public sbyte OverlayDelay { get; set; } = -1;
+
+    /// <summary>
+    /// Whether audio playback is enabled (func_80047690, gSetAudioPlaybackEnabled.c:31-39): disable
+    /// halts all voices (gSoundHaltAllVoices(0)), enable restarts the stream
+    /// (gStartVagmAudioStream(1)). gPlayMovieClip.c:45,57 toggles it around every clip.
+    /// </summary>
+    public bool AudioPlaybackEnabled { get; private set; } = true;
+
+    /// <summary>
+    /// Raised by the gPlayMovieClip audio guard so the host can stop/restart its own audio transport
+    /// (the menu music stream) around a clip: false after the voices are halted, true at the retail
+    /// re-enable point (gPlayMovieClip.c:57).
+    /// </summary>
+    public event Action<bool>? AudioPlaybackEnabledChanged;
+
     /// <summary>Input command bits gHandleMusicPreviewMenu receives (gHandleMusicPreviewMenu.c:47-49).</summary>
     public const int AudioCommandStore = 0x40000000, AudioCommandVolumeDown = 0x800000, AudioCommandVolumeUp = 0x200000;
 
@@ -228,6 +280,11 @@ public sealed class MenuFlow
     public event Action? MatchEnded;
     /// <summary>Raised after leaving the scene or results for loadout (music restarts).</summary>
     public event Action? SceneLeft;
+    /// <summary>
+    /// Raised with each new level scene right after it is constructed and before its mission state
+    /// loads (the round loop's reload included), so a caller can configure the scene first.
+    /// </summary>
+    public event Action<LevelScene>? LevelCreated;
     /// <summary>Raised when a front-end menu action triggers a retail SE id (0x46..0x49).</summary>
     public event Action<byte>? MenuSoundTriggered;
     /// <summary>Raised after loading, for the menu confirmation that started a scene.</summary>
@@ -486,7 +543,7 @@ public sealed class MenuFlow
             case MenuScreen.Results:
                 if (accept || back)
                 {
-                    LeaveScene();
+                    FinishResults(key);
                     _suppressedUntilRelease.Add(key);
                     MenuSoundTriggered?.Invoke(back ? MenuSoundBack : MenuSoundConfirm);
                 }
@@ -616,7 +673,10 @@ public sealed class MenuFlow
     /// is played through gPlayMovieClip(gPendingRowCapture, 1) before the transition switch. The capture
     /// itself is only ever set once per latch (gSelectCrimeWar2P.c:61-65, gHandleProfileListItem.c:189-194),
     /// so re-entry into the same screen plays nothing. A name the disc does not carry is skipped the way
-    /// gPlayVideoFile.c:149-153 returns 0 for it.
+    /// gPlayVideoFile.c:149-153 returns 0 for it. The call carries the gPlayMovieClip guards of
+    /// gPlayMovieClip.c:44-59: the frame counter is saved and audio playback disabled before the draw
+    /// (:44-45), then re-enabled (:57), the composed-slice cache dropped (:58) and the idle deadline
+    /// extended by the ticks the playback waited through (:59).
     /// </summary>
     private void PlayPendingMovie(PrecinctAssaultFrontEnd pa)
     {
@@ -627,9 +687,31 @@ public sealed class MenuFlow
             return;
         }
 
+        // gPlayMovieClip.c:44-45: save D_8009FA2C and disable audio playback before the draw.
+        int start = FrameTickCounter;
+        SetAudioPlaybackEnabled(false);
         FrontEndMoviePlay play = FrontEndMovies.Play(name, FrontEndMovie.SmallLayout);
+        // gPlayMovieClip.c:57-59: re-enable audio playback, drop the composed-slice cache and extend
+        // the idle deadline by the elapsed frame ticks, in that order.
+        SetAudioPlaybackEnabled(true);
+        OverlayDelay = -1;
+        IdleDeadline += FrameTickCounter - start;
         if (play.Path == null) _out.WriteLine($"Movie missing from the disc: {name}");
         else _out.WriteLine($"Movie {name}: {play.Result!.FramesPresented} frames");
+    }
+
+    /// <summary>
+    /// func_80047690 (gSetAudioPlaybackEnabled.c:31-39) as gPlayMovieClip.c:45,57 calls it: disable
+    /// halts every front-end voice (gSoundHaltAllVoices(0), ported as the attached mixer's StopAll)
+    /// and raises <see cref="AudioPlaybackEnabledChanged"/> so the host stops its music stream;
+    /// enable only restarts the stream (gStartVagmAudioStream(1)) - retail does not revive the
+    /// halted effect voices.
+    /// </summary>
+    private void SetAudioPlaybackEnabled(bool enabled)
+    {
+        AudioPlaybackEnabled = enabled;
+        if (!enabled) FrontEndMixer?.StopAll();
+        AudioPlaybackEnabledChanged?.Invoke(enabled);
     }
 
     private bool HandleCompetitiveLoadoutKey(uint key)
@@ -775,6 +857,41 @@ public sealed class MenuFlow
         _previewVoice = null;
     }
 
+    /// <summary>
+    /// Leaves the results panel the way the module ends: gFinishScreenModule state 9 maps the two result
+    /// words to the next screen state (gFinishScreenModule.c:115-121), the session block - and with it the
+    /// round word +0x4C the first results draw advanced (gDrawPlayerResultsScreen.c:111-117) - survives the
+    /// module, and gGameMain overrides the state to the front end once a 1P Precinct Assault run reached
+    /// round word 10 (gGameMain.c:274-276). State 1 runs the same mission module again
+    /// (gGameMain.c:280-298 -> :263), i.e. the next round loads with the advanced word; every other state
+    /// returns to the front end.
+    /// </summary>
+    private void FinishResults(uint key)
+    {
+        if (Screen != MenuScreen.Results || Level is not { } level)
+        {
+            LeaveScene();
+            return;
+        }
+        int next = level.FinishScreenNextState ?? PrecinctAssaultRoundLoop.FrontEnd;
+        FrontEnd.Session.LevelRow = level.SessionRoundWord;
+        next = PrecinctAssaultRoundLoop.ApplyRoundLimit(next, FrontEnd.Session);
+        if (next != PrecinctAssaultRoundLoop.ReloadMission)
+        {
+            LeaveScene();
+            return;
+        }
+        // The next round: the mission module runs again without the front end in between.
+        ClearHeldKeys();
+        _suppressedUntilRelease.Clear();
+        LastLoadErrorPath = null;
+        Preview = null;
+        Level = null;
+        Camera = Camera with { PresetState = 0 };
+        SecondCamera = SecondCamera with { PresetState = 0 };
+        StartScene(key);
+    }
+
     internal void LeaveScene()
     {
         if (Screen is not (MenuScreen.Scene or MenuScreen.Results)) return;
@@ -826,6 +943,7 @@ public sealed class MenuFlow
             else
             {
                 var level = new LevelScene(mission) { EnableCsacSpawner = _enableLevelMovement };
+                LevelCreated?.Invoke(level);
                 if (_enableLevelMovement) level.EnableMechMovement();
                 if (_enableLevelMovement) level.EnableFiring(FrontEnd.Session);
                 // gGameSession +0x0C == 2 (gSelectPrecinctAssault2P): the mission's second player
@@ -859,6 +977,28 @@ public sealed class MenuFlow
             _err.WriteLine($"Cannot load mission {mission}: {ex.Message}"); FrontEnd.ScreenState = 0;
         }
     }
+
+    /// <summary>
+    /// Backdrop descriptor index (<c>D_8009B32C</c> entry) of a launcher screen, or null when retail
+    /// draws no front-end backdrop behind it and the panel keeps the flat fill. The index is the
+    /// retail menu descriptor's +3 (unk03) that <c>gActivateMenuPanel.c:82-85</c> copies into
+    /// D_8009F875; values from <c>gSetupFrontEndMenus.c</c>: main D_800A3808 unk03 = 1 (:159), 1P
+    /// player setup D_800A37A8 unk03 = 1 (:164) and 2P player setup D_800A37D8 unk03 = 3 (:173),
+    /// the hub descriptors D_800A3868/D_800A3898/D_800A38C8 unk03 = 1 (:182,190,197), audio options
+    /// D_800A3778 unk03 = 1 (:215), 1P loadout D_800A3628 unk03 = 2 (:220) and 2P loadout
+    /// D_800A3658 unk03 = 4 (:227). The results panel has no front-end descriptor (retail draws it
+    /// over the game frame, gDrawPlayerResultsScreen), so it stays flat. MenuScreen.Main is already
+    /// wired in the launcher and listed here for completeness.
+    /// </summary>
+    public static int? BackdropDescriptorFor(MenuScreen screen, int players) => screen switch
+    {
+        MenuScreen.Main => FrontEndBackdrop.MainMenuDescriptor,
+        MenuScreen.Setup => players == 2 ? 3 : FrontEndBackdrop.MainMenuDescriptor,
+        MenuScreen.Hub => FrontEndBackdrop.MainMenuDescriptor,
+        MenuScreen.Audio => FrontEndBackdrop.MainMenuDescriptor,
+        MenuScreen.Loadout => players == 2 ? 4 : 2,
+        _ => null,
+    };
 
     /// <summary>
     /// Panel of the current submenu or match results; null on the main menu and in the scene.
@@ -1295,6 +1435,9 @@ public sealed class MenuFlow
     public void AdvanceFrontEnd(double seconds)
     {
         if (Screen == MenuScreen.Scene || !double.IsFinite(seconds) || seconds <= 0) return;
+        // gFrameCallback.c:60: D_8009FA2C gains 5 on every frame callback, so each front-end frame
+        // advances the counter even when the frame's tick delta rounds down to zero.
+        FrameTickCounter += FrameTickStep;
         if (Screen == MenuScreen.Audio) HandleAudioPanelInput(0, 0);
         _frontEndTickRemainder += seconds * RetailClock.TicksPerSecond;
         int frameTicks = (int)_frontEndTickRemainder;
@@ -1527,4 +1670,45 @@ public sealed class MenuFlow
         >= 38 and <= 46 => "ASDFGHJKL"[(int)code - 38],
         >= 52 and <= 58 => "ZXCVBNM"[(int)code - 52], _ => '\0'
     };
+}
+
+/// <summary>
+/// Movie clock decorator that accounts every waited vblank in <see cref="MenuFlow.FrameTickCounter"/>.
+/// The demux deadline spin of gMovieStreamDemux.c:185-187 calls gVSyncWait(0) once per pass, each
+/// wait passes one vblank, and that vblank's frame callback adds 5 to D_8009FA2C
+/// (gFrameCallback.c:60) - so gPlayMovieClip.c:59 can correct the idle deadline by the playback's
+/// elapsed frame ticks instead of a host stopwatch. The audio transport calls delegate to the inner
+/// clock, so wrapping an <see cref="IMovieAudioClock"/> keeps the clip's audio chunks flowing to the
+/// mixer; wrapping a plain <see cref="IMovieClock"/> leaves them counted only, as before.
+/// </summary>
+public sealed class FrameTickMovieClock : IMovieAudioClock
+{
+    private readonly MenuFlow _flow;
+    private readonly IMovieClock _inner;
+
+    public FrameTickMovieClock(MenuFlow flow, IMovieClock inner)
+    {
+        _flow = flow ?? throw new ArgumentNullException(nameof(flow));
+        _inner = inner ?? throw new ArgumentNullException(nameof(inner));
+    }
+
+    public uint Read() => _inner.Read();
+
+    public void Reset() => _inner.Reset();
+
+    public void Wait()
+    {
+        _inner.Wait();
+        _flow.AdvanceMovieWaitFrame();
+    }
+
+    public void PushAudio(ReadOnlyMemory<byte> chunk) => (_inner as IMovieAudioClock)?.PushAudio(chunk);
+
+    public void PushSplitAudio(ReadOnlyMemory<byte> chunk) => (_inner as IMovieAudioClock)?.PushSplitAudio(chunk);
+
+    public void StartAudio() => (_inner as IMovieAudioClock)?.StartAudio();
+
+    public void EnableClock() => (_inner as IMovieAudioClock)?.EnableClock();
+
+    public void StopAudio() => (_inner as IMovieAudioClock)?.StopAudio();
 }

@@ -8,10 +8,10 @@ Captain strategy level at 4 (`LevelSceneSkyCaptain.cs:59`,
 (`LevelSceneSkyCaptain.cs:292-294`) instead of the record the load walk built
 for the current round. Retail 1P Precinct Assault advances the round word after
 every finished match and loads the next round, so the Captain ladder record and
-the round-dependent scaling follow the round word. Todo 274 settled at this
+the round-dependent scaling follow the round word. The sky-captain census settled at this
 base that retail round progression exists and is reachable in the shipped PA
 path (evidence below); this todo owns the port gap. The HK kill-and-rearm frame
-path stays with todos 274/309.
+path stays with the sky-captain census and the negative-heading start.
 
 ## Evidence
 
@@ -58,13 +58,19 @@ path stays with todos 274/309.
   The per-map `*LD.LSC` files are loading-screen assets (name table `D_8009B42C`
   indexed by `gModuleLoadState` in `gShowLoadingScreen`, `func_80025370` @
   `0x80025370`), not match-time scripts; the `*PO.LSC` content was not
-  decompressed (unverified). Therefore at every 1P PA results screen
-  `+0x40` (0) != `+0x44` (1): the round word increments after each finished match
-  and the next round loads with the word incremented.
+  decompressed (unverified). Therefore a won 1P PA round reaches the results
+  screen with `+0x40` (0) != `+0x44` (1): the round word increments and the next
+  round loads with the word incremented. Correction (task/1223-312c): the "nothing
+  else writes `+0x40`" scan above is refuted for the lost round - the shipped red
+  goal path stores `+0x40 = 1` (the production run of
+  `PrecinctAssaultMatchEndTests.cs:88-89` observes `GameSession[16] == 1` after the
+  red dreadnought reaches pad 5; the writing script was not identified), so a lost
+  round has `+0x40 == +0x44`: no increment (`gDrawPlayerResultsScreen.c:115-117`)
+  and finish state 9 returns to the front end (`gFinishScreenModule.c:115-121`).
 - **Round-dependent Captain behavior (what the port misses).** The ladder bands on
   `GameSession[19]` (script-1 hex verified): CONFT/HK/OVMP/SLIM `< 3`, `3..5`,
   `6..8`, `> 8`; JOKE `< 9`, `== 9` - 18 records, exactly one per round 0..9 per
-  map (todo 274 census). `gInitStrategicDrone.c:134-139` clamps the word to 0..9;
+  map (sky-captain census). `gInitStrategicDrone.c:134-139` clamps the word to 0..9;
   `:143-148` and `:155-163` set record flags by round; `:166-172` scales `obj+0xF4`
   (`-= (3 - w) << 11` for w < 3, `+= (w - 3) * 1056` otherwise); `:175-181` reduces
   health for w < 6; `:183-189` raises it for w >= 8; `:216-225` seeds session target
@@ -83,7 +89,7 @@ path stays with todos 274/309.
   results screen and out through finish-module state 9 was not independently
   re-traced (no writer of screen state 9 was found in `main.s`; mission overlay
   code inside the .MIS files was not disassembled). This settlement rests on the C
-  lines and the disc gate-word evidence above; todo 274's round-2 record already
+  lines and the disc gate-word evidence above; the sky-captain census round-2 record already
   cites the same results-screen increment and round-10 exit as established C
   behavior. Filtered runs at this base: `SkyCaptainSpawnCensusTests` exit 0,
   0 failed / 3 passed / 0 skipped; `SkyCaptainRearmSceneTests` exit 0,
@@ -103,7 +109,7 @@ path stays with todos 274/309.
    and `gUpdateDroneStrategy.c`.
 3. Keep the C function boundaries, rounding, overflow behaviour and state order;
    reuse the existing load-script gate (`PurchasePadSystem.cs:621-631`) and the
-   census tests. Recheck HK when its spawn blocker (todo 309) is addressed.
+   census tests. Recheck HK when its spawn blocker (the negative-heading start) is addressed.
 
 ## Acceptance
 
@@ -115,3 +121,128 @@ path stays with todos 274/309.
 - `SkyCaptainSpawnCensusTests` and `SkyCaptainRearmSceneTests` stay green on the
   filtered runs; the full retail Assets/Gpu suites and any device playtest remain
   lead-owned checks.
+
+## Status (2026-12-20, base 394f3ee, task/1223-312c)
+Delivered in pkg 1223 (task/1223-312c); the residual criteria in Open remain open.
+
+Implemented (author: Claude Opus expert, one commit on `task/1223-312c`):
+
+- **One round word.** `DroneStrategy.Glob.S4C` (`DroneStrategy.cs:23`) is bound to
+  session word 19 like `F74`/`F78`; `SkyCaptainSystem.Economy` starts at 0
+  (`LevelSceneSkyCaptain.cs:63`, `gGameMain.c:207`) instead of the fixed `S4C = 4`.
+  `LevelScene.SessionRoundWord` (`LevelSceneMatchResults.cs:72`) replaces the
+  isolated `SoloResultsRoundCounter`; `EnableFiring` copies
+  `PrecinctAssaultSession.LevelRow` (`LevelScene.cs:598`), the walk is seeded with it
+  (`LevelScene.cs:974`) and the bank stays authoritative after the bind (`:1026`).
+- **Walk-built ladder record.** The `loadActor` hook selects the type-0x25 Cact record
+  whose load scripts passed (`LevelScene.cs:1008`, `SkyCaptainSystem.SelectWalkRecord`
+  `LevelSceneSkyCaptain.cs:324`), spawns it with the live word, stores the clamp back
+  (`CompleteSkyCaptainSpawn`, `LevelScene.cs:772-779`, `gInitStrategicDrone.c:134-139`)
+  and publishes it as gSinglePlayerEntity (`:781`, `gInitStrategicDrone.c:243`,
+  `MatchScore.PublishSinglePlayerEntity`).
+- **Results and loop.** The first 1P results draw increments the bank word when the
+  result words differ (`LevelSceneMatchResults.cs:268`,
+  `gDrawPlayerResultsScreen.c:111-117`); `MenuFlow.FinishResults` (`MenuFlow.cs:869`)
+  maps finish state 9 (`PrecinctAssaultRoundLoop.FinishResultsState`,
+  `gFinishScreenModule.c:115-121`), writes the word back to `LevelRow`, applies the
+  round-10 override (`ApplyRoundLimit`, `gGameMain.c:274-276`) and on state 1 reloads
+  the same mission without the front end (`gGameMain.c:280-298 -> :263`); otherwise it
+  returns to the front end as before. The state-9 mapping is player-count independent
+  in the C and is ported that way.
+- **HK verdict: 2095 is faithful.** The impact countdown is
+  `(10 - gGameSession[0x13]) * 150 + 600` (`gUpdateHoverEnemy.c:252-255`): 2100 at the
+  2P session's round word 0, minus the same frame's delta 5; the old 1495 was the
+  fixed level 4 (`(10 - 4) * 150 + 600 - 5`). The 600-tick shift is `4 * 150`; dead
+  frames 299 -> 419, re-armed health 750 -> 250 (`gInitStrategicDrone.c:184-187`).
+
+Re-derived pins (each attributed to the strategy level / round word the C reads):
+
+| File | Pin | Old -> new | Attribution |
+|---|---|---|---|
+| `LevelSceneRasterGoldenTests` | 17 distinct digests in 29 cases: CONFT frame 120 with point tiles (orbit/chase x default, no-texture-animations, no-semi-blend, 4x no-props) and OVMP chase frame 120 + unseeded chase | e.g. `ADA4CE1D`->`5CAD7146`, `FEDD4FFE`->`6AA96169`, `453C4898`->`AFCBA34D`, `1B05ED71`->`1BA14E20`, `A2A6D3A2`->`2663DCEE`, `4BCC1D33`->`8EE29B1C`, `79A8EB7E`->`958B5F79`, `76562882`->`4D657705`, `84FED0F3`->`4ED366DA`, `C488ACC6`->`5BA6533D`, `E691BD5D`->`F4730360`, `BEA052BA`->`75F1D2FE`, `55D70D03`->`E0BFB38B`, `1F0FE8F1`->`F335CF34`, `EF57AA83`->`810F1069`, `950CF6F7`->`4B946BB0`, `4370E098`->`6EC8C54E` | round word 0 skips the `(rng & 3)` draw (`gInitStrategicDrone.c:216-217`) and seeds no Captain stock (`:228-233`); every frame-0, tile-suppressed and orbit-unseeded digest unchanged |
+| same | point-tile changed pixels; OVMP UV-seed census | 45/49 -> 52/54; 19 -> 16 units (Captain-side type-5 id 77 and two type-9s not built) | same |
+| `PeriodicParticleEmitterTests` | changed pixels, frame-120 digests, distinct keys | 45/49 -> 52/54, `FEDD4FFE`/`ADA4CE1D` as above, 60 keys + 5 ties -> 65 keys + 1 pair | same |
+| `SplitScreenViewTests` | solo 30-frame digests | `9CA4215F`->`620B3788`, `E855DAA2`->`29758818`, `BC03252F`->`1D961187`, `59FE3EA0`->`4217B2C2`; counts unchanged | same |
+| `LevelSceneMapZoneTargetTests` | next primary draw after load | #164 `-100260823` -> #163 `720049936` (C PRNG arithmetic recomputed from `gSeedPrng.c`/`gNextLcgRand.c`/`gAdvancePrimaryPrng.c`, seed 0x457) | three Captain spawn draws at round 0 |
+| `SkyCaptainRearmHkTests` | countdown / dead frames / health | 1495 -> 2095, 299 -> 419, 750 -> 250 | `gUpdateHoverEnemy.c:252-255`, `gInitStrategicDrone.c:184-187` |
+| `TurretSkyCaptainDamageTests`, `ConftPlayerCaptureTests` | Captain start health | 750 -> 250 | `gInitStrategicDrone.c:184-187` |
+| `SkyCaptainSceneTests` | fresh-system spawn words; organic air build | `F4 = 65536 + 1056` -> `65536 - 6144`, `F1E 0xC0 -> 0x40`; organic scenario now starts at round word 4 (record 295) | `:171-174`, `:184-187`; level 0's mode-2 bias buys no aircraft there (`gUpdateDroneStrategy.c:697-708`) |
+| `HoverQuartileLatchTests` | non-lethal quartile hit | 100 dmg on 192 -> 20 dmg on 64 | `:184-187` |
+| `SoloResultsRoundTests`, `PrecinctAssaultMatchEndTests` | round word / level / exit | strategy word no longer isolated (0 -> 1 after a win, level follows); won round reloads CONFT at word 1 with Cact 287, lost round returns to the loadout | `gDrawPlayerResultsScreen.c:111-117`, `gFinishScreenModule.c:115-121` |
+| `ScoreSessionTests`, `LevelSceneGapTests`, `SkyCaptainUnitCountTests`, `MovingCollisionCenterTests` (one control) | native stock / flyer trajectory | start at round word 4 (round 0 seeds no stock; the flyer's RNG trajectory at round 0 enters the parts the frame after the coarse-only position) | `:216-233` |
+
+Attribution controls: head production with only the spawn's strategy level forced to 4
+(`LevelScene.CaptainStrategyLevelOverride`, test-visible, no retail path sets it)
+passes the **base** versions of the 11 pin-moving retail classes 192/0/0 and the
+base raster class + HK 40/0/0; the committed theory
+`TheRoundWordStrategyLevelAloneMovesTheFrame120Digests` shows both digests in one replay.
+
+New test `PrecinctAssaultRoundProgressionTests` (5): two consecutive won rounds from
+level-select row 2 (word 2 / Cact 287 / level 2 -> "Round 03" -> reload at word 3 /
+Cact 295 / level 3 with C-derived `BaseF4`, health and stock -> word 4); round-10 exit
+from row 9 (Cact 297) to the front end without a reload; `ApplyRoundLimit`/state-9
+table; fresh round 0 (Cact 287, level 0, zero stock); every CONFT round word 0..9 builds
+its ladder record with its scaling and publishes it to the score.
+
+Mutations (each `dotnet build --no-incremental`, filter run, `git checkout --`, sha256
+identical, rebuilt green): (a) spawn reads fixed 4 -> 42 F / 13 P of 55 (raster 33 =
+29 re-pins + 4 attribution cases, new class 4, HK 1, match-end 2, solo 2); (b) no
+results increment -> 4 F / 7 P; (c) no walk selection -> 3/2; (d) no round seed -> 3/2;
+(e) no reload -> 2/5; (f) no round limit -> 2/3; (g) no `LevelRow` copy -> 3/4;
+(h) no gSinglePlayerEntity publish -> 1/4; (i) no `LevelRow` write-back -> 3/4;
+(j) inverted state 9 -> 5/2; (k) `S4C` unbound from the bank -> 3/8. sha256 pairs:
+`LevelScene.cs` cd28b012baf78c3df6fe9d4a26e422f42a977a5ee8e90b3ba0dfbfaf7f06ccee,
+`LevelSceneMatchResults.cs` 4fa429479004df81f0f3fa96f77484d976a2370647cfa01b51b851f6e81b26b5,
+`MenuFlow.cs` 23b93e8707fbfd4a134340392bfd68bfe36bf33ca94c0177dfc7e749593fa7ca,
+`PrecinctAssaultRoundLoop.cs` c4f2f58b3e1f822e60a9e488d469427d6a4e24859c54340556c9d59122ebb3d5,
+`DroneStrategy.cs` 50ba8646f32204f2505e33984096f073a79c79144975bef9b442639723b4e693
+(before = after for every mutant).
+
+Filtered runs on the delivery code (exit 0, Failed/Passed/Skipped):
+LevelSceneRasterGoldenTests 0/43/0, SkyCaptainSceneTests 0/18/0,
+SkyCaptainSpawnCensusTests 0/3/0, SkyCaptainRearmSceneTests 0/2/0,
+SkyCaptainRearmHkTests 0/1/0, SoloResultsRoundTests 0/4/0,
+PrecinctAssaultMatchEndTests 0/2/0, MenuFlowTests 0/76/0, HeavyUnitPurchaseP2Tests
+0/3/0, CactArchiveOrderTests 0/6/0, ResupplyShippedPlacementTests 0/3/0,
+PadPairTestBoundaryTests 0/1/0, MuzzleEffectGeometryTests 0/8/0,
+MountedCarrierClassFiveTests 0/4/0, PrecinctAssaultRoundProgressionTests 0/5/0.
+A diagnostic filter over the 195 classes that load a scene, the Captain or the score
+(not the full suite): 2 failed / 1622 passed - `CactClassFiveResidualTests` (27 vs 33)
+and `LinkedPropTickResidualTests` (55 vs 69), both failing identically at base 394f3ee
+with the same filter.
+
+## Open
+
+- Deviation: the round-dependent angle-gate rewrites of the body (`+0x26`,
+  `gInitStrategicDrone.c:141-147`) and slot-0 (`+0x5A`, `:155-162`) descriptors are not
+  applied (`LevelSceneSkyCaptain.cs:445`): the Captain's fire owner has no facing word
+  (`+0x44` zero in `TickWorld.StepSlot`), so `8005F6E8.c:302-320` would read every
+  target as "side" and the round-0 bits would refuse all of them. Port the owner facing
+  first, then the bits.
+- The clamp write-back of `gInitStrategicDrone.c:136-139` is ported but unobservable on
+  the shipped path (the level select clamps the row to 0..9 and the loop exits at 10);
+  no test pins it.
+- Screen-state routing (Verification limits above): the port leaves the results panel
+  on the confirm/back key and treats that as finish state 9; the exact retail writer of
+  screen state 9 is still not traced.
+- Lead-owned: full retail Assets/Gpu suites and asset-free CI on the delivery SHA, and
+  Kai's playtest (win a CONFT round, confirm the next round loads - its results read "Round 02" - with a
+  stronger Captain; lose one and land in the front end).
+
+## Gpu pin re-derivation (2026-12-20, task/1223-gpu)
+
+`TvMenuFocusTests` (tests/FutureCop.Gpu.Tests) still asserted the pre-312 approximation
+(`MenuScreen.Loadout` after a results confirm) and failed 3/6 at 19c8c04. Re-derived
+from the C with the live session state captured at each confirm (all three tests:
+result words `+0x40 = 0` != `+0x44 = 1`, round word already incremented 0 -> 1,
+`Players = 1`, `Split = 1`, screen Results): a won 1P round increments the word
+(`gDrawPlayerResultsScreen.c:111-117`), finish state 9 maps the differing words to
+state 1 (`gFinishScreenModule.c:115-121`), the round-10 override does not apply at
+word 1 (`gGameMain.c:274-276`), and state 1 reruns the same mission
+(`gGameMain.c:280-298 -> :263`), so all three confirms reload into `MenuScreen.Scene`.
+None of the three is a lost round (red goal stores `+0x40 = 1`, words equal -> state 0
+-> front end/`Loadout`) or a round-word-10 exit; those stay pinned by
+`PrecinctAssaultRoundProgressionTests`/`SoloResultsRoundTests`. Lines 95/127/185
+`Loadout` -> `Scene`; every suppression/reconciliation assert unchanged. Filtered run
+0/6/0, full Gpu project 0/179/0; mutation (line 127 back to `Loadout`) went red
+1/5/0 and was restored via patch.

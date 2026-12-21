@@ -185,8 +185,16 @@ public sealed class PlayerSecondaryEffectTests
     }
 
     /// <summary>
-    /// Scene side of todo 83: the effect spawns are drawn as on-top markers (the retail objects
-    /// behind the row-1 columns are not built), and a 0x0A beam queues no draw-queue geometry.
+    /// Scene side of type 0x0A (re-derived from C for todo 313): a clipped type-0x0A laser shot
+    /// spawns two row-1 effects: the muzzle column 0x14 is kind 0x5D (gCreateLightObject,
+    /// gPrependSpawnNodeByKind.c:42 bucket 0, never drawn by gRunViewScenePasses.c:90-94; the port
+    /// materializes its D_8009F784 node in <see cref="LevelWeapons.LightObjectNodes"/> and retires
+    /// its stand-in cross) and the impact column 0x15 is kind 0x5E (gAllocPeriodicParticleEmitter,
+    /// bucket 3, drawn by gDrawPointTileList / <see cref="LevelScene.PeriodicParticleTiles"/>).
+    /// Neither draws a <see cref="LevelScene.WeaponEffectLines"/> debug cross, type 0x0A queues no
+    /// ribbon/tracer geometry (<see cref="LevelScene.BeamQuadPrimitives"/> == 0), and the player
+    /// draw path emits the <c>gEmitObjectBeamSegment</c> laser quad (<see cref="LevelScene.PlayerBeamSegmentQuads"/> == 1,
+    /// gDrawGlowDiscEffect.c:316).
     /// </summary>
     [ConftFact]
     public void TheSceneDrawsWeaponEffectMarkersButNoBeamQuadsForType0x0A()
@@ -200,17 +208,29 @@ public sealed class PlayerSecondaryEffectTests
         weapons.Slots.Timers[0] = 0;
         Assert.Equal(1, weapons.TryFireSlot(body, parts, 0));
         weapons.AdvanceBeams();
-        Assert.NotEmpty(weapons.EffectSpawns);
 
-        int bestLines = 0, bestQuads = 0;
+        var muzzle = Assert.Single(weapons.EffectSpawns, e => e.Column == 0x14);
+        Assert.Equal(LightObjectEffect.SpawnKind, muzzle.Kind);
+        Assert.NotNull(muzzle.LightObject);
+        Assert.NotEmpty(weapons.LightObjectNodes);
+
+        var impact = Assert.Single(weapons.EffectSpawns, e => e.Column == 0x15);
+        Assert.Equal(0x5E, impact.Kind);
+        Assert.NotNull(impact.PeriodicEmitter);
+
+        int bestLines = 0, bestQuads = 0, bestSegments = 0, bestTiles = 0;
         for (int yaw = 0; yaw < 360; yaw += 45)
         {
             scene.Render(new LevelCamera(yaw, 20.0, 0x1200));
             bestLines = Math.Max(bestLines, scene.WeaponEffectLines);
             bestQuads = Math.Max(bestQuads, scene.BeamQuadPrimitives);
+            bestSegments = Math.Max(bestSegments, scene.PlayerBeamSegmentQuads);
+            bestTiles = Math.Max(bestTiles, scene.PeriodicParticleTiles);
         }
-        Assert.True(bestLines > 0, "no weapon effect marker was drawn");
+        Assert.Equal(0, bestLines);
         Assert.Equal(0, bestQuads);
+        Assert.Equal(1, bestSegments);
+        Assert.True(bestTiles > 0, "kind-0x5E impact periodic emitter drew no point tiles");
     }
 
     /// <summary>The projectile secondary is visible at the muzzle in the rendered frame.</summary>

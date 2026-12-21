@@ -1,3 +1,49 @@
+## Status (2026-12-20, base 408f4a3, task/1223-275)
+Delivered in pkg 1223 (task/1223-275); the residual criteria in Open remain open.
+
+Panel wiring delivered on `task/1223-275`: the launcher now draws the retail backdrops behind the other
+menu panels, not only the main menu. `MenuFlow.BackdropDescriptorFor`
+(`tools/FcMainMenu/MenuFlow.cs:863-881`) maps each launcher screen to the backdrop descriptor index its
+retail menu descriptor carries at +3 (unk03, copied into D_8009F875 by `gActivateMenuPanel.c:82-85`);
+values from `gSetupFrontEndMenus.c:159,164,173,182,190,197,215,220,227`: Main, 1P setup, hub and audio
+panels = descriptor 1, 2P setup = 3, 1P loadout = 2, 2P loadout = 4; Scene/Results/Quit = null (flat).
+`tools/FcMainMenu/Program.cs:18-31,133-138,725-728` loads each picked descriptor lazily from the
+validated FE.MIS (cached per descriptor, because TryLoad re-reads and decodes the archive) and
+`DrawPanel` renders it through `DrawMenuBackground` -> `FrontEndBackdrop.RenderMenuFrame`; the flat fill
+remains the no-archive and no-descriptor fallback, and the `MenuScreen.Main` path is unchanged. New
+test class `FrontEndBackdropPanelMappingTests`
+(`tests/FutureCop.Assets.Tests/FrontEndBackdropPictureTests.cs:435-550`). With `FC_REQUIRE_RETAIL=1`,
+`FC_RETAIL_DISC="$PWD/build/disc/files"` and `FUTURECOP_SLUS="$PWD/build/disc/files/SLUS_007.39"`,
+`dotnet build tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj -m:1 --no-incremental` exited 0
+(26 warnings, 0 errors) and the filter `dotnet test ... --no-build -m:1 --filter
+"FullyQualifiedName~FrontEndBackdropPictureTests|FullyQualifiedName~FrontEndBackdropPanelMappingTests"`
+exited 0 (Failed 0, Passed 31, Skipped 0; 13 pre-existing + 18 new). The launcher build
+(`dotnet build tools/FcMainMenu/FcMainMenu.csproj -m:1 --no-incremental`) exited 0 (3 warnings, 0
+errors; all three pre-existing in `src/FutureCop.View/WireframeScene.cs`).
+
+Mutation proof (each mutant rebuilt `--no-incremental` and the filter re-run; restored from saved
+copies because the changes were uncommitted — `git checkout --` would have wiped them — with sha256
+verified after each restore): forcing each mapping arm in `MenuFlow.cs` back to the old flat behavior
+went red — Setup => null Failed 5/Passed 26, Hub => null Failed 5/26, Audio => null Failed 5/26,
+Loadout => null Failed 5/26 — and a wrong descriptor (2P setup picking 2 instead of 3) went red
+Failed 1/Passed 30 (the pinned theory case). The brief's Program.cs mutant (DrawPanel call forced to
+`null`, the old flat fill) compiled in the launcher (exit 0) but the filter stayed green 0/31/0:
+`Program.cs` is not compiled into `FutureCop.Assets.Tests`, so the DrawPanel call site itself is
+covered only by the launcher build and Kai's visual check — recorded as a gap in Open. Final witness
+mutation on the delivery content (Setup => null): Failed 5, Passed 26, Skipped 0; restored
+byte-identically, sha256 before and after `09d37445ea754a5a4ef2491814fa9bfa844ad20b89157502513489727bd2482f`
+(MenuFlow.cs), `c1d30411ebcc97676fbe05d6c5cb6ae35987977e6ebb07fca35212522af64ed7` (Program.cs),
+`b1591b3a06a4cfe1bfab641174036dcf6600d6a31abe4e43f54662c6fcbf1021` (FrontEndBackdropPictureTests.cs);
+after the restore, forced rebuild (exit 0, 26 warnings, 0 errors) and the same filter exited 0 (Failed 0,
+Passed 31, Skipped 0); git status showed only the three intended modified files. Citation re-pin:
+`gSetupFrontEndMenus.c:161` -> `:159` in the Program.cs comment and the test class doc (C refactor
+392d566 moved `gMenuDescriptor.unk03 = 1;`); all other C citations spot-checked against the current
+reference tree still match (`gUpdateAndDrawFrontEndMenu.c:371`, `gActivateMenuPanel.c:82-85`,
+`gInitMenuDescriptor.c:62`, `gComposeScreenSlices.c:66,71,105,112,120`,
+`gSetupFrontEndMenus.c:159,164,173,182,190,197,215,220,227,233`, `asm/us/main.s:122589,132425,162124`).
+No visual or device playtest, full retail suite, or asset-free suite was run here; those stay with the
+integration owner and Kai.
+
 ## Status (2026-12-20)
 
 Re-verified at base `87727b4efbb3f2eccd36a5d46d38321bb657c2e1` on branch `task/1220-275`.
@@ -125,18 +171,25 @@ picture behind the menus. Reported by Kai, 2026-12-15: "background picture in th
   `MdecFrameDecoder` (mode 0 masked 15-bit texels), compose the 320x240 screen in retail pass order,
   and apply `gDescriptorTable[idx].b ? 0x60 : 0x80` modulation; `RenderMenuFrame` (`:359-371`) fills flat
   `0x10182e` then draws the backdrop doubled to 640x480.
-- `tools/FcMainMenu/Program.cs:10-17,109,518-532,687-690`: loads the backdrop from the validated `FE.MIS`
-  and draws it through `MenuWindow.Draw` -> `DrawMenuBackground` -> `FrontEndBackdrop.RenderMenuFrame`;
-  the flat fill remains the no-archive fallback. This wiring is for `MenuScreen.Main` only;
-  `DrawPanel` (`:702-703`) still uses a flat fill, including for the other retail two-pass screens.
-- `tests/FutureCop.Assets.Tests/FrontEndBackdropPictureTests.cs:51-100,157-176,179-240,242-335,338-424`:
-  asset-free `[Fact]`/`[Theory]` tests
+- `tools/FcMainMenu/Program.cs:15-31,127,133-138,542-553,710-728`: loads the main-menu backdrop from
+  the validated `FE.MIS` and draws it through `MenuWindow.Draw` -> `DrawMenuBackground` ->
+  `FrontEndBackdrop.RenderMenuFrame` (`MenuScreen.Main` unchanged); every other panel picks its
+  descriptor through `MenuFlow.BackdropDescriptorFor` (`tools/FcMainMenu/MenuFlow.cs:863-881`, the
+  retail descriptor +3/unk03 values of `gSetupFrontEndMenus.c:159,164,173,182,190,197,215,220,227`),
+  loads it lazily and cached per descriptor (`Program.cs:18-31`) and draws it from `DrawPanel`
+  (`:725-728`) through the same `DrawMenuBackground`; the flat fill remains the no-archive and
+  no-descriptor fallback (Scene/Results/Quit map to null).
+- `tests/FutureCop.Assets.Tests/FrontEndBackdropPictureTests.cs:53,159,181,251,340,349,417`: asset-free `[Fact]`/`[Theory]` tests
   pin all 14 entries of `Descriptors` against the shipped 168-byte `D_8009B32C` table, verify
   `PlanSlices` pass order/VRAM coordinates/partial-block skipping, and verify full-frame two-pass
   composition and requested-descriptor modulation (`0x80` vs `0x60`) across all 7 two-pass descriptors
   plus the null/missing-archive path; `[RetailFact]` tests verify `SLUS_007.39` `0x8BB2C`, the main-menu
   640x480 frame against blocks 3/4, and all 7 two-pass descriptors (2, 3, 4, 5, 7, 8, 9) against
-  independently decoded `CW/FE.MIS` blocks.
+  independently decoded `CW/FE.MIS` blocks. `FrontEndBackdropPanelMappingTests` (`:435-550`) pins the
+  panel mapping asset-free (which descriptor each screen and player count picks, the two-pass picks,
+  the null/flat screens, the missing-archive fallback) and, as `[RetailFact]`, composes every mapped
+  panel descriptor from the shipped `CW/FE.MIS`, checks the rendered frame is the decoded picture and
+  not the flat fill, and that the two-pass panels differ from the descriptor-1 base.
 
 ## Verification
 
@@ -179,10 +232,18 @@ picture behind the menus. Reported by Kai, 2026-12-15: "background picture in th
 
 ## Open
 
-- Kai's visual check of the launcher main menu against retail remains open; no window or device
-  playtest was performed here. Actual device-only behavior is unverified.
-- Deviation: two-pass composition is tested directly, but the launcher does not wire retail
-  backdrops into other menu panels (`tools/FcMainMenu/Program.cs:115,702-703`); those panels remain
-  flat, and their visual behavior against retail is unverified.
+- Kai's visual check of the launcher menus against retail remains open; no window or device playtest
+  was performed here. Actual device-only behavior is unverified. This now covers the panel backdrops
+  as well: the main menu and every wired panel (1P/2P setup, hub, audio, 1P/2P loadout) should be
+  compared against retail.
+- Deviation: the results panel keeps the flat fill — retail draws the results over the game frame
+  (gDrawPlayerResultsScreen), not through a front-end backdrop descriptor, so
+  `MenuFlow.BackdropDescriptorFor` returns null for it (the launcher also does not draw the frozen
+  scene behind it, pre-existing). The retail transition descriptor (D_800A3688, unk03 = 5,
+  `gSetupFrontEndMenus.c:233`) has no launcher screen; the launcher plays the captured movies instead.
+- Coverage gap: the `DrawPanel` call site (`tools/FcMainMenu/Program.cs:133-138`) is not compiled into
+  `FutureCop.Assets.Tests`; the mapping and composition are mutation-proven (see the 2026-12-20 status
+  above), but a forced-flat mutant at the call site left the filtered tests green, so that one link is
+  covered only by the launcher build and Kai's visual check.
 - The integration owner must verify the full retail and asset-free suites on the delivery head;
   filtered tests do not establish either full-suite result.

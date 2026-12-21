@@ -42,6 +42,20 @@ prove runtime delivery of a particular message or conditional arm.
 
 ## Open
 
+- **Type-20 child production bindings — landed (attempt 2, base 19c8c04).** The child inherits the
+  carrier's +0xA0 slot unless the per-slot flag byte carries bit 0x4 (initialized directly from the
+  descriptor the copy would carry), binds StepAttack / FireAttack / the animation advance through
+  the mounted part's seams, and mirrors the targeting fields from the slot. Remaining are
+  runtime-only questions (whether shipped missions exercise child firing; the flag-0x8 actor
+  deviation; the animation advance is wired but no shipped child model carries a clip table) — see
+  the newest Status block.
+- **Type-20 child occupancy witness — settled negatively on shipped data (attempt 2).** No shipped
+  Cact carrier child can produce a deferred entry: 60 of 64 type-20 records have column byte 0,
+  the four with 0x65 fail the self-positioned or ColumnKind-0 guards, and the type-28 children with
+  nonzero columns fail the ColumnKind-0 guard. The production path performs the calls; the entry
+  cannot arise (data coverage, not executed behavior — mutation M9 in the newest Status block).
+  A mutation-backed positive witness remains impossible on shipped data by the C's own rule.
+
 Earlier settlement notes, retained for context (base `1873c7a`):
 
 - **Csac linked-prop kinds 30/33/36:** the old claim that only kinds 6/8 have the gate is stale.
@@ -62,6 +76,160 @@ Earlier settlement notes, retained for context (base `1873c7a`):
   `gInitMoverObject`, `gInitRailMoverEntity`, `gInitElevator` and `gHandlePlacedPropMsg`;
   `gStepElevator.c:87` only declares the symbol. Indirect helper paths were not fully re-audited;
   this is direct-path inspection, not a fresh runtime test.
+
+## Status (2026-12-20, base 19c8c04aa3690a1eff0e1d1e29880eeb36ab61e3, task/1223-253b)
+Delivered in pkg 1223 (task/1223-253b); the residual criteria in Open remain open.
+
+Attempt 2 finishes the mounted-carrier child bindings (Arm C remainder) and ports the type-28
+multi-child ordering (Arm B) on the Cact class-5 load path, and re-derives the two census pins
+attempt 1 broke. Filtered runs only; one commit on task/1223-253b; no raster golden re-pinned.
+
+- **Arm C remainder — child bindings landed.** The kind-0x15 child now carries its inherited +0xA0
+  attack slot (`ArmyTypeHandler.CreateMountedPartSlot`, `ArmyTypeHandler.cs:134`): the port
+  initializes the slot directly from the descriptor the C's copy would carry, because nothing
+  writes the carrier's slot between its class-5 init (`gInitRailMoverEntity.c:102`) and the copy
+  (`gInitActorFromSpawn.c`, `self->unkA0 = p->unkA0` unless the per-slot flag byte carries bit 0x4).
+  Type-20 child: descriptor at tACT +0x24, gate byte +0x4C. Type-28 slot i: +0x24 for slot 0, the
+  per-slot config at +0x44+0x10i for i>0 (`gInitType28Entity.c:64-66` re-installs the carrier slot
+  first), gate byte +0x4C+i. The child joins the attack candidate table with its own owner block
+  and the mounted part's func_80060238 / func_8005F6E8 / func_80044B34 seams are bound
+  (`MountedCarrierChildEntity.ArmChildAttack`, `MountedCarrierChildEntity.cs:104`). Targeting:
+  the child's +0xA6/+0xB8/+0xBC alias its slot's +0x06/+0x18/+0x1C (TargetClass06 / cached target
+  / target id, `gAcquireAttackTarget.c:49`), so the part views are synced from the slot
+  (`SyncTargeting`, :142). The parent arms are generalized to every present child: msg 6 tick
+  (`StepChildren`, `CactClassFiveEntity.cs:636`; type 20 copies health before the tick, type 28
+  ticks first and syncs after, `gHandleType28Entity.c:86-96,114-141`), msgs 9/11/14 sync
+  (`SyncChildrenDamage`, :653; the type-28 arm skips children whose flag byte carries bit 0x1) and
+  return 0 for types 20/28, msg 5 retires type-28 children with nonzero id and clears the slots
+  (`gHandleType28Entity.c:100-112`), and the draw pass draws every present child
+  (`LevelScene.cs:5215`). The child's own msg 5 drops its own +0x158 slot
+  (`gHandleMountedPartMsg.c:103-121`).
+- **Arm B — type-28 multi-child ordering landed.** `CactClassFiveLoader.SpawnRecord` spawns one
+  child per present LSRa slot 3+i in slot order inside the parent's SpawnBeforeAppend callback, so
+  parent id N is followed by children N+1..N+k and the list holds the children before the parent
+  (`gSpawnQueuedEntity.c:57-59`; `gInitType28Entity.c:60-75`). Presence = the resolved entry-3+i
+  word nonzero; the port approximates retail's func_80019BF0 registry lookup
+  (`gLoadActorChunk.c:146-156`) with the mission model table (Cobj, nonzero id, model resolves) —
+  on every shipped record the raw nonzero word and the resolved model agree. `MountedTurretCarrier`
+  now accepts type-28 records and `AttachChild(slot)` derives the per-slot flag byte (+0x4C+i),
+  column byte (+0x4D type 20 / +0x50+i type 28) and part index (slot i) — settling the previously
+  unread +0x50+i byte: it is the child's +0x20 spawn-desc column byte
+  (`gSpawnMountedPartChild.c:114`, read by `gGetSpawnDescColumn.c`).
+- **Occupancy verdict (the witness attempt 1 left open): no deferred entry can arise on shipped
+  data.** Census over all CW/PA missions: 64 Cact type-20 records, 60 with column byte +0x4D = 0
+  (first guard of `gGetSpawnDescColumn.c`, tableIndex == 0); the four with 0x65 — M3B 13/14/325 and
+  M4A1 4 — fail the second guard (the child keeps the parent's 0x40000 self-positioned bit; M3B
+  parent flags 0x00040040) or the third (the installed D_800A0C70 slot descriptor carries
+  ColumnKind 0; verified via `GetSlotDescriptor` in M4A1/LAX2/M3B). The type-28 children with
+  nonzero column bytes (LAX2 134/82/255, +0x50+i = 0x32/0x65) fail the third guard the same way.
+  The production path performs both occupancy calls per child (`gInitEntityBase.c:167` and
+  `gSetupMountedTurretCarrier.c:79`); `MountedCarrierChildBindingTests.ShippedCarrierChildrenProduceNoDeferredOccupancyEntry`
+  pins the census and the guards. This is a data-coverage verdict: the calls are unobservable on
+  shipped data (mutation M9 below survives), not executed behavior.
+- **Re-derived pins (the two attempt 1 broke, plus the Arm B consequences).**
+  `CactClassFiveResidualTests` draw census 27 → 33 (M2C: 20 type-5 + 6 type-20 + 6 type-26 +
+  1 type-28; the six type-20 records joined the loader in attempt 1), and its expected-primitive
+  loop now mirrors the child draw. `LinkedPropTickResidualTests` M1A1 record 128 family
+  55/56/57 → 69/70/71: ten class-5 records precede 128 in the archive — seven type-20 carriers
+  (196, 271, 43, 50, 144, 145, 147) at two ids each plus three type-26 (274, 142, 143) at one —
+  17 ids from 52. `CactArchiveOrderTests` M2C actor 115 RuntimeId 36 → 39 (type-28 record 27 at
+  archive position 503, ahead of 115 at 535, spawns three children: LSRa 3/4/5 = Cobj 32/33/34,
+  entry 6 null) and `AssertFamilyIds` now walks every present child in slot order (ids and list
+  positions). M3B (143), OV (14/22) and M1A1 pins are unchanged — no Cact type-28 records in those
+  missions; LAX1's walk covers its type-28 record 102. Named per the brief: the re-pinned files are
+  `CactClassFiveResidualTests.cs`, `LinkedPropTickResidualTests.cs`, `CactArchiveOrderTests.cs`.
+- **New tests** (`tests/FutureCop.Assets.Tests/MountedCarrierChildBindingTests.cs`, 4 tests, all
+  production-path on shipped records): M1A1 144/145/147 child slot fields against the tACT +0x24
+  descriptor (flags 0x0126, Range0A 6144, TargetClass06 0) with the bit-0x4 gate contrast on
+  196/271/43 (flag byte 0x06 → no slot); M2C record 27's three children in slot order with ids,
+  list positions, per-slot configs (child 2 flags 0x0106 vs child 0/1 0x0006) and the msg-5
+  retirement; the bit-0x1 sync/forwarding gate both ways (LAX1 102 all-set vs M2C 27 all-clear — no
+  shipped type-28 record mixes within one family); the occupancy census above.
+- **Filtered checks** (retail env, nonincremental test-project build exit 0, 26 warnings 0 errors;
+  every filter exit 0, Failed 0, Skipped 0): MountedCarrierClassFiveTests 4,
+  MountedCarrierChildBindingTests 4, CactClassFiveResidualTests 4, LinkedPropTickResidualTests 12,
+  CactArchiveOrderTests 6, ClassFiveGuardFieldCensusTests 1, ClassFiveRailGuardCensusTests 1,
+  RailMoverGroundRegistrationTests 9, MountedTurretCarrierTests 7,
+  CactClassFiveMessageActivationTests 2, CactClassFiveCensusTests 1,
+  GroundObjectRegistrationTests 12, PlacedPropEntityDrawTests 3, MenuFlowTests 76,
+  LevelSceneRasterGoldenTests 47 — 47/47 with unchanged digests, no re-pin (the brief's "43/43"
+  note is stale: the class has 47 tests at this head after todo 313; the brief's
+  "ClassFiveActivationTests" matches no class at this head — the activation class is
+  CactClassFiveMessageActivationTests). Full retail / asset-free CI / GPU suites remain lead-owned.
+- **Mutations** (each: targeted edit, `dotnet build ... -m:1 --no-incremental -v q` exit 0, filtered
+  run with rc captured on the next line, restore, sha256 re-check, rebuild, green). The work was
+  uncommitted at mutation time, so restores used verified backup copies instead of
+  `git checkout --` (which would have wiped the uncommitted feature); every restore was confirmed
+  byte-identical by sha256. Pre/post-restore pairs, all identical:
+  `CactClassFiveEntity.cs` f65b387909fa218a8cb01a2eff356cc2ff96186eac1231e51c952bf7c1f0dadb,
+  `MountedCarrierChildEntity.cs` 65459fd3920d8a9205196985d280981fbe876a8cc9c88bc1fcadcd5ed39ba739,
+  `LevelScene.cs` cbdbe0a891cf454eed5458f844a231f655625bdab5c2ed47c919bca7b0ace2e0.
+  M1 attack-slot gate flip (`& 4) == 0` → `!= 0`): new tests rc=1, Failed 2 / Passed 2 / Total 4.
+  M2 presence rule (`"Cobj"` → `"Cnet"`): new rc=1 (3F/1P), CactClassFiveResidualTests rc=1 (1F/3P),
+  CactArchiveOrderTests rc=1 (1F/5P). M3 slot-order reversal: new rc=1 (1F/3P), archive rc=1 (2F/4P),
+  residual rc=1 (1F/3P). M4 initial targeting sync removed: new rc=1 (1F/3P). M5 sync gate forced
+  false: new rc=1 (1F/3P). M6 draw-pass child loop emptied: residual rc=1 (1F/3P). M7 msg-5
+  retirement loop emptied: new rc=1 (1F/3P). M8 AdvanceAnimation binding disabled: **survivor**
+  (new tests 4/4 green) — no shipped child model carries a clip table (every LSRa-entry-3+ Cobj has
+  AnimationClips.Count == 0), so the advance path is wired but data-coverage only; recorded gap.
+  M9 outer occupancy call removed: **survivor** (new 4/4, MountedCarrierClassFiveTests 4/4) — the
+  occupancy calls are unobservable on shipped data, which is the no-entry verdict itself; recorded
+  as data coverage. Also recorded: the per-frame targeting sync sites (StepFromParent pre-tick,
+  StepAttack post-step) are covered only collectively — the slot's targeting fields never change
+  after init in these scenarios, so the initial sync (M4) covers them and arming either alone
+  survives.
+- **Deviations recorded in code.** (1) Retail's flag-0x8 scheduler path and mode-2 fire call pass
+  the carrier block (info) as actor/context (`gUpdateMountedTurret.c:358-364`); the port's
+  single-owner `ArmyTypeHandler.Step` seam steps with the child's own block because the type-20/28
+  carrier keeps no attack owner (its +0xA0 is cleared after the copy) — documented on
+  `ArmChildAttack`. (2) The +0x9C script-word copy of `gInitActorFromSpawn` is not modeled (the
+  port's AttackSlot starts at +0xA0). (3) The presence proxy above.
+- **Per-arm verdicts, rewritten.** Arm A: unchanged (code path reachable; shipped runtime hit
+  witness undetermined; no msg-9 producer). Arm B: **ported on the Cact class-5 load path**
+  (ordering, ids, per-slot configs, parent message arms, draw); remains: runtime resolution of each
+  presence word against the live retail registry, the Csac spawner path (SpawnedCsacUnit mounted
+  children and `gUpdateRegisteredSpawners.c:49-78` fire counts/timing — lead-owned). Arm C:
+  **child bindings landed** (slot inheritance with the bit-0x4 gate, targeting alias, animation
+  wiring, owner block, parent arms, draw); remains: runtime-only questions — whether a shipped
+  mission delivers the frames/hits that exercise child firing, the flag-0x8 actor deviation above,
+  and the unexercised animation advance. Arms D/E: unchanged (runtime-dependent as previously
+  stated). No Status: DONE.
+
+## Status (2026-12-20, base d122c97, task/1223-253)
+
+- **Arm C — partial:** Cact type-20 carriers now enter the archive-order class-5
+  loader and rail setup. The ground registration gate reads the rail word `+0x118 &
+  0x4000`; setup spawns a kind-0x15 child before the parent is appended, clears the
+  parent attack slot, sets child flag 0x10 and calls occupancy. The live scene draws
+  and ticks the child with its parent. Real M1A1 records 144/145/147 register as
+  ground objects; an unflagged carrier does not. The live OV Csac 455 spawn also
+  registers. The child occupancy witness and full child attack/animation/target bindings
+  remain open above; this is not a claim of complete turret behavior.
+- **Arm A:** code path reachable; a shipped runtime hit witness remains undetermined,
+  and no message-9 producer was found. **Arm B:** type-28 multi-child ordering is
+  retail-reachable but remains unported. **Arm D:** destruction and message-6 routes
+  are code-path reachable; target/contact and opcode-0x5A delivery remain undetermined.
+  **Arm E:** message-11 contact and message-5 occupancy are code-path reachable;
+  message-13 chase delivery and message-6 animation scale remain runtime-dependent.
+  These prior verdicts are unchanged; see their detailed qualifications below.
+- **Archive order:** `gSpawnQueuedEntity.c:57-59` assigns the parent id before child
+  setup and appends it after the child; `gSetupMountedTurretCarrier.c:76` adds one child.
+  M2C actor 115 is 26→36 (five carrier/child families), M3B prop 27 is 110→132
+  (eleven), and OV actor 155 9→13 and prop 235 17→21 (two). M2C class-5 census
+  is 33 rather than 27 after including six type-20 records.
+- **Filtered checks**, retail environment, all exit 0, no failures/skips: guard census
+  1, rail guard census 1, archive order 6, menu flow 76, mounted carrier class-five 4,
+  rail ground registration 9, mounted turret carrier 7, class-five activation 2,
+  raster golden 39. Nonincremental test-project build exit 0 (26 warnings, 0 errors).
+  No raster golden was re-pinned. Full retail / asset-free CI / GPU suites are not run
+  by this filtered-only assignment and remain lead-owned.
+- **Mutation:** changed the new registration gate from `0x4000` to `0x8000`;
+  nonincremental rebuild exit 0; mounted-carrier filter exit 1, 1 failed / 3 passed /
+  0 skipped at M1A1 ground entry. Restored from the staged pre-mutation file with
+  `git checkout --`, rebuilt exit 0, and all 106 affected-filter tests passed (0 failed,
+  0 skipped). `CactClassFiveEntity.cs` pre/post SHA-256 is identical:
+  `efa9d9e7dfc2081a2bc7f3bae44ebdaf2c90b09a71fa79fd888b7a10338a6068` /
+  `efa9d9e7dfc2081a2bc7f3bae44ebdaf2c90b09a71fa79fd888b7a10338a6068`.
 
 ## Status (2026-12-20, pkg/1222 second attempt — per-arm reachability verdicts)
 
@@ -522,25 +690,23 @@ Remaining at `e02c542e1e03df3beb3da61fcac4b8d6c6540c9f` (second attempt, 2026-12
 per-arm claims, methods, evidence lines and verdicts are in the newest Status block above —
 this section now lists only what still remains):
 
-- **Type-28 mounted parts — verdict settled, implementation remains.** The retail order is
-  decidable from the C: parent id N, kind-`0x15` children N+1..N+k in slot order 0→3 for
-  each present aRSL pair (3+i), active-list append children-then-parent; all 36 shipped
-  type-28 records have ≥1 present slot and `LAX1.MIS` id 102 takes 4 RuntimeIds, so the
-  port's one-ID assertion (`CactArchiveOrderTests.cs:111-117`) is contradicted at
-  C-semantics + raw-descriptor level. Still open: runtime resolution of each presence
-  word, Csac spawner fire counts/timing, the `source+0x50+i` byte semantics, and the
-  port-side loader/host/assertion revision (lead-owned). The port gaps listed in the
-  previous round (`MountedTurretCarrier.cs:147,227`, missing `AttackSlot` cloning,
-  `gTransformPartVertex`/`gFlagQuartileChange`, no kind-`0x15` child pass in
-  `LevelScene.Render`, no mounted children in `SpawnedCsacUnit`) are unchanged.
-- **Cact type-20 ground registration — verdict settled, implementation remains.** The
-  retail chain is fully traced (type-20 msg 2 → `gSetupMountedTurretCarrier` → class-5
+- **Type-28 mounted parts — ported on the Cact class-5 load path (attempt 2, base 19c8c04).**
+  Parent id N, kind-`0x15` children N+1..N+k in slot order for each present LSRa entry 3+i,
+  active-list append children-then-parent; per-slot attack configs at +0x44+0x10i; the parent
+  message arms (6/9/11/14/5) and the draw pass cover every present child. Still open: runtime
+  resolution of each presence word against the live retail registry (the port approximates it with
+  the mission model table), the Csac spawner path (`SpawnedCsacUnit` mounted children,
+  `gUpdateRegisteredSpawners.c:49-78` fire counts/timing — lead-owned). The +0x50+i byte is settled:
+  the child's +0x20 spawn-desc column byte.
+- **Cact type-20 ground registration — host landed (attempt 1), child bindings landed (attempt 2).**
+  The retail chain is fully traced (type-20 msg 2 → `gSetupMountedTurretCarrier` → class-5
   msg 2 → rail init → `+0x118 & 0x4000` → `gRegisterGroundObject`) and the shipped data
   decides it: the 3 `CW/M1A1.MIS` Cact type-20 records (144, 145, 147) register as ground
-  objects at spawn. Still open: the port-side class-5 host for Cact type-20 plus the
-  archive-order ID revision (lead-owned), and a runtime witness that M1A1 loads and
-  registers. The port placement facts (`LevelScene.cs:920,956,1006`, unwired
-  `ConfigureCarrier`) are unchanged.
+  objects at spawn. The class-5 host, rail registration, kind-0x15 child spawn and the
+  archive-order ID revision landed in attempt 1; the child attack/targeting/animation
+  bindings and the occupancy verdict landed in attempt 2 (newest Status block). Still
+  open: a runtime witness that M1A1 loads and registers in the retail binary, and the
+  Csac carrier path (lead-owned).
 - **Class-5 & type-26 sub-arms — verdicts recorded in the Status block.** What remains is
   runtime evidence, not static audit: a witness that a msg-14 hit (or the msg-6 piece-end
   + msg-11/14 sequence) actually reaches a flag-`0x2000` candidate with positive `+0x102`;

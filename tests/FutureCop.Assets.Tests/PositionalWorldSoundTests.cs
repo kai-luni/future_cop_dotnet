@@ -7,9 +7,9 @@ using Xunit;
 namespace FutureCop.Assets.Tests;
 
 /// <summary>
-/// Todos 85/86: positional world SFX and the purchase/capture cue.
+/// Positional world SFX and the todo-86 purchase/capture cue.
 ///
-/// 85: the mixer's position-aware entry <see cref="SoundMixer.PlayPositionalEffect"/> ports
+/// Positional world SFX: the mixer's position-aware entry <see cref="SoundMixer.PlayPositionalEffect"/> ports
 /// gPlayPositionalSoundEffect (func_80047284.c) over gPlaySpatialSoundBankSlot (func_80046F9C.c)
 /// with the spatial mix of gComputeSpatialSoundAttenuation (func_800458E8.c, single listener,
 /// stereo pan) and gComputeSpatialSoundPan (func_800460D4.c); the producers
@@ -317,7 +317,7 @@ public sealed class PositionalWorldSoundTests
         Assert.Equal(0, scene.PurchasePads!.VmState.SessionPointerBank[RpnsVmState.PointerBankSfxSlot]);
     }
 
-    // ------------------------------------------------ todo 85 wiring through the scene
+    // ------------------------------------------------ positional world sfx wiring through the scene
 
     private static LevelScene SpawnTurretScene(out SpawnedCsacUnit unit, out LinkedTurretPlacement linked)
     {

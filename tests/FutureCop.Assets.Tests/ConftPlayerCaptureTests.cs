@@ -356,7 +356,9 @@ public sealed class ConftPlayerCaptureTests
         var sky = Assert.IsType<SkyCaptainSystem>(scene.SkyCaptain);
         var drone = Assert.IsType<StrategicDrone>(sky.Drone);
         var captain = Assert.IsType<SkyCaptainTarget>(sky.Target);
-        Assert.Equal(750, captain.Health);
+        // Round word 0 of a fresh session (gGameMain.c:207): record health 1000 - ((7 - 0) >> 1) * (1000 >> 2)
+        // (gInitStrategicDrone.c:184-187); 750 at the former fixed strategy level 4.
+        Assert.Equal(250, captain.Health);
         for (int frame = 0; frame < 150; frame++)
         {
             // Inside attack range (0x1800 << 4 = 0x18000) but outside capture reach (0x8000 + radius).
@@ -374,7 +376,9 @@ public sealed class ConftPlayerCaptureTests
         Assert.Null(outpost.Slot.Target18);
         Assert.Equal(outpost.Heading, outpost.Yaw);
         Assert.Equal(0, scene.EnemyFire!.ShotCount);
-        Assert.Equal(750, captain.Health);
+        // Round word 0 of a fresh session (gGameMain.c:207): record health 1000 - ((7 - 0) >> 1) * (1000 >> 2)
+        // (gInitStrategicDrone.c:184-187); 750 at the former fixed strategy level 4.
+        Assert.Equal(250, captain.Health);
     }
 
     /// <summary>
@@ -412,7 +416,9 @@ public sealed class ConftPlayerCaptureTests
         var sky = Assert.IsType<SkyCaptainSystem>(scene.SkyCaptain);
         var drone = Assert.IsType<StrategicDrone>(sky.Drone);
         var captain = Assert.IsType<SkyCaptainTarget>(sky.Target);
-        Assert.Equal(750, captain.Health);
+        // Round word 0 of a fresh session (gGameMain.c:207): record health 1000 - ((7 - 0) >> 1) * (1000 >> 2)
+        // (gInitStrategicDrone.c:184-187); 750 at the former fixed strategy level 4.
+        Assert.Equal(250, captain.Health);
 
         bool acquired = false;
         bool turned = false;
@@ -428,13 +434,13 @@ public sealed class ConftPlayerCaptureTests
             if (outpost.Slot.Target18 is not null) acquired = true;
             if (outpost.Yaw != initialHeading) turned = true;
             if (scene.EnemyFire!.ShotCount > 0) fired = true;
-            if (captain.Health < 750) break;
+            if (captain.Health < 250) break;
         }
 
         Assert.True(acquired, "Captured outpost should acquire the team-2 drone after Retry16 expires");
         Assert.True(turned, "gUpdatePropTick steering should rotate the captured outpost toward +X");
         Assert.True(fired, "gStepAttackScheduler + EnemyWeaponFire should spawn a key-3 shot once aimed");
-        Assert.True(captain.Health < 750, $"Fired bolt should damage the team-2 drone (health={captain.Health})");
+        Assert.True(captain.Health < 250, $"Fired bolt should damage the team-2 drone (health={captain.Health})");
     }
 
     private static LevelScene StartScene(bool enableFiring = true)

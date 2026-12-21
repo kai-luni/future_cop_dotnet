@@ -119,7 +119,9 @@ public sealed class TurretSkyCaptainDamageTests
         Assert.Equal(100, definition.W0C);
 
         short start = target.Health;
-        Assert.Equal(750, start);
+        // Round word 0 of a fresh session (gGameMain.c:207): record health 1000 - ((7 - 0) >> 1) * (1000 >> 2)
+        // (gInitStrategicDrone.c:184-187); 750 at the former fixed strategy level 4.
+        Assert.Equal(250, start);
         int firedAtStart = FiredCount(linked);
         bool targetAcquired = false;
 

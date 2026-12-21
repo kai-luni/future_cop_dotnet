@@ -46,20 +46,20 @@ public sealed class ChaseCameraShakeStreamTests
         scene.AdvanceSoloFrame(RetailClock.LocomotionTicks, 1, 0, AnalogPad.Digital);
 
     /// <summary>
-    /// The translation shift the drawn view gets from the recorded shake pair: both axes scaled
-    /// with the signed middle-product rounding of <c>gVectorMulAdd</c>
-    /// (<c>gUpdateChaseCamera.c:525-533</c>), summed and projected into the viewer rows.
+    /// The retail view translation of <c>gSetCameraPosition.c:54-59</c>
+    /// (<c>inverse = -gMulMatrixVector(matrix, eye - origin)</c>), where the shaken eye already
+    /// carries both <c>gVectorMulAdd</c> shake displacements (<c>gUpdateChaseCamera.c:525-533</c>).
     /// </summary>
-    private static (int Tx, int Ty, int Tz) DrawnShift(ChaseCameraState chase, Gte.Mat view)
+    private static (int Tx, int Ty, int Tz) RetailTranslation(Gte.Mat view, (int X, int Y, int Z) eye,
+        (int X, int Y, int Z) origin)
     {
-        var a64 = chase.ShakeAxis64Displacement;
-        var a58 = chase.ShakeAxis58Displacement;
-        int dx = unchecked(a64.X + a58.X);
-        int dy = unchecked(a64.Y + a58.Y);
-        int dz = unchecked(a64.Z + a58.Z);
-        int Row(int r) => unchecked((int)(((long)view.W[r] * dx + (long)view.W[r + 3] * dy
-            + (long)view.W[r + 6] * dz) >> 16));
-        return (Row(0), Row(1), Row(2));
+        int rx = unchecked(eye.X - origin.X);
+        int ry = unchecked(eye.Y - origin.Y);
+        int rz = unchecked(eye.Z - origin.Z);
+        int tx = unchecked(-(MechMath.Fmul(view.W[0], rx) + MechMath.Fmul(view.W[3], ry) + MechMath.Fmul(view.W[6], rz)));
+        int ty = unchecked(-(MechMath.Fmul(view.W[1], rx) + MechMath.Fmul(view.W[4], ry) + MechMath.Fmul(view.W[7], rz)));
+        int tz = unchecked(-(MechMath.Fmul(view.W[2], rx) + MechMath.Fmul(view.W[5], ry) + MechMath.Fmul(view.W[8], rz)));
+        return (tx, ty, tz);
     }
 
     /// <summary>A live level stepped to a settled camera, with no damage taken yet.</summary>
@@ -137,13 +137,12 @@ public sealed class ChaseCameraShakeStreamTests
                 shaken.Render(camera);
                 unshaken.Render(camera);
                 Assert.Equal(unshaken.LastView!.Value.W, shaken.LastView!.Value.W);
-                Assert.InRange(shaken.Eye.X - unshaken.Eye.X, expectedX - 2, expectedX + 2);
-                Assert.InRange(shaken.Eye.Y - unshaken.Eye.Y, expectedY - 2, expectedY + 2);
-                Assert.InRange(shaken.Eye.Z - unshaken.Eye.Z, expectedZ - 2, expectedZ + 2);
-                var shift = DrawnShift(shaken.ChaseCamera, unshaken.LastView.Value);
-                Assert.Equal(unshaken.LastView.Value.Tx - shift.Tx, shaken.LastView.Value.Tx);
-                Assert.Equal(unshaken.LastView.Value.Ty - shift.Ty, shaken.LastView.Value.Ty);
-                Assert.Equal(unshaken.LastView.Value.Tz - shift.Tz, shaken.LastView.Value.Tz);
+                Assert.Equal(expectedX, shaken.Eye.X - unshaken.Eye.X);
+                Assert.Equal(expectedY, shaken.Eye.Y - unshaken.Eye.Y);
+                Assert.Equal(expectedZ, shaken.Eye.Z - unshaken.Eye.Z);
+                var expectedT = RetailTranslation(unshaken.LastView.Value, shaken.Eye, shaken.MechWorld);
+                Assert.Equal(expectedT,
+                    (shaken.LastView.Value.Tx, shaken.LastView.Value.Ty, shaken.LastView.Value.Tz));
             }
         }
         Assert.Equal(3, observed);
@@ -213,8 +212,8 @@ public sealed class ChaseCameraShakeStreamTests
         reference.Render(camera);
         Assert.Equal(reference.ChaseCamera.CameraYaw, scene.ChaseCamera.CameraYaw);
         Assert.Equal(reference.LastView!.Value.W, first.W);
-        var shift = DrawnShift(scene.ChaseCamera, reference.LastView!.Value);
-        Assert.Equal(reference.LastView!.Value.Tx - shift.Tx, first.Tx);
+        Assert.Equal(RetailTranslation(reference.LastView!.Value, scene.Eye, scene.MechWorld),
+            (first.Tx, first.Ty, first.Tz));
         Assert.Equal(scene.ActiveSoundListener.Angle,
             (int)Math.Round(Math.Atan2(-first.W[6], first.W[0]) * 4096 / Math.Tau) & 0xFFF);
         scene.Render(camera);

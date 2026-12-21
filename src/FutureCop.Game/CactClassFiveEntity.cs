@@ -31,9 +31,10 @@ namespace FutureCop.Game;
 /// rng % (aa &gt;&gt; 1)</c>) and runs the <c>jtbl_80010FAC</c> (<c>asm/us/main.s:1227-1235</c>)
 /// mode <c>0/3</c> speed clamp on <c>+0x10C/+0x10E</c>; on message 6 it ticks through
 /// <c>gUpdateType26Actor.c:124-165</c>. For type 28, <c>gInitType28Entity.c:76-77</c> writes
-/// <see cref="ChildSlotCount"/> and clears <c>+0xA0</c>; spawning the four kind-0x15 mounted-part
-/// children (<c>gInitType28Entity.c:60-75</c>) remains blocked and recorded in
-/// <c>docs/todo/253-ground-object-residual-sites.md</c>.
+/// <see cref="ChildSlotCount"/> and clears <c>+0xA0</c>; the up-to-four kind-0x15 mounted-part
+/// children (<c>gInitType28Entity.c:60-75</c>) are spawned by <see cref="CactClassFiveLoader.SpawnRecord"/>
+/// in slot order inside the parent's SpawnBeforeAppend callback, so parent id N is followed by
+/// children N+1..N+k and the list holds the children before the parent (<c>gSpawnQueuedEntity.c:57-59</c>).
 /// </para>
 /// <para>
 /// Message dispatch follows <c>jtbl_800113DC</c> (<c>asm/us/main.s:1579-1595</c>): message 4 is the
@@ -60,7 +61,7 @@ public sealed class CactClassFiveEntity : LiveEntity, ICsacNodeId, IGroundSurfac
     /// Every dispatch type whose message-2 arm starts with the class-5 setup
     /// <c>gHandleType5Entity</c> -&gt; <c>gInitRailMoverEntity</c>.
     /// </summary>
-    public static readonly int[] EntityTypes = { Type5EntityType, Type26EntityType, Type28EntityType };
+    public static readonly int[] EntityTypes = { Type5EntityType, MountedTurretCarrier.EntityType, Type26EntityType, Type28EntityType };
 
     private Action<CactClassFiveEntity>? _onRemoveGround;
     private EnemyWorld? _attackWorld;
@@ -226,7 +227,9 @@ public sealed class CactClassFiveEntity : LiveEntity, ICsacNodeId, IGroundSurfac
         else if (record.Type == Type28EntityType)
         {
             // gInitType28Entity.c:56-75 spawns one kind-0x15 child per present slot of the record's
-            // LSRa list (entries 3..6, gSpawnMountedPartChild, 80039418.c) - not ported. The tail
+            // LSRa list (entries 3..6, gSpawnMountedPartChild, 80039418.c) - ported in
+            // CactClassFiveLoader.SpawnRecord, which runs inside the parent's SpawnBeforeAppend
+            // callback so the ids and the list order match gSpawnQueuedEntity.c:57-59. The tail
             // itself only counts the four slots (:76 arg1[0x73] = i after the loop) and clears the
             // +0xA0 slot it inherited from the class-5 arm (:88 *(u32 *)(arg1 + 0xA0) = 0), so the
             // carrier never fires itself.
@@ -236,6 +239,11 @@ public sealed class CactClassFiveEntity : LiveEntity, ICsacNodeId, IGroundSurfac
 
         return entity;
     }
+
+    /// <summary>The type-20 mounted part at obj +0x158, when present.</summary>
+    public MountedCarrierChildEntity? MountedChild => Children[0] as MountedCarrierChildEntity;
+
+    internal void ClearCarrierAttack() => ArmyHandler = null;
 
     /// <summary>Original <c>Cact</c> mission record.</summary>
     public EntityRecord Record { get; }
@@ -539,6 +547,18 @@ public sealed class CactClassFiveEntity : LiveEntity, ICsacNodeId, IGroundSurfac
                 // jtbl_8001104C[3] = 0x8002C4EC (gHandleType26Destruction, unported) falls through to base.
                 return BaseHandler(message, this, world, data);
             case 5:
+                if (Record.Type == Type28EntityType)
+                {
+                    // gHandleType28Entity.c:100-112: retire every present child with a nonzero id
+                    // (gRetireEntity) and clear its +0x158 slot before the class-5 msg-5 tail.
+                    for (int i = 0; i < Children.Length; i++)
+                    {
+                        if (Children[i] is not MountedCarrierChildEntity child) continue;
+                        if (child.RuntimeId != 0) LiveEntity.Retire(child, world);
+                        Children[i] = null;
+                    }
+                }
+                else if (MountedChild is { } retiringChild) retiringChild.Health = -1;
                 // jtbl_800113DC[4] = 0x80038650 (asm/us/main.s:1584,47618-47652; gHandleType5Entity.c:313-340):
                 // hit-point nibble decrement (unported) and +0x118 & 0x4000 gRemoveGroundKeyEntry (:337,
                 // asm/us/main.s:47644), then base handler.
@@ -546,7 +566,11 @@ public sealed class CactClassFiveEntity : LiveEntity, ICsacNodeId, IGroundSurfac
                 return BaseHandler(message, this, world, data);
             case 6:
                 Message6Count++;
-                if (data is int dt && dt > 0) StepFrame(dt, world);
+                if (data is int dt && dt > 0)
+                {
+                    StepFrame(dt, world);
+                    StepChildren(dt, world);
+                }
                 // The shared tail of :196-202 needs gStepIdleActorTurn (func_800381D4), unported.
                 return 0;
             case 7:
@@ -557,7 +581,9 @@ public sealed class CactClassFiveEntity : LiveEntity, ICsacNodeId, IGroundSurfac
                 // jtbl_800113DC[8] = 0x80038334 (asm/us/main.s:1588,47406-47420): activated class-5 guard,
                 // then gEntityBaseHandler (in this port, AreaHit radial contact damage).
                 if (activatedClassFive) return 0;
-                return BaseHandler(message, this, world, data);
+                int result9 = BaseHandler(message, this, world, data);
+                SyncChildrenDamage(world);
+                return Record.Type is MountedTurretCarrier.EntityType or Type28EntityType ? 0 : result9;
             case 10:
                 // jtbl_800113DC[9] = 0x80038718 (asm/us/main.s:1589) -> gEntityBaseHandler (returns 1).
                 return BaseHandler(message, this, world, data);
@@ -565,7 +591,9 @@ public sealed class CactClassFiveEntity : LiveEntity, ICsacNodeId, IGroundSurfac
                 // jtbl_800113DC[10] = 0x8003836C (asm/us/main.s:1590,47421-47433): activated class-5 guard;
                 // gResolveRailMoverContact (func_800379D4) is unported, so the base answer stands.
                 if (activatedClassFive) return 0;
-                return BaseHandler(message, this, world, data);
+                int result11 = BaseHandler(message, this, world, data);
+                SyncChildrenDamage(world);
+                return Record.Type is MountedTurretCarrier.EntityType or Type28EntityType ? 0 : result11;
             case 12:
                 // jtbl_800113DC[11] = 0x800385FC (asm/us/main.s:1591,47597-47601) and jtbl_8001104C[11] =
                 // 0x8002C538: returns +0x11E (the mover's TargetArg) when selector == 6, else base.
@@ -578,7 +606,9 @@ public sealed class CactClassFiveEntity : LiveEntity, ICsacNodeId, IGroundSurfac
             case 14:
                 // jtbl_800113DC[13] = 0x80038334 (asm/us/main.s:1593): activated class-5 guard, then base.
                 if (activatedClassFive) return 0;
-                return BaseHandler(message, this, world, data);
+                int result14 = BaseHandler(message, this, world, data);
+                SyncChildrenDamage(world);
+                return Record.Type is MountedTurretCarrier.EntityType or Type28EntityType ? 0 : result14;
             case 15:
                 // jtbl_800113DC[14] = 0x8003870C (asm/us/main.s:1594,47666): +0x12A (OldYaw);
                 // jtbl_8001104C[14] = 0x8002C55C -> gEntityBaseHandler.
@@ -595,6 +625,36 @@ public sealed class CactClassFiveEntity : LiveEntity, ICsacNodeId, IGroundSurfac
             default:
                 return BaseHandler(message, this, world, data);
         }
+    }
+
+    /// <summary>
+    /// The per-frame child arm of the carrier handlers: type 20 copies its health word onto the
+    /// child before gUpdateMountedTurret (gHandleMountedTurretCarrierMessages.c:96-99); type 28
+    /// ticks every present child and then runs the flag/health sync tail
+    /// (gHandleType28Entity.c:86-96,114-141).
+    /// </summary>
+    private void StepChildren(int dt, EntityWorld world)
+    {
+        if (Record.Type == Type28EntityType)
+        {
+            foreach (var child in Children.OfType<MountedCarrierChildEntity>())
+                child.StepFromParent(dt, copyHealthBeforeTick: false);
+            SyncChildrenDamage(world);
+            return;
+        }
+        MountedChild?.StepFromParent(dt);
+    }
+
+    /// <summary>
+    /// The damage sync tail of msgs 9/11/14 (and the type-28 msg-6 tail): every present child
+    /// receives the parent's flag bit 0x02000000 and health word; the type-28 arm skips children
+    /// whose per-slot flag byte carries bit 0x1 (gHandleType28Entity.c:127-141).
+    /// </summary>
+    private void SyncChildrenDamage(EntityWorld world)
+    {
+        bool gate = Record.Type == Type28EntityType;
+        foreach (var child in Children.OfType<MountedCarrierChildEntity>())
+            child.SyncDamage(world, gate);
     }
 
     /// <summary>
@@ -786,6 +846,22 @@ public static class CactClassFiveLoader
     }
 
     /// <summary>
+    /// The gInitType28Entity.c:62 presence test for type-28 slot <paramref name="slot"/>: the
+    /// resolved aRSL entry 3+slot word must be nonzero. Retail resolves each nonzero pair through
+    /// func_80019BF0 (gFindRegisteredResource, gLoadActorChunk.c:146-156) against the live registry
+    /// D_8009F5B8 at spawn time; the port approximates registry membership with the mission model
+    /// table (the entry must be a Cobj with a nonzero id that resolves to a loaded model). On every
+    /// shipped type-28 record the raw nonzero word and the resolved model agree.
+    /// </summary>
+    private static bool Type28SlotPresent(EntityRecord record, int slot, Func<int, Model?> resolveModel)
+    {
+        var resources = record.Resources;
+        if (resources.Count <= 3 + slot) return false;
+        var entry = resources[3 + slot];
+        return entry.Type == "Cobj" && entry.Id != 0 && resolveModel(entry.Id) is not null;
+    }
+
+    /// <summary>
     /// Spawns one class-5 <c>Cact</c> record into <paramref name="world"/> as the archive-order walk
     /// of <c>gLoadActorChunk</c> reaches it: the inline-load-script filter, the message-2 arm, the
     /// sequential runtime id + D_8009FA40 append and the map-occupancy queueing. Returns null when
@@ -819,22 +895,53 @@ public static class CactClassFiveLoader
             groundHeight, querySurfaceHeight);
         if (entity is null) return null;
 
-        // gLoadActorChunk (8004D6D4.c:163) -> gSpawnQueuedEntityAndGetId (8004D4F8.c): the runtime
-        // id first, the handler(2) init - which for a class-5 record registers its ground object at
-        // gInitRailMoverEntity.c:124-126 - and the D_8009FA40 append last.
-        world.Spawn(entity, targetable: false);
-        registry?.QueueOrApplyEntityOccupancy(entity);
-
-        if (attackWorld is not null) entity.ArmAttack(attackWorld);
-
-        // gInitRailMoverEntity.c:124-126 (asm/us/main.s:46711-46717: lw $v0, 0x118($s1); andi 0x4000)
-        // checks obj +0x118 (RailMover.Flags), not obj +0x24 (Entity.Flags).
-        if (((entity.RailMover?.Flags ?? 0) & 0x4000) != 0 && registry is not null &&
-            registry.RegisterGroundObject(GroundObjectEntry.ForEntity(entity, entity.Model, 0,
-                entity.GroundObjectPose)))
+        // gSpawnQueuedEntity assigns the parent id before message 2 and appends it after children.
+        world.SpawnBeforeAppend(entity, () =>
         {
-            entity.SetGroundRemover(e => registry.RemoveGroundObject(e));
-        }
+            // gInitEntityBase.c:167 runs before the rail setup's ground-registration tail.
+            registry?.QueueOrApplyEntityOccupancy(entity);
+            if (((entity.RailMover?.Flags ?? 0) & 0x4000) != 0 && registry is not null &&
+                registry.RegisterGroundObject(GroundObjectEntry.ForEntity(entity, entity.Model, 0,
+                    entity.GroundObjectPose)))
+                entity.SetGroundRemover(e => registry.RemoveGroundObject(e));
+
+            if (record.Type == MountedTurretCarrier.EntityType || record.Type == CactClassFiveEntity.Type28EntityType)
+            {
+                // gSetupMountedTurretCarrier.c:76-79 (type 20, one child) and gInitType28Entity.c:60-75
+                // (type 28, one child per present LSRa slot 3+i, in slot order): spawn child, clear
+                // +0xA0, set child +0x24 bit 0x10, then queue occupancy a second time. The child's
+                // +0xA0 slot is the copy gInitActorFromSpawn.c makes of the carrier's slot unless the
+                // per-slot flag byte (tACT +0x4C+i) carries bit 0x4; the port initializes the same
+                // slot directly from the descriptor the copy would carry (tACT +0x24 for slot 0, the
+                // per-slot config at +0x44+0x10i for type-28 slots i>0).
+                int slots = record.Type == CactClassFiveEntity.Type28EntityType ? 4 : 1;
+                for (int slot = 0; slot < slots; slot++)
+                {
+                    if (slots > 1 && !Type28SlotPresent(record, slot, resolveModel))
+                    {
+                        entity.Children[slot] = null; // gInitType28Entity.c:73 writes 0 for absent slots.
+                        continue;
+                    }
+                    var attack = (record.U8(0x4C + slot) & 4) == 0
+                        ? ArmyTypeHandler.CreateMountedPartSlot(record, attackTable,
+                            slot == 0 ? 0x24 : 0x44 + 0x10 * slot)
+                        : null;
+                    var child = new MountedCarrierChildEntity(entity, resolveModel, slot, attack);
+                    world.SpawnBeforeAppend(child, () =>
+                    {
+                        registry?.QueueOrApplyEntityOccupancy(child); // gInitEntityBase.c:167
+                        child.FinishSpawn();                        // gInitActorFromSpawn.c:232-240
+                    });
+                    entity.Children[slot] = child;
+                    child.Flags |= 0x10;
+                    registry?.QueueOrApplyEntityOccupancy(child);
+                    child.ArmChildAttack(attackWorld, nextRandom);
+                }
+                if (record.Type == MountedTurretCarrier.EntityType)
+                    entity.ClearCarrierAttack();                    // gSetupMountedTurretCarrier.c:77
+            }
+        });
+        if (attackWorld is not null) entity.ArmAttack(attackWorld);
         return entity;
     }
 }

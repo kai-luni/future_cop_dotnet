@@ -226,7 +226,7 @@ public sealed class AnimatedType11ActorTests
     }
 
     /// <summary>
-    /// Todo 120: the type-11 emplacements of the four neutral corner compounds are drawn by the
+    /// Odd, inactive turrets: the type-11 emplacements of the four neutral corner compounds are drawn by the
     /// animated actor pass, not dropped. <c>LevelSceneTerrainSigns</c> refuses every type-11 record
     /// whose model carries an <c>AnmD</c> clip table, and retail has no separate static sign path:
     /// <c>gLoadActorChunk.c:157,163</c> hands every <c>Cact</c> actor to

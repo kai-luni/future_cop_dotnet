@@ -96,6 +96,10 @@ public sealed class SceneNodeBandTests
     public void BandMissIsNotDrawnWhileItsNeighbourIs()
     {
         var scene = SceneAtPad(47);
+        // Record-driven camera: controlled caller camera for the measured cell masks; once the walker is
+        // attached the drawn view takes elevation and boom from the chase record, so the
+        // attribution switch restores the caller elevation and boom (the record yaw still drives).
+        scene.UseOrbitElevationAndBoomForTests = true;
         scene.Render(new LevelCamera(0.0, 20.0, 0x1200));
 
         var missed = scene.SceneNodePasses.Single(p => p.Id == 194);
@@ -122,6 +126,10 @@ public sealed class SceneNodeBandTests
     public void VisibleAndDrawnCountersAreSeparate()
     {
         var scene = SceneAtPad(47);
+        // Record-driven camera: controlled caller camera for the visible/drawn counter pins; once the walker
+        // is attached the drawn view takes elevation and boom from the chase record, so the
+        // attribution switch restores the caller elevation and boom (the record yaw still drives).
+        scene.UseOrbitElevationAndBoomForTests = true;
         scene.Render(new LevelCamera(0.0, 20.0, 0x1200));
 
         Assert.Equal(17, scene.VisibleSceneProps);
@@ -141,6 +149,10 @@ public sealed class SceneNodeBandTests
     {
         var scene = new LevelScene(Pa("HK.MIS"));
         scene.EnableObjectives();
+        // Record-driven camera: controlled caller camera for the measured cell masks; once the walker is
+        // attached the drawn view takes elevation and boom from the chase record, so the
+        // attribution switch restores the caller elevation and boom (the record yaw still drives).
+        scene.UseOrbitElevationAndBoomForTests = true;
         var prop = scene.ObjectRegistry.SceneProps.First();
         scene.AttachWalker(new MechBody { X = prop.X, Y = prop.Y, Z = prop.Z, Form = 0 });
         scene.Render(new LevelCamera(0.0, 20.0, 0x1200));
@@ -166,6 +178,10 @@ public sealed class SceneNodeBandTests
         string ov = Path.Combine(Path.GetDirectoryName(pa)!, "CW", "OV.MIS");
         var scene = new LevelScene(ov);
         scene.EnableObjectives();
+        // Record-driven camera: controlled caller camera for the measured cell masks and counters; once the
+        // walker is attached the drawn view takes elevation and boom from the chase record, so
+        // the attribution switch restores the caller elevation and boom (the record yaw still drives).
+        scene.UseOrbitElevationAndBoomForTests = true;
         var prop = scene.ObjectRegistry.SceneProps.Single(p => p.Id == 534);
         int ground = LevelGround.Height(scene.Map, prop.X, 0x100000, prop.Z, out _);
         scene.AttachWalker(new MechBody { X = prop.X, Y = ground, Z = prop.Z, Form = 0 });

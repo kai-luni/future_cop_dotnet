@@ -344,6 +344,10 @@ public sealed class PurchasePathTests
         scene.AttachWalker(walker);
         scene.Objectives!.Score.Score[0] = 5;
 
+        // The bought helicopter spawns airborne (high Y where the retail ground chase eye sits
+        // below it looking down); restore the controlled caller elevation/boom for this unit-draw
+        // inspection (same fixture pin as the other controlled-camera checks in this class).
+        scene.UseOrbitElevationAndBoomForTests = true;
         scene.Render(new LevelCamera(0.0, 20.0, 0x1200));
         Assert.Equal(0, scene.SpawnedUnitPrimitives);
         Assert.Equal(0, scene.PadMarkerLines);
@@ -371,6 +375,10 @@ public sealed class PurchasePathTests
         walker.Y = bought.Y;
         walker.Z = bought.Z;
         scene.AttachWalker(walker);
+        // The bought helicopter spawns airborne (high Y where the retail ground chase eye sits
+        // below it looking down); restore the controlled caller elevation/boom for this unit-draw
+        // inspection (same fixture pin as the other controlled-camera checks in this class).
+        scene.UseOrbitElevationAndBoomForTests = true;
         scene.Render(new LevelCamera(0.0, 20.0, 0x1200));
         Assert.True(scene.SpawnedUnitPrimitives > 0,
             "the bought unit drew " + scene.SpawnedUnitPrimitives + " primitives");
@@ -426,6 +434,12 @@ public sealed class PurchasePathTests
     {
         var (scene, pad) = SceneWithOnlyThisPadMarked(152);
         scene.ShowPadMarkers = true;
+        // Record-driven camera: controlled caller camera for the cull-boundary pins; the steep fixture
+        // elevation keeps the pad projecting inside the 0x38000 box so the boundary is reachable,
+        // and once the walker is attached the drawn view would otherwise take elevation and boom
+        // from the chase record - the attribution switch restores the caller elevation and boom
+        // (the record yaw still drives).
+        scene.UseOrbitElevationAndBoomForTests = true;
         var camera = new LevelCamera(0.0, 70.0, 0x6000);
         foreach (var (dx, dz) in new[] { (1, 0), (0, 1) })
         {
@@ -452,6 +466,11 @@ public sealed class PurchasePathTests
     {
         var (scene, _) = SceneWithOnlyThisPadMarked(152);
         scene.ShowPadMarkers = true;
+        // Record-driven camera: controlled caller camera for the projected marker rows ("with this camera"
+        // below); once the walker is attached the drawn view takes elevation and boom from the
+        // chase record, so the attribution switch restores the caller elevation and boom (the
+        // record yaw still drives).
+        scene.UseOrbitElevationAndBoomForTests = true;
         var camera = new LevelCamera(0.0, 20.0, 0x1200);
         scene.Render(camera);
         Assert.Equal(6, scene.PadMarkerLines);

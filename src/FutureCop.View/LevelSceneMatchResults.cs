@@ -1,3 +1,4 @@
+using FutureCop.Assets;
 using FutureCop.Game;
 
 namespace FutureCop.View;
@@ -24,6 +25,8 @@ public sealed partial class LevelScene
     private const int ScreenCountdown = 2;
     private const int ResultWord = 0x40 / 4;
     private const int DefeatWord = 0x44 / 4;
+    // gGameSession +0x4C: the Precinct Assault round word (gGameMain.c:207, gInitStrategicDrone.c:134).
+    private const int RoundWord = 0x4C / 4;
 
     // The retail calls of func_80028164 that draw the table this panel shows: the centre label stream
     // at x = 0xA0 colour 9 and the middle stat stream at x = 0x46 (player 1) and x = 0xFA (player 2)
@@ -36,7 +39,6 @@ public sealed partial class LevelScene
     // gDrawPlayerResultsScreen.c:120 resets the raw-word cursor before its eleven block calls.
     private const int FirstStatWord = 3;
 
-    private int _soloResultsRoundCounter;
     private ResultsTextBlockData? _resultsTextData;
     private bool _resultsTextDataLoaded;
 
@@ -58,24 +60,49 @@ public sealed partial class LevelScene
     private readonly PlayerStatWords _resultsDefaults = new();
 
     /// <summary>
-    /// Solo results round counter, mirroring retail <c>gGameSession +0x4C</c> on results entry
-    /// (initialized to 0 in <c>gGameMain.c:207</c> and written as 0 on fresh solo CONFT entry in
-    /// <c>gHandleProfileListItem.c:150-180</c> because <c>D_8009B4E4[3].unk1F == 0</c>). Isolated
-    /// from <see cref="RpnsVmState.GameSession"/>[19] because the port copies the separate Sky
-    /// Captain AI strategy default <see cref="SkyCaptainSystem.Economy"/>.<c>S4C</c> (4) into slot
-    /// 19 via <see cref="PurchasePadSystem.SyncFromEconomy"/>.
+    /// The live round word <c>gGameSession +0x4C</c> (session word 19) the results screen formats and
+    /// advances (gDrawPlayerResultsScreen.c:111-117). Retail keeps one word: gGameMain.c:207 clears it
+    /// at boot, the 1P level select writes the chosen row (gHandleProfileListItem.c:150-180), the
+    /// Captain ladder load scripts test it, gInitStrategicDrone.c:134-139 clamps it and uses it as the
+    /// strategy level, and the round loop carries it into the next module load (gGameMain.c:274-276).
+    /// Before the mission's session bank exists it is the round the scene starts with
+    /// (<see cref="EnableFiring"/> copies <see cref="PrecinctAssaultSession.LevelRow"/>); setting it
+    /// then is the state a round-loop reload or the 1P level-select row leaves.
     /// </summary>
-    internal int SoloResultsRoundCounter
+    public int SessionRoundWord
     {
-        get => _soloResultsRoundCounter;
-        set => _soloResultsRoundCounter = value;
+        get => _purchasePads is { } pads ? pads.VmState.GameSession[RoundWord] : _sessionRound;
+        internal set
+        {
+            if (_purchasePads is { } pads) pads.VmState.GameSession[RoundWord] = value;
+            else _sessionRound = value;
+        }
     }
+
+    /// <summary>
+    /// Test-visible attribution switch: when set before the mission loads, the Captain spawn reads this
+    /// strategy level instead of the live round word (gInitStrategicDrone.c:134-139). No retail path
+    /// sets it; the raster golden attribution forces the port's former fixed level 4 through it to
+    /// reproduce the pre-round-word digests in the same replay.
+    /// </summary>
+    internal int? CaptainStrategyLevelOverride { get; set; }
+
+    /// <summary>
+    /// gFinishScreenModule state 9 (gFinishScreenModule.c:115-121, asm func_80025B7C
+    /// @ 0x80025C68-0x80025C90): the next screen state the results exit maps from the two result words -
+    /// 0 (front end) when <c>+0x40 == +0x44</c>, otherwise 1 (the mission module runs again). Null
+    /// without a session bank.
+    /// </summary>
+    public int? FinishScreenNextState => _purchasePads is { } pads
+        ? PrecinctAssaultRoundLoop.FinishResultsState(pads.VmState.GameSession[ResultWord],
+            pads.VmState.GameSession[DefeatWord])
+        : null;
 
     /// <summary>The solo Precinct Assault result, latched when the retail screen countdown expires.</summary>
     public MatchOutcome? MatchResult { get; private set; }
 
     /// <summary>
-    /// The solo round the results screen presents: <see cref="SoloResultsRoundCounter"/> plus one,
+    /// The solo round the results screen presents: <see cref="SessionRoundWord"/> plus one,
     /// snapshotted with <see cref="MatchResult"/> on the single frame that enters the results screen
     /// (gDrawPlayerResultsScreen 80028164:108-118). Null outside a solo match.
     /// </summary>
@@ -235,7 +262,11 @@ public sealed partial class LevelScene
         // frame starts with no cached stat words.
         ResetResultsTextBlock();
         if (_secondPlayer is null && ResultRound is null)
-            ResultRound = LatchSoloRound(ref _soloResultsRoundCounter, MatchResult.Value);
+        {
+            int round = vm.GameSession[RoundWord];
+            ResultRound = LatchSoloRound(ref round, MatchResult.Value);
+            vm.GameSession[RoundWord] = round;
+        }
     }
 
     /// <summary>

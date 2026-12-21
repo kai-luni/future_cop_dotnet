@@ -47,7 +47,7 @@ public static class MechSpawn
         Array.Clear(body.Basis);
         body.Basis[0] = body.Basis[4] = body.Basis[8] = 0x10000;
         ResetCompoundState(body, spawn.Heading, model.Id);
-        // The facing axis follows the stored heading at spawn (pre-309 CreateWalker behaviour); the
+        // The facing axis follows the stored heading at spawn (the CreateWalker behaviour from before the negative-heading start); the
         // respawn reset (gRespawnPlayerEntity.c:146-157) writes only the heading.
         (body.AxisX, body.AxisZ) = MechMath.SinCos(body.Angle);
         return body;

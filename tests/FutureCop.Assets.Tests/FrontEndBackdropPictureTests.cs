@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using FcMainMenu;
 using FutureCop.Assets;
 using Xunit;
 
@@ -8,7 +9,7 @@ namespace FutureCop.Assets.Tests;
 /// Todo 275: the front-end main-menu background picture. Retail's menu draw
 /// (<c>gUpdateAndDrawFrontEndMenu</c> func_80078DD0, jal func_800826A0 at asm/us/main.s:122589)
 /// runs <c>gComposeScreenSlices</c> (<c>func_800826AC</c>) with the main descriptor's backdrop index
-/// 1 (<c>gSetupFrontEndMenus.c:161</c>, <c>gActivateMenuPanel.c:83</c>). Descriptor 1 of
+/// 1 (<c>gSetupFrontEndMenus.c:159</c>, <c>gActivateMenuPanel.c:83</c>). Descriptor 1 of
 /// <c>D_8009B32C</c> (asm/us/main.s:162124) = count 2, two-pass 0, dim 1, blocks 3 and 4, decoded from
 /// the streamed <c>Cmdc</c> records of <c>CW/FE.MIS</c> and drawn as two 160x240 sprites at
 /// (0,0)/(0xA0,0) with 0x60 modulation, doubled to the 640x480 display.
@@ -422,5 +423,128 @@ public sealed class FrontEndBackdropPictureTests
             Assert.Equal((r, g, b), (rgb[i * 3], rgb[i * 3 + 1], rgb[i * 3 + 2]));
         Assert.Null(FrontEndBackdrop.TryLoad(null));
         Assert.Null(FrontEndBackdrop.TryLoad(Path.Combine(Path.GetTempPath(), "fc-missing-" + Guid.NewGuid().ToString("N") + ".MIS")));
+    }
+}
+
+/// <summary>
+/// Todo 275 panel wiring: the backdrop descriptor each launcher panel screen picks
+/// (<see cref="MenuFlow.BackdropDescriptorFor"/>, the retail menu descriptor's +3/unk03 of
+/// gSetupFrontEndMenus.c copied into D_8009F875 by gActivateMenuPanel.c:82-85), the flat fallback
+/// without an archive, and the non-main panels composed from the shipped CW/FE.MIS.
+/// </summary>
+public sealed class FrontEndBackdropPanelMappingTests
+{
+    private static string Disc(string relative) =>
+        Path.Combine(Environment.GetEnvironmentVariable("FC_RETAIL_DISC") ?? "build/disc/files", relative);
+
+    [Theory]
+    [InlineData(MenuScreen.Main, 1, 1)]   // D_800A3808 unk03 = 1 (gSetupFrontEndMenus.c:159)
+    [InlineData(MenuScreen.Main, 2, 1)]
+    [InlineData(MenuScreen.Setup, 1, 1)] // D_800A37A8 unk03 = 1 (:164)
+    [InlineData(MenuScreen.Setup, 2, 3)] // D_800A37D8 unk03 = 3 (:173)
+    [InlineData(MenuScreen.Hub, 1, 1)]    // D_800A38C8/D_800A3898/D_800A3868 unk03 = 1 (:197,190,182)
+    [InlineData(MenuScreen.Hub, 2, 1)]
+    [InlineData(MenuScreen.Audio, 1, 1)]  // D_800A3778 unk03 = 1 (:215)
+    [InlineData(MenuScreen.Audio, 2, 1)]
+    [InlineData(MenuScreen.Loadout, 1, 2)] // D_800A3628 unk03 = 2 (:220)
+    [InlineData(MenuScreen.Loadout, 2, 4)] // D_800A3658 unk03 = 4 (:227)
+    public void PanelScreenPicksItsRetailDescriptor(MenuScreen screen, int players, int expected)
+    {
+        Assert.Equal(expected, MenuFlow.BackdropDescriptorFor(screen, players));
+        Assert.InRange(expected, 0, FrontEndBackdrop.Descriptors.Length - 1);
+    }
+
+    [Theory]
+    [InlineData(MenuScreen.Scene, 1)]
+    [InlineData(MenuScreen.Scene, 2)]
+    [InlineData(MenuScreen.Results, 1)]
+    [InlineData(MenuScreen.Results, 2)]
+    [InlineData(MenuScreen.Quit, 1)]
+    public void ScreensWithoutRetailBackdropStayFlat(MenuScreen screen, int players) =>
+        Assert.Null(MenuFlow.BackdropDescriptorFor(screen, players));
+
+    [Fact]
+    public void TwoPlayerPanelsPickTwoPassDescriptors()
+    {
+        // The two-pass backdrops retail composes for the other panels (todo 275): 2P player setup
+        // picks descriptor 3, the loadouts pick 2 (1P) and 4 (2P); all are two-pass entries of
+        // D_8009B32C, while the 1P setup, hub and audio panels share the single-pass descriptor 1.
+        foreach (var (screen, players) in new[] { (MenuScreen.Setup, 2), (MenuScreen.Loadout, 1), (MenuScreen.Loadout, 2) })
+        {
+            int descriptor = MenuFlow.BackdropDescriptorFor(screen, players)!.Value;
+            Assert.NotEqual(0, FrontEndBackdrop.Descriptors[descriptor].TwoPass);
+        }
+        foreach (var (screen, players) in new[] { (MenuScreen.Setup, 1), (MenuScreen.Hub, 1), (MenuScreen.Hub, 2), (MenuScreen.Audio, 1) })
+        {
+            int descriptor = MenuFlow.BackdropDescriptorFor(screen, players)!.Value;
+            Assert.Equal(FrontEndBackdrop.MainMenuDescriptor, descriptor);
+            Assert.Equal(0, FrontEndBackdrop.Descriptors[descriptor].TwoPass);
+        }
+    }
+
+    [Fact]
+    public void MissingArchiveKeepsEveryPanelBackdropFlat()
+    {
+        string missing = Path.Combine(Path.GetTempPath(), "fc-missing-" + Guid.NewGuid().ToString("N") + ".MIS");
+        foreach (var (screen, players) in new[] {
+            (MenuScreen.Setup, 1), (MenuScreen.Setup, 2), (MenuScreen.Hub, 1), (MenuScreen.Hub, 2),
+            (MenuScreen.Audio, 1), (MenuScreen.Loadout, 1), (MenuScreen.Loadout, 2) })
+        {
+            int descriptor = MenuFlow.BackdropDescriptorFor(screen, players)!.Value;
+            Assert.Null(FrontEndBackdrop.TryLoad(null, descriptor));
+            Assert.Null(FrontEndBackdrop.TryLoad(missing, descriptor));
+        }
+        // The null backdrop the launcher passes on these paths renders the unchanged flat fill.
+        var rgb = new byte[FrontEndBackdrop.DisplayWidth * FrontEndBackdrop.DisplayHeight * 3];
+        FrontEndBackdrop.RenderMenuFrame(rgb, null);
+        int r = (FrontEndBackdrop.FlatFill >> 16) & 0xFF, g = (FrontEndBackdrop.FlatFill >> 8) & 0xFF, b = FrontEndBackdrop.FlatFill & 0xFF;
+        for (int i = 0; i < FrontEndBackdrop.DisplayWidth * FrontEndBackdrop.DisplayHeight; i++)
+            Assert.Equal((r, g, b), (rgb[i * 3], rgb[i * 3 + 1], rgb[i * 3 + 2]));
+    }
+
+    [RetailFact]
+    public void PanelDescriptorsComposeFromShippedFeMis()
+    {
+        string mis = Disc("CW/FE.MIS");
+        var rgb = new byte[FrontEndBackdrop.DisplayWidth * FrontEndBackdrop.DisplayHeight * 3];
+        int flatR = (FrontEndBackdrop.FlatFill >> 16) & 0xFF;
+        int flatG = (FrontEndBackdrop.FlatFill >> 8) & 0xFF;
+        int flatB = FrontEndBackdrop.FlatFill & 0xFF;
+
+        var main = FrontEndBackdrop.TryLoad(mis, FrontEndBackdrop.MainMenuDescriptor);
+        Assert.NotNull(main);
+
+        foreach (var (screen, players) in new[] {
+            (MenuScreen.Setup, 1), (MenuScreen.Setup, 2), (MenuScreen.Hub, 1), (MenuScreen.Hub, 2),
+            (MenuScreen.Audio, 1), (MenuScreen.Audio, 2), (MenuScreen.Loadout, 1), (MenuScreen.Loadout, 2) })
+        {
+            int? mapped = MenuFlow.BackdropDescriptorFor(screen, players);
+            Assert.NotNull(mapped);
+            var backdrop = FrontEndBackdrop.TryLoad(mis, mapped.Value);
+            Assert.NotNull(backdrop);
+            Assert.Equal(mapped.Value, backdrop!.DescriptorIndex);
+            var desc = FrontEndBackdrop.Descriptors[mapped.Value];
+            Assert.Equal(desc.Dim != 0 ? FrontEndBackdrop.DimModulation : FrontEndBackdrop.FullModulation,
+                backdrop.Modulation);
+
+            // The composed panel frame is the decoded picture, not the 0x10182e flat fill.
+            FrontEndBackdrop.RenderMenuFrame(rgb, backdrop);
+            int fromPicture = 0;
+            for (int i = 0; i < FrontEndBackdrop.DisplayWidth * FrontEndBackdrop.DisplayHeight; i++)
+                if (rgb[i * 3] != flatR || rgb[i * 3 + 1] != flatG || rgb[i * 3 + 2] != flatB) fromPicture++;
+            Assert.True(fromPicture > FrontEndBackdrop.DisplayWidth * FrontEndBackdrop.DisplayHeight * 3 / 4,
+                $"{screen}/{players}: only {fromPicture} pixels differ from the flat fill");
+
+            if (desc.TwoPass != 0)
+            {
+                // A two-pass panel must not silently show the main-menu picture: pass 1 overlays its
+                // inset blocks over the descriptor-1 base (gComposeScreenSlices.c:94-117).
+                int differedFromMain = 0;
+                for (int i = 0; i < FrontEndBackdrop.Width * FrontEndBackdrop.Height; i++)
+                    if (backdrop.Screen[i] != main!.Screen[i]) differedFromMain++;
+                Assert.True(differedFromMain > 1000,
+                    $"{screen}/{players}: pass 1 changed only {differedFromMain} pixels over descriptor 1");
+            }
+        }
     }
 }

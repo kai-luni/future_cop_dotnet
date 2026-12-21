@@ -78,6 +78,91 @@ question is settled in Round 4 of `## Status` (reachable, fixed in MenuFlow.cs).
   that records the owner-carrying play.
 
 ## Status
+Delivered in pkg 1223 (task/1223-258); the residual criteria in Open remain open.
+
+### Status (2026-12-20, base 1c14c1a107cd637e7aaf60565e2a53066f7f2664, task/1223-258)
+
+- **Task 1 re-verified delivered at this head** (b131b4a second-player weapon block, b135a05 P2
+  form-change cue; both ancestors of 1c14c1a): `SecondPlayerFormChangeCueTests` 4/0/0,
+  `SecondPlayerWeaponTests` 7/0/0, `WeaponOwnerCueSplitPanTests` 6/0/0 (byte-unchanged),
+  `OwnerCueSplitPanTests` 12/0/0, `FormWeaponCueOrderTests` 3/0/0, `GaugeEdgeCueTests` 5/0/0,
+  `LevelFormWiringTests` 6/0/0, all exit 0. The new
+  `AnimationStreamCueOwnerTests.SplitSessionRecordsSecondPlayerFormFireAndEmptyCuesAtHardRight`
+  re-pins that acceptance consolidated in one competitive CONFT split session through the production
+  host path: P2's fire cue, empty-ammo 0x0D and form-change 0x15 at pan 0x7F with
+  `SecondPlayerUnit` as owner, P1's fire cue at pan 0, and owner-0 `PlaySessionSfx(63)` at 0x40.
+- **Task 2 animation-stream site bound.** `MechWalker.cs:797,807` now raise
+  `MechWorld.ApplyAnimationSoundEvent(self, ev)` (`MechWorld.cs:186`), carrying the emitting body the
+  way retail passes `self` as arg1 (gTickOnFootPhysics.c:886-892,901-903). The method mirrors
+  gApplyAnimationSoundEvent.c:61-97 line by line: the 0x20 request guard (:67), `track = ev & 7`
+  (:69), the entity's own stream slot (`object->info->stream` = the body's `Port`, :68), and the
+  D_800A1810 state modelled by `LoopingTracks` (`MechWorld.cs:144`, track) plus the new
+  `StreamPlaying` (`MechWorld.cs:150`, playing), which `SetLoopingSound` (`MechWorld.cs:160`)
+  maintains like func_800471C4 maintains the shared playing word. The one-shot cues (:73
+  `track | 0x38`, :78 `stream->track + 0x32`, :90 `0x3D`) raise the existing `MechWorld.Sound` hook
+  (`MechWorld.cs:136`) with the emitting body as owner, so the pre-existing level binding
+  (`LevelScene.cs:3090`, `PlayPlayerOneShot(id, PlayerEntityOf(emitter))`) plays them through
+  `PlayEffectForOwner` and the split origin mix pans them by the owner's +0xC1 byte
+  (gComputeSpatialSoundAttenuation.c:69-87). No LevelScene code changed. `SoundEvent`
+  (`MechWorld.cs:114`) keeps its `Action<int>` shape as the raw record: `MechWalkVectorTests.cs:327`
+  and `tests/golden/mech-walk.vectors` pin the raw ids (that file is outside this task's allowed
+  paths) and mech_harness.c:302 discards the object, so the record stays harness-parity exact
+  (2332/0/0 green).
+- **New tests** `tests/FutureCop.Assets.Tests/AnimationStreamCueOwnerTests.cs`, 5 `[RetailFact]`,
+  all through the production host path (CONFT mission, real player model clip tables) into the
+  level mixer's play log with the owner read back through `LevelScene.OnPlayerOneShot`:
+  1. `SplitWalkFootstepCuePansByEachOwnerAndStartsEachStream` — both players walk; the walk clip's
+     track-2 footstep event starts each stream loop (:85-88, `LoopingTracks[port] == 2`,
+     `StreamPlaying[port]`) and re-triggers with cue 0x3A (:73), P1 at pan 0 / P2 at 0x7F with the
+     matching owner entity per play.
+  2. `WalkToIdleStopCuePansByEachOwner` — releasing the stick raises a track-7 request; :78 plays
+     the stop cue 0x34 (2 + 0x32) once per player (P1 pan 0 first, P2 pan 0x7F), :80 clears
+     `StreamPlaying`, the track word keeps 2.
+  3. `TriangleTrackSixOneShotCuePansByItsOwner` — Triangle while walking requests track 6; :90 plays
+     0x3D with the owner, and the frame's post-state shows `LoopingTracks == 6` with
+     `StreamPlaying == false` (the :85/:90 signature, distinguishing it from a 5|0x38 re-trigger).
+  4. `SoloWalkFootstepCueStaysCentred` — solo control: the same 0x3A cue with P1's owner records at
+     pan 0x40 in spatial mode 1 (the pan needs the split/stereo condition, :69-87).
+  5. The Task 1 consolidated recording above.
+- **Mutation proofs** (each: forced `dotnet build tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj -m:1 --no-incremental -v q` exit 0, filter run unpiped with `rc=$?` captured, restore via
+  `git checkout --`, sha256 pair confirmed, forced rebuild, green):
+  - M1 owner dropped at the play path (`LevelScene.cs:3090` → `PlayPlayerOneShot(id, null)`):
+    filter `FullyQualifiedName~AnimationStreamCueOwnerTests|FullyQualifiedName~WeaponOwnerCueSplitPanTests|FullyQualifiedName~LevelFormWiringTests|FullyQualifiedName~OwnerCueSplitPanTests|FullyQualifiedName~SecondPlayerFormChangeCueTests`
+    exit 1, **Failed 6 / Passed 21 / Skipped 0** (the four owner-pan tests of the new class plus
+    `OwnerCueSplitPanTests`' two refused-transform pins of the same shared binding); sha256
+    `LevelScene.cs` `cd28b012baf78c3df6fe9d4a26e422f42a977a5ee8e90b3ba0dfbfaf7f06ccee` before and
+    after; rebuilt, green 27/0/0 exit 0.
+  - M2a owner dropped at the :73 raise (`Sound?.Invoke(null!, track | 0x38)`): filter
+    `FullyQualifiedName~AnimationStreamCueOwnerTests` exit 1, **Failed 2 / Passed 3 / Skipped 0**
+    (SplitWalk + SoloWalk, the two 0x3A pins; the :78/:90/Task-1 tests stay green).
+  - M2b owner dropped at the :78 raise: exit 1, **Failed 1 / Passed 4 / Skipped 0**
+    (WalkToIdleStopCuePansByEachOwner only).
+  - M2c owner dropped at the :90 raise: exit 1, **Failed 1 / Passed 4 / Skipped 0**
+    (TriangleTrackSixOneShotCuePansByItsOwner only).
+  - M2a/b/c sha256 `MechWorld.cs`
+    `cbc2668589d2af55bfe92c1a127162b37bf0b01215f0b462188b2ae20a0d2306` before and after each.
+  - M3 feature off (`MechWalker.cs:797,807` back to `world.SoundEvent?.Invoke(...)`): filter
+    `FullyQualifiedName~AnimationStreamCueOwnerTests|FullyQualifiedName~MechWalkVectorTests`
+    exit 1, **Failed 4 / Passed 2333 / Skipped 0** — the four animation-cue tests red, the Task-1
+    test green (weapon path), and all 2332 vector tests green (the raw record path is preserved);
+    sha256 `MechWalker.cs`
+    `04e6ff02b6129eb9892cf9c2e3ae36ecd9ac0e0a0cfcd2db7da3b0c2a0298b5b` before and after; final
+    forced rebuild exit 0 and green 2337/0/0 exit 0.
+- **Filtered runs at the delivery head** (retail exports, `--no-build -m:1`, each exit 0):
+  `AnimationStreamCueOwnerTests` 5/0/0, `WeaponOwnerCueSplitPanTests` 6/0/0, `MenuFlowTests`
+  76/0/0, `LevelSceneRasterGoldenTests` 43/0/0 (the earlier 39 predates this head; digests
+  unchanged, `tests/golden` untouched), `SkyCaptainRearmHkTests` 1/0/0,
+  `SecondPlayerFormChangeCueTests` 4/0/0, `SecondPlayerWeaponTests` 7/0/0, `OwnerCueSplitPanTests`
+  12/0/0, `FormWeaponCueOrderTests` 3/0/0, `GaugeEdgeCueTests` 5/0/0, `LevelFormWiringTests` 6/0/0,
+  `MechWalkVectorTests` 2332/0/0, `MechHoverFormPlatformTests` 17/0/0, `MechLoopingSoundParityTests`
+  5/0/0, `ClampToWorldBoundsParityTests` 3/0/0, `EnemyFireSceneTests` 4/0/0, `PlayerFormTests`
+  5/0/0, `WeaponAnimTests` 12/0/0, `MechInputVectorTests` 38/0/0, `WeaponPickupTests` 30/0/0,
+  `DomeEffectLoadoutTests` 10/0/0, `PeriodicParticleEmitterTests` 71/0/0, `WeaponRecoilTests` 3/0/0,
+  `EntityScriptScoringTests` 1/0/0 (Failed/Passed/Skipped).
+- **Not run here**: the full `FutureCop.Assets.Tests` suite, `FutureCop.Gpu.Tests`, device
+  rendering, and Kai's audible stereo playtest. This block supersedes the historical Evidence line
+  "The animation event path is raised but never bound" and the pre-2026-12-20 Open bullet on
+  `MechWorld.SoundEvent`; those blocks are left untouched below.
 
 Round 4 (base `4a190bb1b1a9cc3c43110d746c24c04f0d130178`, branch `task/1222-258`): the Task 1
 cross-kind cue-order divergence is settled as **reachable and fixed**. The form-transition mask of
@@ -340,7 +425,10 @@ settled without a new implementation:
 
 Remaining open items:
 
-- Options sub-panel, map screen and session pause (Task 2): re-run individually at `87727b4`,
+- Options sub-panel, map screen and session pause (Task 2): re-checked at `1c14c1a` (2026-12-20),
+  `git grep -n -E 'gDrawOptionsSubPanel|func_800260B8|gUpdateMapScreenView|func_800267C8|func_80027510|func_800271A4' -- src tools`
+  still returns only the XML comment at `src/FutureCop.Game/CameraGroundAnchor.cs:139`; the screens
+  remain unported, so there is no site to carry an owner yet. Earlier re-run at `87727b4`:
   `git grep -n` for `gDrawOptionsSubPanel`, `func_800260B8`, `gUpdateMapScreenView`, `func_800267C8`,
   and `func_80027510` across `src tools` returned no hits (exit 1); `func_800271A4` returned only
   the XML comment at `src/FutureCop.Game/CameraGroundAnchor.cs:139` (exit 0).
@@ -352,16 +440,25 @@ Remaining open items:
   and `gUpdateMapScreenView.c:224` use the relevant player entity; `gRunSessionFrame.c:197,199,334`
   uses the toggled `struct Game *` (`game` / `endbase[index]`); and
   `src/game/gameplay-ai/gRunSoloSessionFrame.c:140,219` uses `gPlayerEntities`.
-- `MechWorld.SoundEvent` (Task 2): `git grep -n -E '\bSoundEvent\b' -- src tools` returned only
+- `MechWorld.SoundEvent` / func_80047088 (Task 2): **bound 2026-12-20 at base `1c14c1a`** — see the
+  Status block above; the bullet below is the historical pre-binding state, kept untouched.
+  Historical record: `git grep -n -E '\bSoundEvent\b' -- src tools` returned only
   `src/FutureCop.Game/Mech/MechWorld.cs:109` (`Action<int>?`, documented as recorded, not executed)
   and the two invokes in `src/FutureCop.Game/Mech/MechWalker.cs:797,807`.
   `git grep -n -P '\bSoundEvent\s*(?:=(?!=)|\+=|-=)' -- src tools` returned no hits (exit 1), so there
-  is no production binding. Retail `src/game/gameplay-ai/gTickOnFootPhysics.c:886-892,901-903`
+  was no production binding. Retail `src/game/gameplay-ai/gTickOnFootPhysics.c:886-892,901-903`
   passes `self` with the event; `src/game/platform/gApplyAnimationSoundEvent.c:14-25,61-95` uses that
   object's stream selector, the `D_800A1810` playing/track/handle table, `func_80046E88`,
-  owner-carrying cues and the `voice[2] -= 0x64` trim. The present delegate cannot carry the entity;
-  implementing the complete stream path and retargeting `MechWalker.cs` remains open as a separate
-  follow-up.
+  owner-carrying cues and the `voice[2] -= 0x64` trim.
+  **Still open after the binding** (C lines): the `D_800A1810` handle word
+  (gApplyAnimationSoundEvent.c:14-25) is not modelled — the func_800243F8 release of :79 goes
+  through the `LoopingSound` boundary as a 0xFF stop instead; the `voice[2] -= 0x64` trim of :74-76
+  and :91-93 is not modelled; and the func_80046E88 loop start of :87 keeps the port's centred
+  `SetEntityLoop` mix although retail passes `object`, which reaches func_800458E8 as `extra`
+  (gPlaySoundIdOnVoice.c) and would pan by the owner's +0xC1 in a split frame. The raw `SoundEvent`
+  record keeps its `Action<int>` shape for the C-harness parity vectors (mech_harness.c:302
+  discards the object; `MechWalkVectorTests.cs:327` and `tests/golden/mech-walk.vectors` pin the
+  raw ids).
 - Legacy `AdvanceWalker`: `git grep -l 'AdvanceWalker' -- tests | wc -l` = **30** files;
   `git grep -l -E '\.AdvanceWalker[[:space:]]*\(' -- tests | wc -l` = **29** files;
   `git grep -n -E '\.AdvanceWalker[[:space:]]*\(' -- tests | wc -l` = **83** direct calls
@@ -374,5 +471,8 @@ Remaining open items:
   `FutureCop.Gpu.Tests` / device rendering checks, and Kai's audible stereo split-pan playtest
   (not executed in this docs-only re-verification). The lead owns the full retail run at the integrated
   head: with the retail exports above, `dotnet test tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj -m:1`.
-  Future Task 2 sites still need owner-carrying tests and targeted owner-drop mutations; the older
-  per-owner mutations were not re-run here.
+  Still unverified at the 2026-12-20 delivery head `a58c6ba` (base `1c14c1a`): the full
+  `FutureCop.Assets.Tests` suite, `FutureCop.Gpu.Tests`, device rendering, and Kai's audible stereo
+  playtest — only the filtered classes listed in the Status block were run (all exit 0, counts
+  there). The animation-stream owner-drop mutations of 2026-12-20 were run and restored; the older
+  per-owner mutations were not re-run.
