@@ -106,6 +106,8 @@ public class FrontEndMovieGuardTests
             }
         };
         flow.OverlayDelay = 7;
+        // A sentinel the gUpdateAndDrawFrontEndMenu.c:166 button-change reset must overwrite:
+        // both driving keys reset D_8009F870 to the frame counter + 9000 before the clip runs.
         flow.IdleDeadline = 4242;
 
         flow.HandleKey(Down);
@@ -115,12 +117,16 @@ public class FrontEndMovieGuardTests
         Assert.Equal(new[] { "audio:False", "begin", "end", "audio:True" }, log);
         // At the :57 re-enable the :58/:59 writes have not run yet.
         Assert.Equal(7, overlayAtEnable);
-        Assert.Equal(4242, deadlineAtEnable);
+        // The button changes that drove the menu took the gUpdateAndDrawFrontEndMenu.c:166 reset
+        // first (counter 0 + 9000), so the 4242 sentinel was already overwritten at the re-enable;
+        // :59 still pending there is proven by the shipped-clip test below, where the playback
+        // actually waited through vblanks.
+        Assert.Equal(9000, deadlineAtEnable);
         Assert.Equal(0, counterAtEnable);
         // :58 drops the composed-slice cache; :59 adds the elapsed frame ticks (none: a missing
         // resource decodes nothing, so no vblank was waited through).
         Assert.Equal(-1, flow.OverlayDelay);
-        Assert.Equal(4242, flow.IdleDeadline);
+        Assert.Equal(9000, flow.IdleDeadline);
         Assert.True(flow.AudioPlaybackEnabled);
         Assert.Equal(0, flow.FrameTickCounter);
         Assert.Equal(0, clock.Waits);
@@ -216,6 +222,8 @@ public class FrontEndMovieGuardTests
             if (enabled) { overlayAtEnable = flow.OverlayDelay; deadlineAtEnable = flow.IdleDeadline; }
         };
         flow.OverlayDelay = 7;
+        // A sentinel the gUpdateAndDrawFrontEndMenu.c:166 button-change reset must overwrite:
+        // the driving keys reset D_8009F870 to the frame counter + 9000 before the clip runs.
         flow.IdleDeadline = 100000;
 
         flow.HandleKey(Down);
@@ -245,27 +253,32 @@ public class FrontEndMovieGuardTests
             $"start ordering wrong: firstPresent={firstPresent} start={start} secondPresent={secondPresent}");
 
         // The guards bracket the real frames: disabled before the first present, re-enabled after
-        // the last, with the :58/:59 writes still pending at the re-enable.
+        // the last, with the :58/:59 writes still pending at the re-enable. The deadline at the
+        // re-enable is the :166 reset value (counter + 9000), not the 100000 sentinel.
         Assert.Equal("audio:False", log[0]);
         Assert.Equal("audio:True", log[^1]);
         Assert.Equal(7, overlayAtEnable);
-        Assert.Equal(100000, deadlineAtEnable);
+        Assert.Equal(counterBefore + 9000, deadlineAtEnable);
         Assert.Equal(-1, flow.OverlayDelay);
         Assert.True(flow.AudioPlaybackEnabled);
 
-        // :59 extends the idle deadline by the elapsed frame ticks. Frame 0's deadline is 0, so it
-        // presents without a wait; each of the 1302 later frames waits exactly once (the virtual
-        // clock advances one 1024-tick deadline interval per wait).
+        // :59 extends the idle deadline by the elapsed frame ticks, on top of the :166 reset the
+        // Enter press took. Frame 0's deadline is 0, so it presents without a wait; each of the
+        // 1302 later frames waits exactly once (the virtual clock advances one 1024-tick deadline
+        // interval per wait).
         Assert.Equal(1302, clock.Waits);
         Assert.Equal(counterBefore + 5 * clock.Waits, flow.FrameTickCounter);
-        Assert.Equal(100000 + 5 * clock.Waits, flow.IdleDeadline);
+        Assert.Equal(counterBefore + 9000 + 5 * clock.Waits, flow.IdleDeadline);
     }
 
     // The same clip through the real mixer transport (SoundMixerMovieClock) with a hot mixing
     // consumer, like the launcher's pw-play writer: every split-format au00/au01 chunk reaches the
-    // real movie voices. The hot consumer free-runs the mixer clock ahead of the demux (the mixer
-    // advances its consumed-sample count per mixed frame), so no vblank is waited here - the
-    // wait-tick budget is proven deterministically by ShippedClipRunsTheGuardsOnTheWaitedFrameTicks.
+    // real movie voices. The mixer clock now advances only for frames that actually mixed decoded
+    // samples (gServiceMovieAudioIrq.c:102-106), so the hot consumer can no longer free-run it ahead
+    // of the demux: the demux paces off really mixed audio and waits whenever the consumer has
+    // drained the ring. The file's audio leads its video at every frame, so the clock always
+    // reaches each deadline and the playback completes; the exact wait-tick budget is proven
+    // deterministically by ShippedClipRunsTheGuardsOnTheWaitedFrameTicks.
     [RetailFact]
     public void ShippedClipFeedsEveryAudioChunkToTheRealMixer()
     {
