@@ -124,6 +124,10 @@ public sealed class Kind59GlowActorTests
         Assert.NotNull(impactSpawn.LightNodes);
         Assert.Single(impactSpawn.LightNodes!);
         Assert.Contains(impactSpawn.LightNodes![0], weapons.LightObjectNodes);
+        var childRecord = EnemySpawnTable.ResolveRecord(File.ReadAllBytes(Mission()), 1, 0x54)!;
+        var request = new LightObjectEffect(childRecord).BuildLightRequest(
+            (impactSpawn.X, impactSpawn.Y, impactSpawn.Z));
+        Assert.Equal(request, impactSpawn.LightNodes[0].ObjectLightRequest);
 
         // Render on spawn frame: gDrawGlowNodeList emits 8 Gouraud disc triangles, 0 debug crosses.
         var impactPos = actor.ResolveWorldPosition();

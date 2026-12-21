@@ -2388,6 +2388,7 @@ public sealed class LevelWeapons
             var request = light.BuildLightRequest((x, y, z));
             var node = new ParticleLight
             {
+                ObjectLightRequest = request,
                 X = x, Y = y, Z = z,
                 Red = request.Red, Green = request.Green, Blue = request.Blue,
                 Radius = request.Width << 4,
@@ -2432,6 +2433,7 @@ public sealed class LevelWeapons
             var request = light.BuildLightRequest(position);
             var node = new ParticleLight
             {
+                ObjectLightRequest = request,
                 X = position.X, Y = position.Y, Z = position.Z,
                 Red = request.Red, Green = request.Green, Blue = request.Blue,
                 Radius = request.Width << 4,

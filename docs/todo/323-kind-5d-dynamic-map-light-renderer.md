@@ -61,3 +61,42 @@ outside this entry's scope.
   listed old -> new with that cause; unrelated pins untouched; the PRNG stream unchanged.
 - Kai's visible check: the laser muzzle (Square) brightens the ground around the muzzle for the
   flash's life; the MG impact (Cross) glows on the terrain.
+
+## Open
+
+- This is only a request-retention slice: no grid or renderer has been ported. Implement allocation
+  and pool/lifetime behavior (`gAllocLightGrid.c:46-59`, `gSpawnDynamicLightEffect.c:48-64`,
+  `gSpawnDynamicLightNode.c:108-169,182-185`, `gFreeLightGridNode.c` and `gReapExpiredLightNodes.c`).
+  The retained request is a spawn-time snapshot, not the evolving state of `gUpdateObjectLights.c:64-119`.
+- Port per-frame relinking, five points and subcell mask (`gUpdateDynamicLightNode.c:104-175`,
+  `gTransformS16PointArray.c:68-95`, `gBuildSubcellMask.c:40-69`), with a host C parity harness;
+  preserve the explicitly excluded PRNG draws. The `unk14` expression at
+  `gUpdateDynamicLightNode.c:135-136` selects the larger extent for ordinary non-overflowing
+  inputs, despite that file's prose at :63 describing the smaller one.
+- Port the cell-window and textured primitive draw (`gDrawCellWindowObjects.c:71-91`,
+  `gDrawMapCellNode.c:176-352`), including descriptor lookup and real PS1 packet/texture behavior;
+  add the requested production-path grid/draw/expiry regression and four mutation witnesses.
+  Re-record only demonstrably affected raster pins and retain unrelated pins.
+- Shared particle/static/actor light callers remain out of scope. Lead-owned full Retail Assets/Gpu
+  suites and asset-free CI are pending; Kai's Square/Cross visible check remains pending.
+
+## Status (2026-12-21, base cd239d69c22711c6c4d7119d9b3da73d3b042e10, task/1225-323)
+
+Partial prerequisite only: retain each kind-0x5D node's unmodified spawn-time `LightRequest`,
+including descriptor id, both extents, surface and both raw angle words, on the weapon and impact
+paths. This follows `gSpawnLightForEffect.c:138-156`, `gSpawnDynamicLightEffect.c:54-60`, and
+`gSpawnDynamicLightNode.c:142-185`; it does not draw, update or allocate a retail grid and makes
+no additional PRNG calls. The existing node data fields and lifetime are unchanged. Square CONFT
+and live MG impact tests exercise both production paths. No pixel or digest changes.
+
+Retail Assets build: rc 0. Filtered tests (Failed/Passed/Skipped, rc): `MapLightRequestTests`
+0/1/0, 0; `Kind59GlowActorTests` 0/5/0, 0; `LaserMuzzleBeamTests` 0/9/0, 0;
+`MuzzleEffectGeometryTests` 0/8/0, 0; `EnemyBoltAndMuzzleTests` 0/8/0, 0;
+`LevelSceneRasterGoldenTests` 0/49/0, 0. No GPU class affected by the retained-only field.
+
+Mutation: replacing the weapon request assignment with null yielded 1/0/0, rc 1;
+replacing the impact request assignment with null yielded 1/4/0, rc 1. Each was rebuilt
+`--no-incremental`, restored and rebuilt. `LevelWeapons.cs` SHA-256 before and after each:
+`b8ab90e73f193b2c854547489b40c729b4b67e29bc58f2811b3dfb0efffb644f` ->
+`b8ab90e73f193b2c854547489b40c729b4b67e29bc58f2811b3dfb0efffb644f`. Host harness is not
+implemented or run; all renderer acceptance remains open.
