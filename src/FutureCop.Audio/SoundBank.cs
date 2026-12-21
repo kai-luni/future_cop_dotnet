@@ -62,8 +62,6 @@ public sealed class SoundBank
 
     private static readonly uint ShocTag = TagValue("SHOC");
     private static readonly uint ShdrTag = TagValue("SHDR");
-    private static readonly uint SdatTag = TagValue("SDAT");
-    private static readonly uint FillTag = TagValue("FILL");
 
     private readonly Dictionary<byte, SoundBankEntry> _weaponStateTable;
     private readonly Dictionary<byte, SoundBankEntry> _effectTable;
@@ -232,42 +230,12 @@ public sealed class SoundBank
 
             int id = BinaryPrimitives.ReadInt32LittleEndian(data.AsSpan(p + 4, 4));
             int payloadSize = BinaryPrimitives.ReadInt32LittleEndian(data.AsSpan(p + 8, 4));
-            var payload = ReassembleStreamedPayload(data, p - 24, payloadSize);
+            // Shared FILL handling follows gParseStreamedModuleChunks.c:94-104,188-190;
+            // retain the audio loader's shorter-header and final-packet padding allowances.
+            var payload = MisFile.ReassembleStreamedPayload(data, p - 24, payloadSize, 28, true);
             if (payload != null)
                 yield return (id, payload);
         }
-    }
-
-    private static byte[]? ReassembleStreamedPayload(byte[] data, int headerStart, int payloadSize)
-    {
-        if (headerStart < 0 || headerStart + 8 > data.Length) return null;
-        int headerLength = BinaryPrimitives.ReadInt32LittleEndian(data.AsSpan(headerStart + 4, 4));
-        if (headerLength < 28 || headerLength > data.Length - headerStart) return null;
-        if (payloadSize < 0 || payloadSize > data.Length) return null;
-
-        int packet = headerStart + headerLength;
-        var payload = new byte[payloadSize];
-        int copied = 0;
-        while (copied < payload.Length && packet + 20 <= data.Length)
-        {
-            uint tag = BinaryPrimitives.ReadUInt32LittleEndian(data.AsSpan(packet, 4));
-            int length = BinaryPrimitives.ReadInt32LittleEndian(data.AsSpan(packet + 4, 4));
-            if (length < 12 || length > data.Length - packet) return null;
-            if (tag == FillTag)
-            {
-                packet = (int)(((long)packet / 0x6000 + 1) * 0x6000);
-                continue;
-            }
-            if (length < 20) return null;
-            uint subtype = BinaryPrimitives.ReadUInt32LittleEndian(data.AsSpan(packet + 16, 4));
-            if (tag != ShocTag || subtype != SdatTag)
-                return null;
-            int toCopy = Math.Min(length - 20, payload.Length - copied);
-            Buffer.BlockCopy(data, packet + 20, payload, copied, toCopy);
-            copied += toCopy;
-            packet += length;
-        }
-        return copied == payload.Length ? payload : null;
     }
 
     private static Dictionary<byte, SoundBankEntry> BuildTable(
