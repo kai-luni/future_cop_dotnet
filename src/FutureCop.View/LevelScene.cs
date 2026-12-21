@@ -1054,11 +1054,22 @@ public sealed partial class LevelScene
                             new Gte.Mat(part.Basis, part.Position.X, part.Position.Y, part.Position.Z),
                             (part.Position.X, part.Position.Y, part.Position.Z));
                     }
-                    if (actor.Id == child.Parent.RuntimeId && child.Parent.Model is { } model)
+                    // The carrier as the firing actor (the flag-8 parentOnly arm of
+                    // gUpdateMountedTurret.c:350-352). The parent is a class-5 Cact carrier or a
+                    // spawned Csac unit; both expose the same obj words the muzzle transform reads.
+                    if (child.CactParent is { } cactParent && actor.Id == cactParent.RuntimeId
+                        && cactParent.Model is { } model)
                     {
-                        var parent = child.Parent;
-                        return PointVertex(model, Math.Max(0, (int)(parent.Animation?.Frame ?? 0)), slot.Part23,
-                            new Gte.Mat(parent.Basis, parent.X, parent.Y, parent.Z), (parent.X, parent.Y, parent.Z));
+                        return PointVertex(model, Math.Max(0, (int)(cactParent.Animation?.Frame ?? 0)), slot.Part23,
+                            new Gte.Mat(cactParent.Basis, cactParent.X, cactParent.Y, cactParent.Z),
+                            (cactParent.X, cactParent.Y, cactParent.Z));
+                    }
+                    if (child.CsacParent is { } csacParent && actor.Id == csacParent.RuntimeId
+                        && csacParent.Model is { } csacModel)
+                    {
+                        return PointVertex(csacModel, Math.Max(0, (int)(csacParent.Animation?.Frame ?? 0)), slot.Part23,
+                            new Gte.Mat(UnitBasisOf(csacParent), csacParent.X, csacParent.Y, csacParent.Z),
+                            (csacParent.X, csacParent.Y, csacParent.Z));
                     }
                     break;
                 }

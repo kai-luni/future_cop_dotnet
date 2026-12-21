@@ -42,10 +42,15 @@ prove runtime delivery of a particular message or conditional arm.
 
 ## Open
 
-- **Csac type-28 mounted children — unported.** Implement spawn, slot inheritance, draw, tick,
-  damage and retirement through the production spawner (`gInitType28Entity.c:60-75`,
-  `gHandleType28Entity.c:76-141`); preserve the existing sound assertion's meaning by verifying
-  the actual child sound path. Lead-owned spawner fire counts/timing remain separate.
+- **Csac type-28 mounted children — ported except draw and contact (task/1224-253b).** Spawn, slot
+  inheritance, tick, damage sync, retirement and the child fire-sound path are landed through the
+  production spawner (`gInitType28Entity.c:60-77`, `gHandleType28Entity.c:86-141`; newest Status).
+  The carrier is silent in retail once the children hold the slots (:76-77 clears +0xA0;
+  `gHandleType5Entity.c:292-294`), and ArmyFireSoundTests is re-pinned accordingly. Still open:
+  the children's draw pass (`gHandleType28Entity.c:63-83`; LevelScene.cs was authorized only for
+  spawn/scheduler wiring), the mounted-part contact path, and runtime resolution of each presence
+  word against the live retail registry (approximated by the mission model table). Lead-owned
+  spawner fire counts/timing remain separate.
 - **Type-20 child production bindings — partial.** The child inherits the carrier's +0xA0 slot
   unless flag 0x4 is set. The flag-0x8 scheduler and muzzle actor selection now have shipped Cact
   witnesses (newest Status); these do not prove all actor-dependent paths. In particular the
@@ -79,6 +84,84 @@ Earlier settlement notes, retained for context (base `1873c7a`):
   `gInitMoverObject`, `gInitRailMoverEntity`, `gInitElevator` and `gHandlePlacedPropMsg`;
   `gStepElevator.c:87` only declares the symbol. Indirect helper paths were not fully re-audited;
   this is direct-path inspection, not a fresh runtime test.
+
+## Status (2026-12-21, base fe934f4, task/1224-253b)
+
+Csac type-28 mounted children ported through the production spawner; attempt 1's set-aside
+experiment is landed and its ArmyFireSoundTests conflict is resolved from the C. Spawn:
+`CsacUnitSpawner.SpawnType28Children` runs inside the parent's `SpawnBeforeAppend` callback
+(`CsacUnitSpawner.cs`), one kind-0x15 `MountedCarrierChildEntity` per present aRSL entry 3+slot in
+slot order (`gInitType28Entity.c:60-75`), ids parent+1..+k with the children linked in directly
+before the parent (`gSpawnQueuedEntity.c:57-59`), flag 0x10 per child (:69), one occupancy queue
+per child from its own `gInitEntityBase` tail (`8002A5F4.c:167`; the type-28 loop has no second
+queue, unlike the type-20 arm at `gSetupMountedTurretCarrier.c:79`). Slot inheritance: tACT +0x24
+for slot 0, the per-slot config at +0x44+0x10i that :62-64 re-installs into the carrier's slot
+before spawning child i, skipped when the per-slot flag byte +0x4C+i carries bit 0x4
+(`gInitActorFromSpawn.c`). Carrier silence: :76-77 clears the carrier's +0xA0 word, modeled as the
+`_carrierSlotCleared` gate in `StepArmyAttack` (`gHandleType5Entity.c:292-294` steps only when
++0xA0 != 0); the carrier's actor block stays a live candidate. Lifecycle: the msg-6 arm ticks every
+present child after the class-5 tick and runs the sync tail (`gHandleType28Entity.c:86-96,114-141`),
+msgs 9/11/14 sync flag bit 0x02000000 and health per child, msg 5 retires the children and clears
+the slots (:100-112); a retiring Csac-parented child also retires its attack-world owner block.
+`MountedCarrierChildEntity` now binds either parent kind (`CactParent`/`CsacParent`);
+`LevelScene.cs` (muzzle `TransformPartVertex` override only, scheduler wiring) branches on the
+parent kind.
+
+ArmyFireSoundTests reconciliation (old -> new, cause): the old pin had record 7 in
+`FreeStandingUnitFirePlaysTheFireSoundPositionallyAtTheShooter` asserting the CARRIER played 0x50
+at its own +0x50/+0x58. The C answers the brief's question directly: yes, the carrier is silent in
+retail once the children hold the slots (:76-77 clears +0xA0; `gHandleType5Entity.c:292-294` gates
+the step on +0xA0 != 0), and the children play the sound from their own part positions
+(`gUpdateMountedTurret.c:354-364` -> `gFireEntityWeapon.c:451-453` at the firing actor's
++0x50/+0x58). New pin `Type28CarrierIsSilentAndItsMountedChildrenPlayTheFireSoundAtTheirPartPositions`
+keeps every assertion meaning (positional kind, id 0x50, started voice, audible, volume < 0x7F,
+exact pan) re-pointed at the child actor, plus carrier-silence witnesses (no fire sound at the
+carrier position any frame; the carrier slot's FrameAcc24/Playing22/Burst26 frozen across the run).
+Record 77 (type 5) keeps the old carrier-fires pin unchanged. No assertion weakened.
+
+Shipped census and reachability: 30 Csac type-28 records on the disc (10 PA + 20 CW), all
+reachable through the production `LevelScene` spawner (burst command 0x47 + one solo frame).
+Witnesses: PA/CONFT 7 and 57 spawn 4 children (aRSL 3..6 = Cobj 38/38/39/39, flag bytes 0x00, column
+0x65, key-3 descriptors -> sound 0x50); CW/UN 450/243 spawn 2 (slots 2/3 null - the presence gate is
+not vacuous); CW/M2C 175 spawns 3; CW/OV 455 spawns 4; CW/M1A1 53 spawns 4 with DISTINCT per-slot
+descriptors (flags 0x0000 from +0x26 for slot 0 vs 0x0526/0x0006/0x0006 from +0x56/+0x66/+0x76) -
+the differential witness that the Csac path reads +0x44+0x10i for i>0. Occupancy verdict: the PA
+children carry column 0x65 and are not self-positioned, and CONFT's D_800A0C70[0x65] carries
+ColumnKind 0, so no deferred entry can reference a child (pinned in
+`ConftType28ChildrenProduceNoDeferredOccupancyEntry`).
+
+Verification (retail env: FC_REQUIRE_RETAIL=1, FC_RETAIL_DISC=$PWD/build/disc/files,
+FUTURECOP_SLUS=$PWD/build/disc/files/SLUS_007.39, .NET at /home/kai-luni/.dotnet):
+`dotnet build tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj -m:1 --no-incremental -v q`
+rc 0 (28 warnings, 0 errors); `dotnet build src/FutureCop.Gpu/FutureCop.Gpu.csproj -m:1
+--no-incremental -v q` rc 0. Filtered `dotnet test ... --no-build -m:1 --filter
+FullyQualifiedName~<f> -v q`, all rc 0, Failed 0, Skipped 0: ArmyFireSoundTests 8,
+MountedCarrierChildBindingTests 12, MountedTurret 7, Csac 64, GroundObject 30,
+LevelSceneRasterGoldenTests 49, SplitScreenViewTests 20, PeriodicParticleEmitterTests 71. Filters
+overlap (two new tests also match ~Csac) and are not a full-suite result. No golden/split digest
+moved; frame-0 digests untouched.
+
+Mutations (each with a forced --no-incremental rebuild and byte-identical restore, run against the
+delivered file state; sha256 of `CsacUnitSpawner.cs` before == after:
+78042af7a1c3add8a4ac0d50bedd7b92d22213d3c0359a678ee6f2be79e524c3):
+- A, child spawn loop disabled (`slot < 4` -> `slot < 0`): MountedCarrierChildBindingTests Failed
+  4/Passed 8/Skipped 0 rc 1 (exactly the four new tests), ArmyFireSoundTests Failed 1/Passed 7
+  rc 1 (the new type-28 pin); restored (sha256 identical), rebuild rc 0, green 12/12 rc 0 and
+  8/8 rc 0.
+- B, carrier-silence gate disabled (`if (_carrierSlotCleared)` -> `if (false && ...)`):
+  ArmyFireSoundTests Failed 1/Passed 7 rc 1, MountedCarrierChildBindingTests Failed 1/Passed 11
+  rc 1 (carrier slot words advance); restored (sha256 identical), rebuild rc 0, green 8/8 rc 0
+  and 12/12 rc 0. (B was run one doc-only edit earlier; its restore pair was
+  e1e292f8193cd2345502d19d30e2c62464cb4f01ecbbca02b4a8d01d00244f68 before == after, and A was
+  re-run on the final bytes above.)
+
+Still open for this arm: the children's draw pass (`gHandleType28Entity.c:63-83`; LevelScene.cs was
+authorized only for spawn/scheduler wiring), the mounted-part contact path, runtime resolution of
+each presence word against the live retail registry (still approximated by the mission model
+table), and the Cact path's second occupancy queue for type-28 children, which
+`gInitType28Entity.c:60-75` does not perform (harmless on shipped data - ColumnKind 0 for every
+shipped child column - observed here, not changed: CactClassFiveEntity.cs was out of scope).
+Full retail Assets/Gpu suites, asset-free CI and the in-game playtest remain lead-owned.
 
 ## Status (2026-12-21, base c47b2c0d7c28f67d7c89409ce5ba98bb33a9c988, task/1224-253)
 
@@ -740,9 +823,10 @@ blocks above):
   active-list append children-then-parent; per-slot attack configs at +0x44+0x10i; the parent
   message arms (6/9/11/14/5) and the draw pass cover every present child. Still open: runtime
   resolution of each presence word against the live retail registry (the port approximates it with
-  the mission model table), the Csac spawner path (`SpawnedCsacUnit` mounted children,
-  `gUpdateRegisteredSpawners.c:49-78` fire counts/timing — lead-owned). The +0x50+i byte is settled:
-  the child's +0x20 spawn-desc column byte.
+  the mission model table), the Csac children's draw pass and contact path (the Csac spawner path
+  itself — spawn, slots, tick, damage, retirement, sound — landed in task/1224-253b; see the
+  newest Status block), and `gUpdateRegisteredSpawners.c:49-78` fire counts/timing (lead-owned).
+  The +0x50+i byte is settled: the child's +0x20 spawn-desc column byte.
 - **Cact type-20 ground registration — host landed (attempt 1), child bindings landed (attempt 2).**
   The retail chain is fully traced (type-20 msg 2 → `gSetupMountedTurretCarrier` → class-5
   msg 2 → rail init → `+0x118 & 0x4000` → `gRegisterGroundObject`) and the shipped data

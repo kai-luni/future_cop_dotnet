@@ -116,9 +116,15 @@ public sealed class CsacSpawnerSlot
 /// retains the latter without reproducing the contact behavior or the timing of death.
 /// </para>
 /// <para>
-/// Type 28: no mounted children are created, updated, synchronized with the parent's health
-/// and flags, or retired (800397AC.c:65-76, 800398EC.c:89-139). Only the parent's base damage
-/// and retirement are modeled; the class-5 behavior and mounted-part contact path are absent.
+/// Type 28: the mounted children are ported (todo 253b). The message-2 arm spawns one kind-0x15
+/// child per present aRSL entry 3+slot through CsacUnitSpawner.SpawnType28Children
+/// (gInitType28Entity.c:60-75), each child holding the +0xA0 slot copy gInitActorFromSpawn makes
+/// unless the per-slot flag byte carries bit 0x4; the carrier's own +0xA0 word is cleared at
+/// :76-77, so the carrier never steps its own scheduler (gHandleType5Entity.c:292-294) and the
+/// children fire from their part positions. The msg-6 arm ticks the children after the class-5
+/// tick and runs the flag/health sync tail (gHandleType28Entity.c:86-96,114-141), msgs 9/11/14
+/// sync the damage, and msg 5 retires the children (:100-112). Still absent: the children's draw
+/// pass (gHandleType28Entity.c:63-83) and the mounted-part contact path.
 /// </para>
 /// </remarks>
 public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNodeId, IGroundSurface, IEntityCommandTarget
@@ -131,6 +137,16 @@ public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNod
     private readonly EnemyWorld? _attackWorld;
     private EnemyEntity? _attackOwner;
     private byte _type26AttackState162;
+
+    /// <summary>
+    /// The carrier-side half of gInitType28Entity.c:76-77: the type-28 spawn init clears the
+    /// carrier's +0xA0 word after the child loop, so the class-5 tail (gHandleType5Entity.c:292-294,
+    /// gated on +0xA0 != 0) never steps the carrier's own scheduler - the mounted children hold
+    /// the attack slots (gInitActorFromSpawn.c copies the slot into each child unless the per-slot
+    /// flag byte carries bit 0x4). The carrier's actor block stays a live candidate; only its own
+    /// scheduler step is gated here.
+    /// </summary>
+    private readonly bool _carrierSlotCleared;
 
     /// <summary>
     /// Dispatch type of <c>gHandleType11EntityMessages</c> (func_8002DEA8), the handler func_8002AE54
@@ -270,6 +286,9 @@ public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNod
         // 800397AC.c:31-38). A unit without the attack world keeps the slot unarmed.
         _attackWorld = attackWorld;
         ArmyHandler = ArmyTypeHandler.Create(record, attackTable);
+        // gInitType28Entity.c:76-77 clears the carrier's +0xA0 word at the end of the type-28
+        // spawn init, after the child loop copied the slot into each child.
+        _carrierSlotCleared = EntityType == BuildOrderSpawner.HeavyTankEntityType;
         if (ArmyHandler is not null && attackWorld is not null)
         {
             // The unit's own entity block: func_80060238 uses it as the actor and
@@ -374,9 +393,45 @@ public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNod
         if (message == 4 && HoverMover is { } hover && _nextRandom is not null
             && HoverEnemyTick.EnterDeathTumble(hover, _nextRandom))
             return 0;                             // gHandleTumblingFlyer.c:74-99
+        if (_carrierSlotCleared)
+        {
+            // The type-28 handler gHandleType28Entity (func_800398EC) wraps the class-5 arms with
+            // the mounted-child arms; _carrierSlotCleared is set exactly for dispatch type 28.
+            if (message == 5)
+            {
+                // gHandleType28Entity.c:100-112: retire every present child with a nonzero id
+                // (gRetireEntity) and clear its +0x158 slot before the class-5 msg-5 tail.
+                for (int i = 0; i < Children.Length; i++)
+                {
+                    if (Children[i] is not MountedCarrierChildEntity child) continue;
+                    if (child.RuntimeId != 0)
+                    {
+                        LiveEntity.Retire(child, world);
+                        child.RetireAttackOwner();
+                    }
+                    Children[i] = null;
+                }
+            }
+            int result28 = BaseHandler(message, this, world, data);
+            if (message is 9 or 11 or 14)
+                SyncChildDamage(world);           // gHandleType28Entity.c:114-141
+            SyncLinkedBase(message);
+            return result28;
+        }
         int result = BaseHandler(message, this, world, data);
         SyncLinkedBase(message);
         return result;
+    }
+
+    /// <summary>
+    /// The parent-side damage sync tail of gHandleType28Entity.c:114-141 (msgs 9/11/14 and the
+    /// msg-6 tail): every present child receives the carrier's flag bit 0x02000000 and health
+    /// word; children whose per-slot flag byte carries bit 0x1 are skipped (:127-141).
+    /// </summary>
+    private void SyncChildDamage(EntityWorld world)
+    {
+        foreach (var child in Children.OfType<MountedCarrierChildEntity>())
+            child.SyncDamage(world, gateOnSlotFlagBit0: true);
     }
 
     /// <summary>
@@ -575,6 +630,15 @@ public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNod
             DirZ = rail.Dir[2];
             // func_800382B4 message 9 tail: func_80060238 on the +0xA0 slot (800382B4.c:292-293).
             StepArmyAttack(dt);
+            if (_carrierSlotCleared && _world is not null)
+            {
+                // gHandleType28Entity.c:86-96: the class-5 tick (the rail step and the gated +0xA0
+                // tail above) ran first; now tick every present child (gUpdateMountedTurret) and
+                // run the flag/health sync tail (gHandleType28Entity.c:114-141).
+                foreach (var child in Children.OfType<MountedCarrierChildEntity>())
+                    child.StepFromParent(dt, copyHealthBeforeTick: false);
+                SyncChildDamage(_world);
+            }
             if (rail.Retired && _world is not null)
                 LiveEntity.Retire(this, _world);
             return;
@@ -676,6 +740,11 @@ public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNod
         if (_attackOwner is null || _attackWorld is null)
             return 0;
         SyncAttackOwner();
+        // gInitType28Entity.c:76-77 cleared this carrier's +0xA0 word: the class-5 tail
+        // (gHandleType5Entity.c:292-294) skips the scheduler step, so the carrier itself never
+        // fires - its mounted children step the slots they copied at spawn.
+        if (_carrierSlotCleared)
+            return 0;
         if (ArmyHandler is { } handler)
             return handler.Step(dt, _attackOwner, _attackWorld, fireFlag);
         if (LinkedTurret is { Slot.Definition: not null } linked)
@@ -1602,6 +1671,15 @@ public sealed class CsacUnitSpawner
                 });
                 unit.Flags |= LiveEntity.SpawnedUnitFlag;                 // 8004D4F8.c:59
             }
+            else if (_world is { } carrierWorld && unit.EntityType == BuildOrderSpawner.HeavyTankEntityType)
+            {
+                // gInitType28Entity.c:60-75 runs inside the parent's message-2 arm, so the
+                // children take the ids after the parent and link in before it
+                // (gSpawnQueuedEntity.c:57-59); SpawnBeforeAppend reproduces that order.
+                carrierWorld.SpawnBeforeAppend(unit, () => SpawnType28Children(unit, carrierWorld));
+                unit.Flags |= LiveEntity.SpawnedUnitFlag;                 // 8004D4F8.c:59
+                _registry?.QueueOrApplyEntityOccupancy(unit);
+            }
             else
             {
                 _world?.Spawn(unit, targetable: true);
@@ -1612,6 +1690,62 @@ public sealed class CsacUnitSpawner
         RunRegisteredScript?.Invoke(slot, 1);
         OnPostSpawnScript?.Invoke(slot, unit);
         return unit;
+    }
+
+    /// <summary>
+    /// The gInitType28Entity.c:62 presence test for type-28 slot <paramref name="slot"/>: the
+    /// resolved aRSL entry 3+slot word must be nonzero. Retail resolves each nonzero pair through
+    /// func_80019BF0 (gFindRegisteredResource, gLoadActorChunk.c:146-156) against the live registry
+    /// D_8009F5B8 at spawn time; the port approximates registry membership with the mission model
+    /// table, the same approximation CactClassFiveEntity.Type28SlotPresent uses for the Cact load
+    /// path. On every shipped type-28 record the raw nonzero word and the resolved model agree.
+    /// </summary>
+    private bool Type28SlotPresent(EntityRecord record, int slot)
+    {
+        var resources = record.Resources;
+        if (resources.Count <= 3 + slot) return false;
+        var entry = resources[3 + slot];
+        return entry.Type == "Cobj" && entry.Id != 0 && ResolveModel?.Invoke(entry.Id) is not null;
+    }
+
+    /// <summary>
+    /// gInitType28Entity.c:60-75 on a spawned type-28 <c>Csac</c> unit: one kind-0x15 child per
+    /// present aRSL entry 3+slot, in slot order. Each child takes the next runtime id and links in
+    /// before the parent (gSpawnQueuedEntity.c:57-59), queues its own map occupancy through its
+    /// gInitEntityBase tail (8002A5F4.c:167 - the type-28 loop has no second queue, unlike the
+    /// type-20 arm at gSetupMountedTurretCarrier.c:79), and carries flag 0x10 (:69). The child's
+    /// +0xA0 slot is the copy gInitActorFromSpawn makes of the carrier's slot unless the per-slot
+    /// flag byte (tACT +0x4C+i) carries bit 0x4; the port initializes the same slot directly from
+    /// the descriptor the copy would carry (tACT +0x24 for slot 0, the per-slot config at
+    /// +0x44+0x10i that :62-64 re-installs into the carrier's slot before spawning child i). The
+    /// carrier's own +0xA0 word is cleared at :76-77 (<see cref="SpawnedCsacUnit"/>'s
+    /// _carrierSlotCleared gate), so the carrier never fires itself.
+    /// </summary>
+    private void SpawnType28Children(SpawnedCsacUnit unit, EntityWorld world)
+    {
+        var record = unit.SourceSlot.Record;
+        if (ResolveModel is not { } resolveModel) return;
+        for (int slot = 0; slot < 4; slot++)
+        {
+            if (!Type28SlotPresent(record, slot))
+            {
+                unit.Children[slot] = null; // gInitType28Entity.c:71 writes 0 for absent slots.
+                continue;
+            }
+            var attack = (record.U8(0x4C + slot) & 4) == 0
+                ? ArmyTypeHandler.CreateMountedPartSlot(record, AttackTable,
+                    slot == 0 ? 0x24 : 0x44 + 0x10 * slot)
+                : null;
+            var child = new MountedCarrierChildEntity(unit, resolveModel, slot, attack);
+            world.SpawnBeforeAppend(child, () =>
+            {
+                _registry?.QueueOrApplyEntityOccupancy(child); // the child's gInitEntityBase.c:167 tail
+                child.FinishSpawn();                          // gInitActorFromSpawn.c:232-240
+            });
+            unit.Children[slot] = child;
+            child.Flags |= 0x10;                               // gInitType28Entity.c:69
+            child.ArmChildAttack(AttackWorld, Random.Next);
+        }
     }
 
     /// <summary>
