@@ -123,8 +123,11 @@ public sealed class CsacSpawnerSlot
 /// :76-77, so the carrier never steps its own scheduler (gHandleType5Entity.c:292-294) and the
 /// children fire from their part positions. The msg-6 arm ticks the children after the class-5
 /// tick and runs the flag/health sync tail (gHandleType28Entity.c:86-96,114-141), msgs 9/11/14
-/// sync the damage, and msg 5 retires the children (:100-112). Still absent: the children's draw
-/// pass (gHandleType28Entity.c:63-83) and the mounted-part contact path.
+/// sync the damage, and msg 5 retires the children (:100-112). The children's draw pass is ported
+/// in LevelScene's spawned-unit pass (gHandleType28Entity.c:76-88; the kind-0x15 child's own
+/// message-3 arm returns 0, gHandleMountedPartMsg.c:76-78). The mounted-part contact forwarding
+/// (gHandleMountedPartMsg.c:115-137) is wired on the child and witnessed by direct dispatch; a
+/// shipped runtime contact witness remains open (todo 253).
 /// </para>
 /// </remarks>
 public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNodeId, IGroundSurface, IEntityCommandTarget

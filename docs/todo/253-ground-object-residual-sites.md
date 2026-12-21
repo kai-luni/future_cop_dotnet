@@ -44,15 +44,17 @@ prove runtime delivery of a particular message or conditional arm.
 
 ## Open
 
-- **Csac type-28 mounted children — ported except draw and contact (task/1224-253b).** Spawn, slot
-  inheritance, tick, damage sync, retirement and the child fire-sound path are landed through the
-  production spawner (`gInitType28Entity.c:60-77`, `gHandleType28Entity.c:86-141`; newest Status).
-  The carrier is silent in retail once the children hold the slots (:76-77 clears +0xA0;
-  `gHandleType5Entity.c:292-294`), and ArmyFireSoundTests is re-pinned accordingly. Still open:
-  the children's draw pass (`gHandleType28Entity.c:63-83`; LevelScene.cs was authorized only for
-  spawn/scheduler wiring), the mounted-part contact path, and runtime resolution of each presence
-  word against the live retail registry (approximated by the mission model table). Lead-owned
-  spawner fire counts/timing remain separate.
+- **Csac type-28 mounted children — draw landed (task/1225-253); contact wired, runtime witness open.**
+  Spawn, slot inheritance, tick, damage sync, retirement and the child fire-sound path are landed
+  through the production spawner (`gInitType28Entity.c:60-77`, `gHandleType28Entity.c:86-141`;
+  task/1224-253b), and the parent-pass child draw is now landed too (newest Status;
+  `gHandleType28Entity.c:76-88`, `LevelScene.cs:5614-5639`). The carrier is silent in retail once
+  the children hold the slots (:76-77 clears +0xA0; `gHandleType5Entity.c:292-294`), and
+  ArmyFireSoundTests is re-pinned accordingly. Still open: a shipped runtime witness that a
+  contact (msg 11/14) actually reaches a mounted child - the forwarding is wired and
+  direct-dispatch witnessed (newest Status), but no shipped record is observed reaching it -,
+  runtime resolution of each presence word against the live retail registry (approximated by the
+  mission model table), and the lead-owned spawner fire counts/timing.
 - **Type-20 child production bindings — partial.** The child inherits the carrier's +0xA0 slot
   unless flag 0x4 is set. The flag-0x8 scheduler and muzzle actor selection now have shipped Cact
   witnesses (newest Status); these do not prove all actor-dependent paths. In particular the
@@ -86,6 +88,79 @@ Earlier settlement notes, retained for context (base `1873c7a`):
   `gInitMoverObject`, `gInitRailMoverEntity`, `gInitElevator` and `gHandlePlacedPropMsg`;
   `gStepElevator.c:87` only declares the symbol. Indirect helper paths were not fully re-audited;
   this is direct-path inspection, not a fresh runtime test.
+
+## Status (2026-12-21, base bed40557de5e5f8b40eb3b9725e6be2fe75d8a26, task/1225-253)
+
+Csac type-28 mounted-children draw landed; the contact path verified as already wired, its shipped
+runtime witness still open. Filtered runs only, retail env (FC_REQUIRE_RETAIL=1,
+FC_RETAIL_DISC=$PWD/build/disc/files, FUTURECOP_SLUS=$PWD/build/disc/files/SLUS_007.39, .NET at
+/home/kai-luni/.dotnet).
+
+- **Draw (landed).** `LevelScene.cs:5614-5639` (spawned-unit pass): the type-28 parent pass of
+  `gHandleType28Entity.c:76-88` (message 3; the brief's and older notes' `:63-83` numbering is
+  stale against the current decomp source - the verified lines are cited here). The parent's
+  `flags & 0x20` gate (`:77`) skips the children with the parent; the parent submits first
+  (pre-existing pass behavior), then every present child in slot order through the base-handler
+  draw at its own part transform (`part.Position`/`part.Basis`, `part.Frame`, the child model, the
+  +0x92/+0x93 UV bytes), each child's own `flags & 0x20` gating its submission
+  (`gEntityBaseHandler.c:83-87`). The kind-0x15 child's own message-3 arm returns 0 without
+  drawing (`gHandleMountedPartMsg.c:76-78`), so the parent pass is the only draw. The parent model
+  lookup changed from `continue` to a conditional so a missing parent model no longer skips the
+  children (the C runs the children loop regardless of the parent's submission). The
+  `SpawnedCsacUnit` doc comment (`CsacUnitSpawner.cs:126-129`) updated - it still said the draw
+  pass was absent.
+- **Contact (verified wired; shipped runtime witness open).** C: `gHandleMountedPartMsg.c:115-137`
+  - msgs 11/14 on the child forward to the parent's handler by parent type (0x14 ->
+  `gHandleMountedTurretCarrierMessages`, 0x1C -> `gHandleType28Entity`) unless the child's +0xE8
+  carries bit 0, otherwise the base handler answers on the child;
+  `gHandleType28Entity.c:115-141` - the parent runs the class-5 arm then the sync tail. Port:
+  already wired - `MountedCarrierChildEntity.HandleMessage` forwards 11/14 to
+  `ParentEntity.HandleMessage` (`MountedCarrierChildEntity.cs:331-333`, gate `_part.TurretFlags &
+  1`), and `SpawnedCsacUnit.HandleMessage` runs the base arm plus `SyncChildDamage`
+  (`CsacUnitSpawner.cs:417-419,427-433`); witnessed by direct dispatch in
+  `ConftType28ChildrenSyncDamageForwardHitsAndRetireWithTheCarrier` and
+  `Type28SlotFlagBit0GatesTheParentSideSyncAndChildForwarding`. Shipped census/reachability: 30
+  Csac type-28 records (10 PA + 20 CW); the port's production msg-11 producers are the projectile
+  pair walks over `world.Active` (`LevelScene.DeliverShotContact`, `LevelScene.cs:4341-4359`;
+  `LevelEnemyFire.cs:551-578`) and the msg-14 `DirectHit` walks (`LevelWeapons.cs`); a child inside
+  the cull range is an Active member with RuntimeId > 0 and non-null `PairCoord`
+  (`MountedCarrierChildEntity.RefreshCoord`), so the walks can offer it, but no shipped runtime
+  witness of a contact actually reaching a child exists (runtime question, same class as the other
+  runtime-witness items; test output is not an in-game observation). Kept in `## Open`.
+- **New regression** `ConftType28ChildrenAreDrawnFromTheParentPassThroughLevelSceneRender`
+  (`MountedCarrierChildBindingTests.cs:584`): CONFT record 7 through the production spawner (burst
+  0x47 + one solo frame) rendered through `LevelScene.Render` with the caller orbit camera;
+  asserts the pass's own `QueueModel` arithmetic for the four children equals the submitted delta,
+  both `flags & 0x20` gates (the child's own and the parent's), and a pixel witness (hiding the
+  children changes the rendered frame).
+- **Verification** (filtered, unpiped, rc captured on the next line): `dotnet build
+  tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj -m:1 --no-incremental -v q` rc 0
+  (0 errors); `dotnet build tests/FutureCop.Gpu.Tests/FutureCop.Gpu.Tests.csproj -m:1
+  --no-incremental -v q` rc 0. `dotnet test ... --no-build -m:1 --filter
+  FullyQualifiedName~<f> -v q`, all rc 0, Failed 0, Skipped 0: MountedCarrierChildBindingTests 13
+  (12 + the new test), MountedCarrierClassFiveTests 4, MountedTurretCarrierTests 7,
+  CsacUnitSpawnerTests 18, GroundObjectQueryTests 8, CactClassFiveResidualTests 4,
+  ArmyFireSoundTests 8, CsacUnitHeadingTests 4, TurretLifecycleTests 5, LinkedPropPlacementTests 22,
+  PurchasePathTests 44, AnimatedType11ActorTests 5, SplitScreenViewTests 20,
+  LevelSceneRasterGoldenTests 49. Filters overlap and are not a full-suite result.
+- **Digests: none moved.** LevelSceneRasterGoldenTests 49/49 with unchanged pins (baseline 49/49
+  at the base before the change); frame-0 digests untouched; no re-pin, no digest table.
+- **Mutation** (forced `--no-incremental` rebuild, byte-identical restore): skipping the child
+  submission (`if (false && childModel.Vertices.TryGetValue(...))` in the new loop) -> build rc 0,
+  MountedCarrierChildBindingTests Failed 1 / Passed 12 / Skipped 0, rc 1 (exactly the new test);
+  restored byte-identically, sha256 of `LevelScene.cs` before == after:
+  `a3a31d04035704837740e6b0b5ac47dc5ee8000445d21d3fa29233bddf70bc0c`, rebuild rc 0, green 13/13
+  rc 0.
+- **Observed adjacent residuals (not changed, out of scope):** the spawned-unit pass draws the Csac
+  parent without checking the parent's own `flags & 0x20` (the base-handler draw gate
+  `gEntityBaseHandler.c:83-87` is not modeled on the parent draw for any Csac type; command 0x45
+  hide sets the bit, `PurchasePadSystem.cs:1623-1631`), and the Cact class-5 child loop
+  (`LevelScene.cs:5693-5706`) likewise does not check the child's own `flags & 0x20`. Both pre-date
+  this task; recorded here, not fixed.
+- Still open for this arm: the shipped runtime contact witness above, runtime resolution of each
+  presence word against the live retail registry (still approximated by the mission model table),
+  and the lead-owned spawner fire counts/timing. Full retail Assets/Gpu suites, asset-free CI and
+  the in-game playtest remain lead-owned. No Status: DONE.
 
 ## Status (2026-12-21, base fe934f4, task/1224-253b)
 
@@ -825,9 +900,11 @@ blocks above):
   active-list append children-then-parent; per-slot attack configs at +0x44+0x10i; the parent
   message arms (6/9/11/14/5) and the draw pass cover every present child. Still open: runtime
   resolution of each presence word against the live retail registry (the port approximates it with
-  the mission model table), the Csac children's draw pass and contact path (the Csac spawner path
-  itself — spawn, slots, tick, damage, retirement, sound — landed in task/1224-253b; see the
-  newest Status block), and `gUpdateRegisteredSpawners.c:49-78` fire counts/timing (lead-owned).
+  the mission model table), a shipped runtime contact witness for the Csac children (the Csac
+  draw pass landed in task/1225-253 and the contact forwarding is wired and direct-dispatch
+  witnessed - see the newest Status block; the Csac spawner path itself - spawn, slots, tick,
+  damage, retirement, sound - landed in task/1224-253b), and
+  `gUpdateRegisteredSpawners.c:49-78` fire counts/timing (lead-owned).
   The +0x50+i byte is settled: the child's +0x20 spawn-desc column byte.
 - **Cact type-20 ground registration — host landed (attempt 1), child bindings landed (attempt 2).**
   The retail chain is fully traced (type-20 msg 2 → `gSetupMountedTurretCarrier` → class-5
