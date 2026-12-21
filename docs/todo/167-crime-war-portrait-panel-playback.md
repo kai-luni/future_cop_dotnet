@@ -520,3 +520,13 @@ decode and the compositor of todo 165 are unchanged.
 - The full retail Assets suite was not run in this verification (filtered classes only, per
   assignment); its green state at this base is unverified here. Earlier full-suite counts in this
   file are historical.
+- **Non-blocking review notes (whole-delivery review, 2026-12-21):**
+  - `SoundMixer.InitSoundPools` delegates to `StopAll()` (`src/FutureCop.Audio/SoundMixer.cs:345`),
+    which now ends with this item's `StopTrackedSoundVoiceLocked(mark: true)` (`:1361`), so a
+    re-init invokes `TrackedVoiceStopped` and clears `HalfVolumeLimit` only under
+    `_trackedState == 1 && !_trackedFlag18`. Retail `gInitSoundPools.c:72-104` calls no tracked stop
+    (`func_80023E84`) and sets `gVolumeLimitSelector = 0` unconditionally (`:103`), unlike
+    `gSoundHaltAllVoices.c:68-70`.
+  - The local `mixPan` in `src/FutureCop.Audio/SoundMixer.cs:1668-1684` (assigned `0x40`, never read)
+    raises a new CS0219 warning; `gStartTrackedSoundVoice.c:65-67` forwards `mix[0]`/`mix[1]` to
+    `gAllocateSoundChannelVoice`, which the port does not model.

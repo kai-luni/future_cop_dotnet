@@ -392,6 +392,11 @@ made on that exact state):
   ids `0x15`/`0x13`/`0x14` carry muzzle columns `0xBE`/`0x6E`/`0x78`, kinds `0x5D`/`0x57`/`0x59` in
   bank 1), and perceived MG ribbon appearance is unverified without a retail/emulator capture.
 - **Lead-owned gates:** full retail suite, asset-free CI, and Kai's playtest remain open.
+- **Kind59GlowActor.RetireOwner unguarded (non-blocking review note, 2026-12-21):**
+  `src/FutureCop.Game/LightObjectEffect.cs:462-473` calls `OnMessage(7, ...)` and clears the timers
+  unconditionally; `gStepSpawnNodeTimers.c:131-141` runs `gRetireSpawnSlot`
+  (`gRetireSpawnSlot.c:41-52`) only when `(Flags1A & 0x1000)` or `(Flags10 & 4)` is set, while the
+  direct owner-teardown callers `func_8003B6A4`/`func_8003FB90` invoke it directly.
 
 ## Status (2026-12-21, base 7cf3db680dadc1648d21dc8eba185796f517f6c4, task/1224-313)
 

@@ -110,9 +110,6 @@ action-0x0F message-9 chain (weapon-pass item 5).
   +0x2E = 50 and +0x30 = 2048) propagates its tagged `res->flags` team bit (`0x08`/`0x10`) all
   the way through `gDrawGroundMarker` (`LevelSceneEnemyVisuals.DrawGroundMarker` currently passes
   source `0`/`null`) stays with the weapon-pass item 6 / ground-marker follow-up.
-- Pre-existing stale kind pins in `tests/FutureCop.Assets.Tests/PlayerLockAndWeaponActionTests.cs`
-  lines 84 and 248 still assert the pre-reassembly raw-scan kind `0x59` instead of reassembled `0x57`
-  for action-0x11 column `0x64` (out of `task/1224-315b` allowed paths; left untouched here).
 - Kai's visual/gameplay check of the rendered flag-4 untextured `POLY_G4` beam-sweep ribbon on
   screen remains before board closure.
 
