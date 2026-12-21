@@ -21,19 +21,27 @@ public class PortraitPlaybackTests
 
     /// <summary>
     /// The value the script pushes into the request ring: it is the stream id <c>gOutStreamId</c>
-    /// (<c>D_8009F6BC</c>) and selects this mission's first <c>tTOS</c> entry (entry 0 is 0, entry 1
-    /// is 0x6000 after the <c>CTRL</c> base 0x1E6000; see <see cref="CanmPortraitBank.SelectStream"/>),
-    /// which is the mission's first pair of <c>CANM</c> chunks.
+    /// (<c>D_8009F6BC</c>) and selects this mission's <c>tTOS</c> entry 3 (0x12000 after the
+    /// <c>CTRL</c> base 0x1E6000, read start 0x1F8000). Under the read callback's <c>RVWS</c> stop
+    /// (<c>gCompleteModuleBufferRead</c>, <c>func_80028918</c>) that read delivers
+    /// <c>[0x1F8000, 0x20A000)</c> - stopped at entry 4's header - which carries the mission's first
+    /// pair of <c>CANM</c> chunks (see <see cref="CanmPortraitBank.SelectStream"/>). Entries 1 and 2
+    /// are audio-only streams, so the earlier id 1 attribution was wrong.
     /// </summary>
-    private const short RequestedStreamId = 0x01;
+    private const short RequestedStreamId = 0x03;
 
-    /// <summary>The first id of the mission's second portrait pair (<c>tTOS</c> entry 4).</summary>
-    private const short SecondStreamId = 0x04;
+    /// <summary>The id of the mission's second portrait pair (<c>tTOS</c> entry 11, read start
+    /// 0x23A000, delivering <c>[0x23A000, 0x24C000)</c>).</summary>
+    private const short SecondStreamId = 0x0B;
 
     private static LevelScene CrimeWarScene()
     {
         var scene = new LevelScene(RetailMissions.Find(M2C)!);
         scene.EnableObjectives();
+        // The live host attaches its output mixer on scene entry; without it the scene has no sound
+        // system (gSpuBufferPtr == 0 in retail) and no VAGB upload succeeds, so no stream load ever
+        // completes and no portrait plays.
+        scene.SfxMixer = new SoundMixer();
         return scene;
     }
 
@@ -301,12 +309,19 @@ public class PortraitPlaybackTests
 
         Play(RequestedStreamId, 0);
         // The queue flush of the second start drops the first portrait's queue before its own chunks
-        // land, so the slots hold the second stream's pair (tTOS entry 4 -> banks[2], banks[3]) and
+        // land, so the slots hold the second stream's pair (tTOS entry 11 -> banks[2], banks[3]) and
         // the frame index restarts.
         Play(SecondStreamId, 2);
 
         void Play(int streamId, int firstChunk)
         {
+            // The 0x70 gate stays closed until BOTH legs end: the animation bank and the tracked
+            // voice (its deadline is start + AudioByteCount / 21, gUpdateTrackedSoundVoice
+            // func_80023D78). Stream 3's voice (908 ticks) outlives its 900-tick animation, so the
+            // next request waits for the voice's own completion mark.
+            for (int wait = 0; wait < 4000 && (ring.Flags & 0x70) != 0; wait++)
+                AdvanceFrame(scene, 1);
+            Assert.Equal(0, ring.Flags & 0x70);
             ring.Append((short)streamId);
             AdvanceFrame(scene, 1);   // the request: the 0x40 load bit and the id latch
             Assert.Equal(streamId, portrait.OutStreamId);
@@ -419,11 +434,15 @@ public class PortraitPlaybackTests
         Assert.True(scene.FrameSwitch);
         Assert.Equal(RequestedStreamId, portrait.PortraitStreamId);
 
-        // gStepSynchronizedPortrait.c:68-71 ends the bank with bit 0x08 set; :54 then returns before
-        // any frame work, and :52 still follows the id.
+        // gStepSynchronizedPortrait.c:68-71 ends the bank; :54 then returns before any frame work,
+        // and :52 still follows the id. Bit 0x08 sets when the SECOND leg ends - here the tracked
+        // voice, whose deadline (start + AudioByteCount / 21) outlives the 900-tick animation - via
+        // gMarkPortraitVoiceStopped (gMarkPortraitVoiceStopped.c:35-37).
         for (int tick = 0; tick < 4000 && scene.FrameSwitch; tick++)
             AdvanceFrame(scene, 1);
         Assert.False(scene.FrameSwitch);
+        for (int tick = 0; tick < 4000 && (ring.Flags & 0x10) != 0; tick++)
+            AdvanceFrame(scene, 1);
         Assert.NotEqual(0, ring.Flags & 0x08);
         Assert.Equal(RequestedStreamId, portrait.OutStreamId);
         AdvanceFrame(scene, 1);

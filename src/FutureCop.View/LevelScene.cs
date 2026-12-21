@@ -217,9 +217,21 @@ public sealed partial class LevelScene
     /// <summary>
     /// The level sound mixer (the D_800A7938 voice pool) that world-sound producers play through,
     /// wired by the live host (FcMainMenu assigns <c>LevelAudio.Mixer</c> on scene entry). When
-    /// null, positional and session sound requests are dropped silently.
+    /// null, positional and session sound requests are dropped silently. Assigning it also wires the
+    /// portrait stream's audio side (<see cref="WirePortraitAudio"/>): the <c>VAGB</c> SPU upload, the
+    /// VAGM start and the tracked portrait voice run through this mixer.
     /// </summary>
-    public SoundMixer? SfxMixer { get; set; }
+    public SoundMixer? SfxMixer
+    {
+        get => _sfxMixer;
+        set
+        {
+            _sfxMixer = value;
+            WirePortraitAudio();
+        }
+    }
+
+    private SoundMixer? _sfxMixer;
 
     /// <summary>
     /// The listener of positional world SFX (D_800A1920[0]): world X/Z plus the 4096-step yaw the
@@ -427,6 +439,42 @@ public sealed partial class LevelScene
     /// records (D_800A1920[0]/[1], gRunGameFrameLoop.c:143-168) supply their world X/Z and view yaw
     /// to func_800458E8 case 2 and func_800460D4.
     /// </summary>
+    /// <summary>
+    /// Wires the portrait stream's audio side to <see cref="SfxMixer"/>: the <c>VAGB</c> SPU upload
+    /// and the VAGM start run through <see cref="PortraitPlayback.Mixer"/>, the companion voice of
+    /// <c>gStepSynchronizedPortrait.c:57-58</c> through <see cref="PortraitPlayback.StartVoice"/>
+    /// (gAcquireTrackedSoundVoice + gStartTrackedSoundVoice, with this scene's
+    /// <c>_scriptEventTick</c> as <c>gFrameTickCounter</c> for the start deadline), the ring's
+    /// guarded stop releases the mixer's tracked voice, and the mixer's own stops (the deadline
+    /// expiry of <c>gUpdateTrackedSoundVoice</c>, <c>func_80023D78</c>) mark the portrait voice
+    /// stopped on the ring - the <c>gMarkPortraitVoiceStopped</c> tail of
+    /// <c>gStopTrackedSoundVoice.c:68</c>. With no mixer the scene has no sound system, which retail
+    /// expresses as <c>gSpuBufferPtr == 0</c>: the voice start takes its no-SPU stop
+    /// (<c>gStartTrackedSoundVoice.c:52</c>) and marks the ring directly.
+    /// </summary>
+    private void WirePortraitAudio()
+    {
+        if (_portrait is not { } portrait || _portraitRing is not { } ring) return;
+        portrait.Mixer = SfxMixer;
+        portrait.StartVoice = (streamId, byteCount) =>
+        {
+            if (SfxMixer is { } mixer)
+            {
+                mixer.AcquireTrackedSoundVoice(streamId, byteCount);
+                mixer.StartTrackedSoundVoice(_scriptEventTick);
+            }
+            else
+            {
+                // No mixer: gStartTrackedSoundVoice's !gSpuBufferPtr stop (func_80023F08:52) runs
+                // gStopTrackedSoundVoice, whose tail is gMarkPortraitVoiceStopped.
+                ring.MarkPortraitVoiceStopped();
+            }
+        };
+        ring.ReleaseTrackedVoice = () => SfxMixer?.ReleaseTrackedVoiceHandle();
+        if (SfxMixer is { } bound)
+            bound.TrackedVoiceStopped = () => ring.MarkPortraitVoiceStopped();
+    }
+
     private void UpdateSoundVoiceAssignments(int dt)
     {
         if (SfxMixer is not { } mixer) return;
@@ -443,6 +491,9 @@ public sealed partial class LevelScene
         {
             mixer.UpdateVoiceAssignments(dt, lx, lz, langle);
         }
+        // func_800462D0 also runs gUpdateTrackedSoundVoice (func_80023D78): the tracked portrait
+        // voice's deadline check, whose stop tail marks the voice stopped on the ring.
+        mixer.UpdateTrackedSoundVoice(_scriptEventTick);
     }
 
     /// <summary>
@@ -1005,6 +1056,8 @@ public sealed partial class LevelScene
         // are the mission's own (retail queues them as the requested module's chunks arrive, see
         // PortraitPlayback.StartStream).
         _portrait = new PortraitPlayback(vmState.EventRing, _file.Bytes);
+        _portraitRing = vmState.EventRing;
+        WirePortraitAudio();
         var spawnerRecords = records.Where(r => r.Container == EntityContainer.Csac).ToDictionary(r => r.HeaderOffset);
         _purchasePads = PurchasePadSystem.LoadFromMission(_file.Bytes, _csacSpawner, vmState: vmState,
             random: _csacSpawner.Random, world: _entities,
@@ -2197,6 +2250,7 @@ public sealed partial class LevelScene
     private int _scriptEventTick;
     private bool _walkerFrameOpen;
     private PortraitPlayback? _portrait;
+    private ScriptEventRing? _portraitRing;
     private readonly HudLayoutMode _hudLayout = new();
     private int _frameSwitch;
     private bool _panelShown;
