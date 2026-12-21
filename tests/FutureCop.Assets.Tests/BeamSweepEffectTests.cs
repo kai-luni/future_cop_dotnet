@@ -402,4 +402,136 @@ public sealed class BeamSweepEffectTests
         Assert.Equal((byte)0x00, LevelWeapons.ComputeImpactTeamFlag(proxy12, null));
         Assert.Equal((byte)0x00, LevelWeapons.ComputeImpactTeamFlag(enemy));
     }
+
+    /// <summary>
+    /// gDrawGroundMarker.c:115-129 (flat branch): the node's +0x10 team bits select the blast's
+    /// source record - bit 0x08 answers D_8009FA58[0] (player 1), bit 0x10 D_8009FA58[1] (player 2,
+    /// the D_8009FA5C slot) - where the port hard-coded the source to 0/null. Firing the shipped
+    /// id-0x12 half 1 (emitter column 0x69, impact column 0x6B whose +0x2E = 50 opens the marker
+    /// gate) as P1 in a solo session and as P2 in a competitive session tags each impact node
+    /// 0x08 / 0x10 (gSpawnBeamContactImpact.c:102-125 via ComputeImpactTeamFlag), and the marker
+    /// calls and the message-9 blasts of the two sessions carry the respective player's source word
+    /// and entity - P1's 0x800C vs P2's 0x8010.
+    /// </summary>
+    [ConftFact]
+    public void BeamImpactMarkerColourSourceFollowsTheTaggedTeamBit()
+    {
+        // ---- P1, solo session (AdvanceSoloFrame) ----
+        var (scene, weapons) = StartConftWithShippedBeamSweep();
+        var walker = scene.Walker!;
+        weapons.Slots.Reserve[1] = 10; // half 1: emitter 0x69, impact 0x6B (+0x2E = 50, +0x30 = 2048)
+        var attachment = FireShippedAction11(scene, weapons, expectedColumn: 0x69);
+        Assert.Equal(0x6B, attachment.SweepNode!.ImpactColumn);
+        var groundTarget = new BlastProbe(950, walker.X, walker.Z + 18000, y: walker.Y - 3000,
+            flags: LiveEntity.AlwaysActiveFlag);
+        scene.Entities!.Spawn(groundTarget);
+        weapons.LockedEntity = () => groundTarget;
+        weapons.LockedTarget = () => groundTarget.Coord;
+
+        uint p1Word = unchecked((uint)scene.PlayerUnit!.RecordId) | 0x8000u;
+        var p1MarkerCalls = new List<LevelScene.GroundMarkerCall>();
+        var p1TeamFlags = new List<byte>();
+        BlastProbe? p1Probe = null;
+        for (int frame = 1; frame <= 28; frame++)
+        {
+            scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital);
+            p1MarkerCalls.AddRange(scene.LastGroundMarkerCalls.Where(c => c.Column == 0x6B));
+            var impact = weapons.EffectSpawns.FirstOrDefault(e => e.Column == 0x6B);
+            if (impact is null) continue;
+            p1TeamFlags.Add(impact.TeamFlags);
+            if (p1Probe is null)
+            {
+                // 8000 units off the impact point: outside the 2048 spawn-blast radius (record
+                // +0x30) of every observed impact, inside the marker radius, so the probe's
+                // message-9 hits come from the marker calls.
+                p1Probe = new BlastProbe(951, impact.X + 8000, impact.Z, y: impact.Y,
+                    flags: LiveEntity.AlwaysActiveFlag);
+                scene.Entities.Spawn(p1Probe);
+            }
+        }
+        Assert.NotEmpty(p1TeamFlags);
+        Assert.All(p1TeamFlags, f => Assert.Equal((byte)0x08, f));
+        Assert.NotEmpty(p1MarkerCalls);
+        Assert.All(p1MarkerCalls, c =>
+        {
+            Assert.Equal(1, c.Row);
+            Assert.Equal(50, c.Strength); // the +0x2E gate of gTickEffectNodes.c:144
+            Assert.Equal(p1Word, c.SourceWord);
+        });
+        Assert.NotNull(p1Probe);
+        Assert.NotEmpty(p1Probe!.AreaHits);
+        Assert.All(p1Probe.AreaHits, h =>
+        {
+            Assert.Equal(p1Word, h.SourceWord);
+            Assert.Same(scene.PlayerUnit, h.Source);
+        });
+
+        // ---- P2, competitive session (AdvanceSplitFrame, P2's own pad word) ----
+        var flow = SplitScreenFrameDriverTests.StartConftLevel(menuDowns: 3, beforeStart: frontEnd =>
+        {
+            frontEnd.LoadoutSelection[1, 0] = 2;
+            frontEnd.LoadoutSelection[1, 1] = 2;
+        });
+        var scene2 = flow.Level!;
+        var p2Weapons = scene2.SecondWeapons!;
+        Assert.Equal(2, flow.FrontEnd.Session.Players);
+        Assert.Equal(0x12, flow.FrontEnd.Session.Loadout[4]); // P2 slot 1
+        Assert.Equal(0x11, p2Weapons.RecordOf(1)!.HalfA.Action);
+        Assert.Equal(1, scene2.SecondPlayerUnit!.SlotC1);     // info +0xC1 of D_8009FA58[1]
+        var p2Body = scene2.SecondPlayer!;
+        p2Weapons.Slots.Reserve[1] = 10;
+        var groundTarget2 = new BlastProbe(960, p2Body.X, p2Body.Z + 18000, y: p2Body.Y - 3000,
+            flags: LiveEntity.AlwaysActiveFlag);
+        scene2.Entities!.Spawn(groundTarget2);
+        p2Weapons.LockedEntity = () => groundTarget2;
+        p2Weapons.LockedTarget = () => groundTarget2.Coord;
+
+        int before = p2Weapons.Slots.CounterOf(1, out _);
+        for (int i = 0; i < 3 && p2Weapons.Slots.CounterOf(1, out _) == before; i++)
+            scene2.AdvanceSplitFrame(RetailClock.TicksPerFrame, 0, 0, AnalogPad.Digital,
+                WeaponInput.SecondaryMask, AnalogPad.Digital);
+        Assert.Equal(before - 1, p2Weapons.Slots.CounterOf(1, out _));
+        var p2Attachment = Assert.Single(p2Weapons.EffectSpawns.Where(e => e.Column == 0x69));
+        Assert.Equal(0x6B, p2Attachment.SweepNode!.ImpactColumn);
+        Assert.Same(scene2.SecondPlayerUnit, p2Attachment.SweepNode!.Owner);
+
+        uint p2Word = unchecked((uint)scene2.SecondPlayerUnit!.RecordId) | 0x8000u;
+        var p2MarkerCalls = new List<LevelScene.GroundMarkerCall>();
+        var p2TeamFlags = new List<byte>();
+        BlastProbe? p2Probe = null;
+        for (int frame = 1; frame <= 28; frame++)
+        {
+            scene2.AdvanceSplitFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital, 0,
+                AnalogPad.Digital);
+            p2MarkerCalls.AddRange(scene2.LastGroundMarkerCalls.Where(c => c.Column == 0x6B));
+            var impact = p2Weapons.EffectSpawns.FirstOrDefault(e => e.Column == 0x6B);
+            if (impact is null) continue;
+            p2TeamFlags.Add(impact.TeamFlags);
+            if (p2Probe is null)
+            {
+                p2Probe = new BlastProbe(961, impact.X + 8000, impact.Z, y: impact.Y,
+                    flags: LiveEntity.AlwaysActiveFlag);
+                scene2.Entities.Spawn(p2Probe);
+            }
+        }
+        Assert.NotEmpty(p2TeamFlags);
+        Assert.All(p2TeamFlags, f => Assert.Equal((byte)0x10, f));
+        Assert.NotEmpty(p2MarkerCalls);
+        Assert.All(p2MarkerCalls, c =>
+        {
+            Assert.Equal(1, c.Row);
+            Assert.Equal(50, c.Strength);
+            Assert.Equal(p2Word, c.SourceWord);
+        });
+        Assert.NotNull(p2Probe);
+        Assert.NotEmpty(p2Probe!.AreaHits);
+        Assert.All(p2Probe.AreaHits, h =>
+        {
+            Assert.Equal(p2Word, h.SourceWord);
+            Assert.Same(scene2.SecondPlayerUnit, h.Source);
+        });
+
+        // The C selects different records for the two team bits: P1's word vs P2's word differ.
+        Assert.NotEqual(p1Word, p2Word);
+    }
 }
