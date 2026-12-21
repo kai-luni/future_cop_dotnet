@@ -8,7 +8,7 @@ the hover state; the port computes the loop id and calls a hook nobody listens t
 - Retail: `gTickHoverPhysics.c:234` drives `gSetEntityLoopingSound` (`func_800471C4`) with
   the hover loop ids `0x28`/`0x29`/`0x2A` depending on drive/lift state.
 - Port: `MechHover.cs:61` and `MechPlayer.cs:83` call `SetLoopingSound`
-  (`MechWorld.cs:142-147`, with track `0xFF` meaning stop). Before the fix,
+  (`MechWorld.cs:179-185`, with track `0xFF` meaning stop). Before the fix,
   `git grep -n "LoopingSound\s*=" -- src tools` showed no production assignment, only tests.
 - Retail: `gSetEntityLoopingSound` (`src/game/platform/gSetEntityLoopingSound.c`) returns for an
   unchanged track, stops the stream's handle, records the track, returns for `0xFF`, otherwise
@@ -24,10 +24,18 @@ the hover state; the port computes the loop id and calls a hook nobody listens t
 
 ## Parity audit
 
-- **.NET vs PS1 — wiring present; window audibility unverified.** `LevelScene.cs:3042` (`AttachWalker`) forwards track changes to `SfxMixer.SetEntityLoop`; `HoverEngineAudioTests` exercises the scene/mixer. This supersedes the earlier missing-hook evidence. The retail references remain `gTickHoverPhysics.c:234` and `gSetEntityLoopingSound` (`800471C4`).
-- **Resolution.** No new implementation justified. In the actual FcMainMenu window check idle, drive, lift and stop after returning to walker; if PCM is present but inaudible, inspect host output rather than changing hover timing.
-- **Reuse.** `leaf_spu_r3_harness.c:433` gives same-track/no-op and `0xFF` stop semantics. Keep `MechLoopingSoundParityTests` and `HoverEngineAudioTests` for routing and PCM.
-- **New tests.** No new automated case until the window check identifies a gap; record host, mission and the four observed states. Do not equate mixer PCM with an audible device result.
+- **.NET vs PS1 — wiring present; window audibility unverified.** `LevelScene.cs:3336-3341`
+  (`AttachWalker`) forwards track changes to `SfxMixer.SetEntityLoop` with the owner's +0xC1
+  byte as `ownerMode`; `HoverEngineAudioTests` exercises the scene/mixer. This supersedes the
+  earlier missing-hook evidence. The retail references remain `gTickHoverPhysics.c:234` and
+  `gSetEntityLoopingSound` (`800471C4`).
+- **Resolution.** No new implementation justified. In the actual FcMainMenu window check idle,
+  drive, lift and stop after returning to walker; if PCM is present but inaudible, inspect host
+  output rather than changing hover timing.
+- **Reuse.** `leaf_spu_r3_harness.c:433` gives same-track/no-op and `0xFF` stop semantics. Keep
+  `MechLoopingSoundParityTests` and `HoverEngineAudioTests` for routing and PCM.
+- **New tests.** No new automated case until the window check identifies a gap; record host,
+  mission and the four observed states. Do not equate mixer PCM with an audible device result.
 
 ## Acceptance
 
@@ -37,6 +45,89 @@ the hover state; the port computes the loop id and calls a hook nobody listens t
   suite green.
 
 ## Status
+
+### Status (2026-12-21, base b0779b5, task/1225-91)
+
+**Open: audible window playtest and full retail suite remain outstanding.** Re-verified at base
+`b0779b5ad6e2a8275ba3c07bfaad3d35d57106ce`, branch `task/1225-91`; delivery `95c12ae` is an
+ancestor. The test project build with `-m:1 --no-incremental` succeeded (exit 0, 27 warnings,
+0 errors). With `FC_REQUIRE_RETAIL=1`, `FC_RETAIL_DISC=$PWD/build/disc/files` and
+`FUTURECOP_SLUS=$PWD/build/disc/files/SLUS_007.39`, the following classes were run separately
+using `dotnet test tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj --no-build -m:1
+--filter "FullyQualifiedName~<Class>"`, each exit code captured on the line after the command:
+
+| Class | Failed | Passed | Skipped | Exit |
+| --- | --- | --- | --- | --- |
+| `MechLoopingSoundParityTests` | 0 | 5 | 0 | 0 |
+| `SoundVoicePoolTests` | 0 | 28 | 0 | 0 |
+| `MechHoverFormPlatformTests` | 0 | 17 | 0 | 0 |
+
+The lead's triage found the `## Implementation` text stale: it claimed the 2P split pan was out
+of scope and the voice was released/re-allocated on each change. Verified against the code at
+this base — both claims are wrong. `SoundMixer.SetEntityLoop` is now
+`src/FutureCop.Audio/SoundMixer.cs:1122-1157`: it keys a sample on or off the **retained**
+D_800A1810[stream] handle voice (the class-2 voice `gInitSoundPools.c:97-101` reserves per
+stream), takes an `ownerMode` parameter (the owner's signed +0xC1 byte) that pans the loop via
+`SpatialSound.ComputeOrigin` (`SoundMixer.cs:1124-1125`), and `0xFF` keys the handle off while
+retaining the voice (`:1132-1136`). `LevelScene.AttachWalker` now passes `ownerMode` from the
+owner resolved via the stream slot (`src/FutureCop.View/LevelScene.cs:3336-3341`). The 2P split
+pan is therefore **in scope** at the origin-mix level, not out of scope. The `## Implementation`
+section below has been rewritten to match.
+
+Citations re-pinned at this base (old -> new):
+
+| Citation | Old (stale) | New (base b0779b5) |
+| --- | --- | --- |
+| `MechHover.cs` call | `:61` | `:61` (unchanged) |
+| `MechPlayer.cs` `0xFF` call | `:83` | `:83` (unchanged) |
+| `MechWorld.SetLoopingSound` | `:142-147` | `:179-185` |
+| `MechWorld` equal-track compare | `:144` | `:181` |
+| `LevelScene.EnableMechMovement` | `:447-450` | `:509-520` |
+| `LevelScene.AttachWalker` | `:3015` | `:3294-3296` |
+| non-zero-port reject | `:3018`/`:3023` | `:3299` |
+| replaced-walker `0xFF` stop | `:3020`/`:3025` | `:3301` |
+| `LoopingSound` attach | `:3037`/`:3042` | `:3336-3341` |
+| `SoundMixer.SetEntityLoop` | `:1058-1098` | `:1122-1157` |
+| mixer equal-track gain | `:1067-1071` | removed (suppressed in `MechWorld.cs:181`) |
+| mixer release on track change | `:1072` | removed (retained handle voice) |
+| mixer `0xFF` return | `:1074` | `:1132-1136` |
+| mixer voice alloc/start | `:1081-1096` | `:1139-1156` (on retained handle) |
+| weapon-loop expiry | `:1227-1242` | `:1287-1302` |
+| `HoverEngineAudioTests.cs` | `:8-81` | `:8-85` |
+| `Program.cs` `LevelAudio.TryStart` | `:335-354` | `:377-398` |
+| `Program.cs` `pw-play` start | `:341`/`:344` | `:383`/`:386` |
+| `Program.cs` `WriteLoop` | `:363-380` | `:405-420` |
+| `Program.cs` scene-entry `SfxMixer` assign | `:65` | `:93` |
+
+Retail citations re-checked against the evidence repo at `76bbd14`:
+`gTickHoverPhysics.c:234` (`src/game/gameplay-ai/gTickHoverPhysics.c`),
+`gSetEntityLoopingSound.c:52-65` (equal-track return `:53-55`, playing stop `:56-59`, track
+record `:60`, `0xFF` return `:61-63`, play `:64-65`), `leaf_spu_r3_harness.c:433`,
+`gComputeSpatialSoundAttenuation.c:69-87` (the (0,0) origin mix with the `extra->data->mode`
+pan switch; the older `:53-70` citation was wrong — that range is the doc comment),
+`gInitSoundPools.c:97-101`, `gPlaySoundIdOnVoice.c:66-85`, `gQueueVoiceChannelRelease.c:29-30`
+and `gPlayNextBankSample.c:56-68` all hold.
+
+Witness mutation: removed only the `LoopingSound` attach at `LevelScene.cs:3336-3341` (the
+level-wiring `SetEntityLoop` call), rebuilt with `--no-incremental -m:1` (exit 0), and ran
+`HoverEngineAudioTests` (the covering test for the scene wiring): Failed 1 / Passed 0 /
+Skipped 0, Total 1, exit 1. `SceneMixesIdleDriveAndLiftUntilTheWalkerMorphFinishes` failed at
+`HoverEngineAudioTests.cs:80` (`Assert.Contains()` failure — the mixed PCM is all zeros because
+no loop hook reaches the mixer). SHA-256 of `src/FutureCop.View/LevelScene.cs`, before ->
+mutant -> after `git checkout --` restore:
+`49614711e7c098e7f1cec0fff7134a86f0218b251f8804554b2c644c25997aea` ->
+`8b28e86ac46c06a3edbdd1507ab591e3ed5e3e74e5895220c1b313a0444e9a36` ->
+`49614711e7c098e7f1cec0fff7134a86f0218b251f8804554b2c644c25997aea` (byte-identical restore,
+proven by the pair). Forced rebuild `--no-incremental` exit 0, then green again:
+`HoverEngineAudioTests` 0/1/0 exit 0, `MechLoopingSoundParityTests` 0/5/0 exit 0,
+`SoundVoicePoolTests` 0/28/0 exit 0, `MechHoverFormPlatformTests` 0/17/0 exit 0.
+`MechLoopingSoundParityTests` attaches its own recorder to `MechWorld.LoopingSound` and does
+not exercise the scene wiring, so it stays green under this mutation; the covering test for
+the level wiring is `HoverEngineAudioTests`. No other historical mutation was retested. No
+full retail suite or window/audio-device playtest was run here; the integrated-head full
+suite is lead-owned.
+
+### Prior status at 4a190bb1
 
 **Open: audible window playtest and full retail suite remain outstanding.** Re-verified at base
 `4a190bb1b1a9cc3c43110d746c24c04f0d130178`, branch `task/1222-91`; delivery `95c12ae` is an
@@ -205,55 +296,81 @@ In-game checklist (`tools/FcMainMenu` with the retail disc):
 
 ## Implementation
 
-- `SoundMixer.SetEntityLoop` (`src/FutureCop.Audio/SoundMixer.cs`): one untimed voice per
-  entity stream, started from the D_800A1830 entry of the track (only when the sample loops),
-  replaced on a track change, removed on `0xFF`. Same-track calls only update the gain; the
-  voice is not a weapon loop, so it survives the 30-tick weapon refresh timeout.
-- `LevelScene.AttachWalker` (`src/FutureCop.View/LevelScene.cs`): assigns
-  `world.LoopingSound = (stream, track) => SfxMixer.SetEntityLoop(stream, (byte)track)` with
-  the default full volume and center pan of `func_80046E88(track, 0, 0, ...)`, and stops the
-  stream of a replaced walker with `0xFF`. `FcMainMenu` assigns `LevelAudio.Mixer` to
-  `LevelScene.SfxMixer` on scene entry, steps the mixer with the level ticks and writes its
-  output to `pw-play`.
+- `SoundMixer.SetEntityLoop` (`src/FutureCop.Audio/SoundMixer.cs:1122-1157`): keys a sample on
+  or off the **retained** D_800A1810[stream] handle voice — the class-2 voice
+  `gInitSoundPools.c:97-101` reserves per stream at pool init. Both retail loop starters
+  (`func_800471C4 gSetEntityLoopingSound` and the `func_80047088 :87` start) reach
+  `func_80046E88` with the stream's own handle, so no voice is allocated or released here
+  (`gPlaySoundIdOnVoice.c:66-73` takes the handle != 0 path; asm 80047160-8004716C,
+  8004724C-80047258). `0xFF` queues the channel key-off through `func_800243F8`
+  (`gQueueVoiceChannelRelease.c:29-30`) and retains the handle voice (`SoundMixer.cs:1132-1136`);
+  a start re-submits the bank sample on it (`gPlayNextBankSample.c:56-68`,
+  `SoundMixer.cs:1150-1156`). The `ownerMode` parameter (`SoundMixer.cs:1122`) is the owning
+  entity's signed data +0xC1 byte, which `func_80046E88` forwards as the object argument: the
+  (0, 0) origin mix of `gComputeSpatialSoundAttenuation.c:69-87` pans the loop by that byte in
+  a stereo two-listener frame (`SpatialSound.ComputeOrigin`, `SoundMixer.cs:1124-1125`). Null
+  keeps the explicit `pan` (default `0x40`, centered). Same-track calls are suppressed one layer
+  earlier, in `MechWorld.SetLoopingSound` (`src/FutureCop.Game/Mech/MechWorld.cs:179-185`,
+  equal-track compare `:181`); the mixer has no equal-track branch. The loop voice is not a
+  weapon loop (`IsPlayerWeaponLoop` stays false), so it survives the 30-tick weapon refresh
+  timeout (`SoundMixer.cs:1287-1302`).
+- `LevelScene.AttachWalker` (`src/FutureCop.View/LevelScene.cs:3294-3341`): rejects a non-zero
+  port (`:3299`), stops the stream of a replaced walker with `0xFF` (`:3301`), and assigns
+  `world.LoopingSound` (`:3336-3341`) which resolves the owner from the stream slot (the
+  entity's own `object->info->stream` byte, i.e. its D_8009FA58 port) and forwards `ownerMode`
+  (the owner's +0xC1 byte, `PlayerEntityOf(stream).SlotC1`) to `SfxMixer.SetEntityLoop`, so the
+  (0, 0) origin mix pans the loop by that byte (`gComputeSpatialSoundAttenuation.c:69-87`).
+  `FcMainMenu` assigns `LevelAudio.Mixer` to `LevelScene.SfxMixer` on scene entry
+  (`tools/FcMainMenu/Program.cs:93`), and `LevelAudio` writes the mixer output to `pw-play`
+  (`Program.cs:377-398`, `pw-play` start `:383`/`:386`, `WriteLoop` `:405-420`).
 
 ### Transition semantics, re-checked against the C
 
 Reference paths are in `/home/kai-luni/git/future-cop-lapd-ps1` at `76bbd14`.
 
 - **Same track is not a restart.** `gSetEntityLoopingSound` returns before any stop or start
-  when `track == stream->track` (`src/game/platform/gSetEntityLoopingSound.c:52-54`). The port
+  when `track == stream->track` (`src/game/platform/gSetEntityLoopingSound.c:53-55`). The port
   suppresses that call one layer earlier, in `MechWorld.SetLoopingSound`
-  (`src/FutureCop.Game/Mech/MechWorld.cs:142-147`: the same compare against
-  `LoopingTracks[stream]`, the port's `D_800A1810[stream].track`), and the mixer would not
-  restart either: its equal-track branch reuses the live `Sample` and returns with `Position`
-  and `Step` untouched (`SoundMixer.cs:1067-1071`). Stronger than the C, which leaves the voice
-  completely alone, the port re-derives the gain from the current `D_8009F330` word; the value
-  is identical unless the front end moved the volume between two calls.
-- **A track change replaces.** Retail stops the bound handle, records the track, then starts
-  the new loop on the stream's voice (`gSetEntityLoopingSound.c:55-64`). The port releases the
-  stream's voice, then allocates and starts a fresh one from position 0
-  (`SoundMixer.cs:1072-1096`); the stop-before-start order matches.
+  (`src/FutureCop.Game/Mech/MechWorld.cs:179-185`: the same compare against
+  `LoopingTracks[stream]`, the port's `D_800A1810[stream].track`, at `:181`). The mixer's
+  `SetEntityLoop` has no equal-track branch; it always re-submits the bank sample on the
+  retained handle when called.
+- **A track change re-keys the retained handle.** Retail stops the bound handle, records the
+  track, then starts the new loop on the stream's voice (`gSetEntityLoopingSound.c:56-65`). The
+  port finds the retained handle voice by `EntityLoopStream` (`SoundMixer.cs:1130`), re-submits
+  the new bank sample on it from position 0 (`:1150-1153`) and records the new track
+  (`:1155-1156`); no voice is allocated or released. The stop-before-start order matches: the
+  C's `func_800243F8(stream->handle)` (`:57`) queues the channel key-off before
+  `gPlaySoundIdOnVoice` re-submits on the same handle (`:64`).
 - **`0xFF` stops.** Retail stops the bound handle and records `0xFF` without starting anything
-  (`gSetEntityLoopingSound.c:56-62`); the port releases the voice and returns
-  (`SoundMixer.cs:1072-1074`); the record stays in `MechWorld.LoopingTracks`, so a repeated
-  `0xFF` is silent, exactly as the C's unchanged-track early return makes it.
-- **The untimed lifetime matches retail's reserved stream voice.** Retail's `stream->handle` is
-  one dedicated class-2 voice allocated once at pool init (`gInitSoundPools.c:98-101` ->
-  `gAllocReservedStreamVoice.c`, `gAllocPrioritySoundVoice(0x7F, 0xA, 2, 0xFF)`), so it is in
-  neither the bank list nor the priority list, and `gPlaySoundIdOnVoice` reuses it instead of
-  allocating (`gPlaySoundIdOnVoice.c:69-74`). The port's loop voice is class 0 with no owner
-  channel and `TicksRemaining = -1`, a voice the weapon-loop expiry
-  (`SoundMixer.cs:1227-1242`) and both steal paths skip (`SoundVoicePoolTests`,
-  `ClassZeroBankHeadWithoutAnOwnerChannelIsNotStolen`). Two bookkeeping differences remain,
-  both inert here and not changed: the port links the voice into the entry's bank (retail's
-  reserved voice is in no bank), and it releases/re-allocates the voice per change instead of
-  reserving it. Measured on `PA/CONFT.MIS`, the hover tracks own their banks outright -
-  `0x28` -> bank `0x13`, `0x29` -> `0x14`, `0x2A` -> `0x15`, cap 2 each, and no effect,
-  high-table or other weapon-state entry shares them - so the bank occupancy can neither
-  block nor evict the loop. The 2P split pan of
-  `gComputeSpatialSoundAttenuation.c:53-70` (entity `+0xC1` mode) stays out of scope because
-  `AttachWalker` rejects a non-zero port (`LevelScene.cs:3023`) and passes the centered `0x40`
-  of the solo path.
+  (`gSetEntityLoopingSound.c:56-63`); the port sets `EntityLoopPlaying = false` and
+  `EntityLoopTrack = 0xFF` on the retained handle voice and returns (`SoundMixer.cs:1132-1136`);
+  the record stays in `MechWorld.LoopingTracks`, so a repeated `0xFF` is silent, exactly as the
+  C's unchanged-track early return makes it.
+- **The retained handle voice matches retail's reserved stream voice.** Retail's
+  `stream->handle` is one dedicated class-2 voice allocated once at pool init
+  (`gInitSoundPools.c:97-101` -> `gAllocReservedStreamVoice.c`,
+  `gAllocPrioritySoundVoice(0x7F, 0xA, 2, 0xFF)`), so it is in neither the bank list nor the
+  priority list, and `gPlaySoundIdOnVoice` reuses it instead of allocating
+  (`gPlaySoundIdOnVoice.c:70-76`). The port models this as a voice with `EntityLoopStream` set
+  (allocated once, `SoundMixer.cs:352`), `TicksRemaining = -1` and `IsPlayerWeaponLoop = false`,
+  which the weapon-loop expiry (`SoundMixer.cs:1287-1302`) and both steal paths skip
+  (`SoundVoicePoolTests`, `ClassZeroBankHeadWithoutAnOwnerChannelIsNotStolen`). The port links
+  the voice into the entry's bank (retail's reserved voice is in no bank) — an inert
+  bookkeeping difference here, not changed. Measured on `PA/CONFT.MIS`, the hover tracks own
+  their banks outright — `0x28` -> bank `0x13`, `0x29` -> `0x14`, `0x2A` -> `0x15`, cap 2 each,
+  and no effect, high-table or other weapon-state entry shares them — so the bank occupancy can
+  neither block nor evict the loop.
+- **The owner-mode pan is now wired.** The (0, 0) origin mix of
+  `gComputeSpatialSoundAttenuation.c:69-87` switches on `extra->data->mode` (the owner's +0xC1
+  byte) when `gSoundSpatialMode == 2` and `gSoundModeFlag != 0`: mode 0 pans full left (0),
+  mode 1 full right (127), anything else centered (64). The port forwards this as `ownerMode`
+  through `LevelScene.AttachWalker` (`LevelScene.cs:3336-3341`) into
+  `SpatialSound.ComputeOrigin` (`SoundMixer.cs:1124-1125`). The older claim that the 2P split
+  pan stayed out of scope because `AttachWalker` rejects a non-zero port is superseded: the
+  origin-mix pan by owner mode is implemented; what remains unexercised is a true two-listener
+  split-pan frame (two active viewports), which `AttachWalker`'s port-0 reject (`:3299`) still
+  prevents in the current scene wiring.
 
 ## Open
 
@@ -261,12 +378,17 @@ Reference paths are in `/home/kai-luni/git/future-cop-lapd-ps1` at `76bbd14`.
   lift (`0x2A`), return to idle, and stop on reverse morph in `tools/FcMainMenu` with the retail
   disc. Record host, mission and observations using the checklist in the prior status sections
   above. Mixer PCM is not speaker output; `LevelAudio` invokes `pw-play`
-  (`Program.cs:335-354`, start at `:341`/`:344`). No audible playtest was observed during this
-  re-verification at `4a190bb1`.
+  (`Program.cs:377-398`, start at `:383`/`:386`). No audible playtest was observed during this
+  re-verification at `b0779b5`.
 - Full retail suite green remains to be verified on the integrated delivery head by the lead;
   this re-verification ran only the filtered classes. The earlier full-suite counts are history.
-- The other historical mutations, including the same-track gain-update survivor, were not
-  re-tested here. The five parity cases use their own recorder and do not prove scene wiring
-  or raw SPU callbacks; the current witness covers the scene assignment only. The historical
-  bank-link/reallocation differences and excluded 2P split pan remain as described under
-  `## Implementation`; no broader parity or device claim follows from these filtered results.
+- Residual unproven claims, recorded here instead of asserted: (a) a true two-listener
+  split-pan frame (two active viewports) is not exercised — `AttachWalker` rejects a non-zero
+  port (`LevelScene.cs:3299`), so only the single-listener origin-mix pan by `ownerMode` is
+  wired and tested; (b) the five `MechLoopingSoundParityTests` cases use their own recorder at
+  the `MechWorld` seam and do not prove scene wiring or raw SPU callbacks — the scene wiring is
+  covered only by `HoverEngineAudioTests`; (c) the other historical mutations (voice start
+  dropped, voice kept on `0xFF`, weapon-loop timing, same-track gain) were not re-tested at this
+  base; (d) the bank-link bookkeeping difference (the port links the retained handle voice into
+  the entry's bank; retail's reserved voice is in no bank) remains as described under
+  `## Implementation` and is untested for audible effect.
