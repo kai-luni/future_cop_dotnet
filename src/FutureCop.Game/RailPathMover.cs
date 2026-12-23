@@ -108,27 +108,16 @@ public sealed class RailPathMover
     private (int Id, int X, int Z)? _cachedTarget;
     private int _cachedTargetId;
 
-    // 4-slot command queue (entity +0x0C, drained by gProcessPathMoverCommands 8004F188.c).
-    private readonly byte[] _cmdOp = new byte[4];
-    private readonly byte[] _cmdArg = new byte[4];
+    private EntityCommandQueue _commands = new();
+
+    // gUpdatePathMoverMotion.c:53 consumes the parent entity's same +0x0C slots.
+    internal void BindCommandQueue(EntityCommandQueue commands) => _commands = commands;
 
     /// <summary>True when initialized on a valid path network cell.</summary>
     public bool IsInitialized => Network is not null && OldIndex >= 0;
 
     /// <summary>Enqueues one 2-byte command pair into entity +0x0C (max 4 slots).</summary>
-    public bool TryQueueCommand(byte op, byte arg)
-    {
-        for (int i = 0; i < 4; i++)
-        {
-            if (_cmdOp[i] == 0)
-            {
-                _cmdOp[i] = op;
-                _cmdArg[i] = arg;
-                return true;
-            }
-        }
-        return false;
-    }
+    public bool TryQueueCommand(byte op, byte arg) => _commands.TryEnqueue(op, arg);
 
     /// <summary>
     /// Port of <c>gInitRailSegment</c> (<c>func_80050E0C</c>, <c>80050E0C.c:198-328</c>)
@@ -312,7 +301,7 @@ public sealed class RailPathMover
         Func<int, int, int, int>? querySurfaceHeight,
         Func<int, int, int, (int Id, int X, int Z)?>? findTarget)
     {
-        if (_cmdOp[0] != 0)
+        if (_commands[0].Kind != 0)
             ProcessCommands();
         if ((Flags & 0x50) != 0)
         {
@@ -328,9 +317,8 @@ public sealed class RailPathMover
     {
         for (int i = 0; i < 4;)
         {
-            byte op = _cmdOp[i];
+            var (op, arg) = _commands[i];
             if (op == 0) break;
-            int arg = _cmdArg[i];
             switch (op)
             {
                 case >= 1 and <= 7:
@@ -365,19 +353,8 @@ public sealed class RailPathMover
                     i++;
                     continue;
             }
-            RemoveCommand(i);
+            _commands.RemoveAt(i); // gProcessPathMoverCommands.c:125 -> gRemoveEntityCommand
         }
-    }
-
-    private void RemoveCommand(int index)
-    {
-        for (int slot = index; slot < 3; slot++)
-        {
-            _cmdOp[slot] = _cmdOp[slot + 1];
-            _cmdArg[slot] = _cmdArg[slot + 1];
-        }
-        _cmdOp[3] = 0;
-        _cmdArg[3] = 0;
     }
 
     /// <summary>Port of <c>gStepPathMoverVerticalMotion</c> (<c>func_80050B54</c>, <c>80050B54.c:45-117</c>).</summary>

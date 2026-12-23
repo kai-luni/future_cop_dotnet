@@ -140,6 +140,9 @@ public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNod
     private readonly EnemyWorld? _attackWorld;
     private EnemyEntity? _attackOwner;
     private byte _type26AttackState162;
+    private byte _type26State15F;
+    private byte _type26Flags160;
+    private short _type26SpeedLimit158;
 
     /// <summary>
     /// The carrier-side half of gInitType28Entity.c:76-77: the type-28 spawn init clears the
@@ -201,6 +204,11 @@ public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNod
         MessageHandler = messageHandler;
 
         var record = sourceSlot.Record;
+        if (EntityType == Type26EntityType)
+        {
+            _type26State15F = (byte)record.U8(0x48);
+            _type26Flags160 = (byte)record.U8(0x4F);
+        }
         // gInitEntityBase copies the script offsets (8002A5F4.c:108-109), health and flags
         // (8002A5F4.c:130-138) from the spawn definition.
         DamageScript = record.Scripts.ElementAtOrDefault(0);
@@ -242,6 +250,7 @@ public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNod
             rail.Initialize(record, pathNetwork, nextRandom);
             if (rail.IsInitialized)
             {
+                if (EntityType == Type26EntityType) _type26SpeedLimit158 = rail.BaseSpeed; // gSetupType26Entity.c:80-82
                 if (EntityType == Type26EntityType && (record.U8(0x48) == 0 || record.U8(0x48) == 3))
                 {
                     // gSetupType26Entity.c:90-103 via jtbl_80010FAC (asm/us/main.s:1227-1235): modes
@@ -636,13 +645,13 @@ public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNod
             return;
         }
 
+        if (EntityType == Type26EntityType)
+        {
+            StepType26RetailMover(dt, RailMover);
+            return;
+        }
         if (RailMover is { IsInitialized: true } rail && _nextRandom is not null)
         {
-            if (EntityType == Type26EntityType)
-            {
-                StepType26RetailMover(dt, rail);
-                return;
-            }
             int offsetX = unchecked(X - rail.X);
             int offsetY = unchecked(Y - rail.Y);
             int offsetZ = unchecked(Z - rail.Z);
@@ -686,10 +695,12 @@ public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNod
     /// drives the track and scheduler through the actor's <c>+0x162/+0x15F</c> gating instead of
     /// the class-5 unconditional <c>fireFlag: 1</c> tail.
     /// </summary>
-    private void StepType26RetailMover(int dt, RailPathMover rail)
+    private void StepType26RetailMover(int dt, RailPathMover? rail)
     {
         var record = SourceSlot.Record;
-        byte mode15F = (byte)record.U8(0x48);
+        // gUpdateType26Actor.c:123, before the state-dependent speed and scheduler consumers.
+        Type26StateCommands.Process(CommandQueue, ref _type26State15F, ref _type26Flags160, _type26SpeedLimit158, rail);
+        byte mode15F = _type26State15F;
         byte clip164 = (byte)record.U8(0x4A);
         byte clip167 = (byte)record.U8(0x4E);
         byte clip15E = (byte)(Animation?.Track.ClipIndex ?? 0);
@@ -700,7 +711,7 @@ public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNod
             ? unchecked(dt * 21)
             : (_type26AttackState162 != 0 || mode15F is 7 or 8)
                 ? dt
-                : unchecked(rail.CurrentSpeed * dt);
+                : unchecked((rail?.CurrentSpeed ?? 0) * dt);
 
         if (Animation is { IsAnimated: true } anim && anim.Track.Clips is { Count: > 0 } clips)
         {
@@ -732,13 +743,13 @@ public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNod
                 }
                 ev >>= 6;
             }
-            rail.ModelFrame = anim.Frame;
+            if (rail is not null) rail.ModelFrame = anim.Frame;
         }
 
         if (_type26AttackState162 == 0 && mode15F is not (7 or 8))
             StepArmyAttack(dt, fireFlag: 1);
 
-        if (mode15F == 7 || _nextRandom is null) return;
+        if (mode15F == 7 || _nextRandom is null || rail is not { IsInitialized: true }) return;
 
         int offsetX = unchecked(X - rail.X);
         int offsetY = unchecked(Y - rail.Y);
@@ -746,6 +757,7 @@ public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNod
         Func<int, int, int>? ground = _groundSampler is not null
             ? (x, z) => _groundSampler(x, z) ?? Y
             : null;
+        if (CommandQueue is { } commands) rail.BindCommandQueue(commands);
         rail.Step(dt, _nextRandom, ground, _querySurfaceHeight);
         X = unchecked(rail.X + offsetX);
         Y = unchecked(rail.Y + offsetY);
