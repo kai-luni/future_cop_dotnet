@@ -1,4 +1,4 @@
-Status: OPEN — pkg 1226 delivered partial (pkg/1226; task/1226-313 kind-0x59 child re-spawn, task/1226-313b factory/anchor/linked spawn in the production scene). Still open after the delivery review: timed child consumers for kinds 0x57/0x59/0x5A/0x5C/0x5E beyond the 0x5C case (a live 0x5A producer exists: player retirement, bank 1 column 0x09), resolved child placement and distance gate per `gSpawnObjectFromTable.c:296-313`, and a link-removal mutation killed by the scene regression. The remaining Open items below stay open.
+Status: OPEN — pkg 1226 delivered the kind-0x59 child-spawn work (pkg/1226; task/1226-313 kind-0x59 child re-spawn, task/1226-313b factory/anchor/linked spawn in the production scene, task/1226-313d `aef6d89` closing the round-2 delivery review: immediate-child consumption with `gSpawnObjectFromTable.c:501-502` on rejection, timed kind-0x5A fracture/debris child from player retirement, placement resolved before the distance gate and reused, selectable-producer regression with link-sensitive cases). Still open: timed child spawns for parent kinds other than 0x59 (for example 06(57)→07(5C) in the player column 3 chain), the burst and bone-piece 0x5A variants, faction/entity-slot bank-0 effects, and a playtest. The remaining Open items below stay open.
 
 ## Problem
 
@@ -374,32 +374,33 @@ made on that exact state):
   PRNG stream). Remaining in that area, recorded in
   `docs/todo/323-kind-5d-dynamic-map-light-renderer.md`: the moving-owner motion integration of
   `gUpdateObjectLights.c:64-119`.
-- **Kind-0x5A remains unported:** Kind `0x5A`
+- **Kind-0x5A variants:** the kind-`0x5A` fracture child
   (`gCreateMeshFractureEntity` / `func_8004C920`, bucket 4, `gDrawDebrisFragments` /
-  `func_8004C5C8`, `gRunViewScenePasses.c:90`) keeps its `DrawWeaponEffectMarkers` debug
-  cross until its draw path is ported. The untextured flag-4 kind-`0x57` emitters that shared
-  this bullet are delivered on `task/1225-313b` (see the newest Status block): weapon `0x13`
-  columns `0x6E`/`0x73` now build their `WeaponRibbonEmitter` on the production spawn path and
-  draw the retail untextured POLY_G4 ribbon of `gDrawRibbonList.c:318-334,396-472`.
-- **Delayed/periodic kind-0x59 child re-spawns (partial, review open):** pkg 1226 wired the
-  production factory, live view anchors and a direct linked spawn (`task/1226-313b`,
-  `abcfcaa`: `LightObjectEffect.cs` lifecycle callback, `SpawnTableFactory.cs:249-260,586-601`,
-  `LevelScene.cs:4274-4289`, with a kind-0x21 impact scene regression). The round-2 delivery
-  review kept this item open: `SpawnTableFactory.cs:588-602` recurses without clearing the
-  parent's `Unk06` or setting `Flags0F` bit `0x02`, so a shipped immediate child (CONFT loadout
-  `00/10/24`, burst slot 2) is requested a second time when the timed path runs
-  (`gSpawnObjectFromTable.c:486-502`, `gStepSpawnNodeTimers.c:72-89`); a shipped timed child of
-  kind `0x5A` from player retirement (CONFT bank 1 column `0x09`, child `0x08`, delay 150) reaches
-  `LevelScene.cs:4306-4314` and is discarded instead of running
-  `gCreateMeshFractureEntity.c:93-125` / `gHandleDebrisObjectMessage.c:94-128`; the request gate
-  uses the request position and the dome the actor position instead of the resolved child
-  transform (`gBuildNodePlacement.c:176-191,264-337`, `gResolveNodeTransform.c:57-100`,
-  `gSpawnObjectFromTable.c:296-313`); and `Kind59ChildRespawnTests.cs:233-264` uses weapon `0x21`
-  in a primary slot with `Split=1`, which the mission loadout never selects
-  (`gFinalizeMissionLoadout.c:82-88`), while nulling the link still passes the scene test.
-  Remaining work: handle the immediate child at creation, apply `gSpawnObjectFromTable.c:501-502`
-  even on child rejection, dispatch the timed `0x5A` fracture/debris child, resolve placement
-  before gating, and rebuild the regression on a selectable producer with a link-sensitive case.
+  `func_8004C5C8`, `gRunViewScenePasses.c:90`) is delivered on `task/1226-313d` (`aef6d89`:
+  `MeshFractureEntity.cs`, `LevelSceneParticles.cs`) for the polygon-fracture case reached by the
+  timed kind-0x59 child; its burst and bone-piece variants remain open. The untextured
+  flag-4 kind-`0x57` emitters that shared this bullet are delivered on `task/1225-313b` (see the
+  newest Status block): weapon `0x13` columns `0x6E`/`0x73` now build their `WeaponRibbonEmitter`
+  on the production spawn path and draw the retail untextured POLY_G4 ribbon of
+  `gDrawRibbonList.c:318-334,396-472`.
+- **Delayed/periodic child re-spawns (delivered for kind-0x59 parents on `task/1226-313d`,
+  `aef6d89`):** `task/1226-313b` (`abcfcaa`) wired the production factory, live view anchors and
+  a direct linked spawn; `task/1226-313d` then closed the four round-2 review findings. The
+  immediate child is consumed after recursion and `gSpawnObjectFromTable.c:501-502` runs even
+  when the child is rejected (`SpawnTableFactory.cs:682`), so no second timed request occurs.
+  The retired player's timed kind-0x5A child (`gRetirePlayerUnit.c:95-100` → bank 1 column `0x09`
+  → child `0x08`) now runs through `gCreateMeshFractureEntity.c`, `gHandleDebrisObjectMessage.c:103-139`
+  and `gSpawnMeshFractureDebris.c:243-512` (`MeshFractureEntity.cs`) and is drawn per
+  `gDrawDebrisFragments.c:176-243` (`LevelSceneParticles.cs`). Placement is resolved before the
+  distance gate and reused for the object, its contact blast and its dome
+  (`gSpawnObjectFromTable.c:296-313`, `gBuildNodePlacement.c:176-354`, `SpawnAnchorNode.cs`).
+  The regression fires weapon `0x21` from slot 2 with `Split=0`, pickup 294 and Circle, and has
+  link-sensitive cases. A census over shipped missions finds only `09→08`, `99→9A` and `9E→9F`
+  as timed `0x59` children in bank 1, all ported; the `0x57`/other `0x5A` cells sit in bank 0 and
+  no attack definition reaches their parents. Still open: timers on other parent kinds (for
+  example `06(57)→07(5C)` in the player column 3 chain), the burst and bone-piece `0x5A` variants,
+  `gSpawnEntitySlotTypes` bank-0 effects (still occupancy only), unlit fragment shading, and a
+  playtest.
 - **Projectile impact spawn for non-contact retirements:** `LevelScene.DeliverShotContacts`
   and `OnRetireFootprint` cover entity contact, but `LevelWeapons.AdvanceKind15` and
   `AdvanceShots` (`src/FutureCop.View/LevelWeapons.cs:1642-1769,2167-2174`) remove shots without
