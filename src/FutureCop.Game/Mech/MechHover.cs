@@ -21,9 +21,8 @@ public static class MechHover
     {
         unchecked
         {
-            // Two players (D_8009FA0C == 2): the rival branch of func_8005220C runs from the
-            // func_80052708 call of every substep, exactly as in the walker tick (see
-            // <see cref="MechContact"/>).
+            // func_8005220C runs from the func_80052708 call of every substep, exactly as in the
+            // walker tick (see <see cref="MechContact"/>).
             int ret = 0;
             int magV = 0, magH = 0;
             // :173 func_800538C8(s, &flags, &mag[0] (vertical), &mag[1] (horizontal)).
@@ -247,8 +246,7 @@ public static class MechHover
                     MechMath.Cross(v28, normal, motion);
                     (o.MotionX, o.MotionY, o.MotionZ) = (motion[0], motion[1], motion[2]);
                 }
-                // :493 func_80052708(o, func_8005220C(o)): the rival contact count doubles the
-                // wall impulse.
+                // :493 func_80052708(o, func_8005220C(o)): the contact count doubles the wall impulse.
                 MechWalker.PushOffWalls(o, world, MechContact.CheckPlayerContactHits(o, world));
             }
             // :496-501

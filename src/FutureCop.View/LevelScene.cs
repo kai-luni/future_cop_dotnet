@@ -2095,7 +2095,9 @@ public sealed partial class LevelScene
         // :183 gRunEntityWorldTick: the player frame tail runs even when locomotion has no substeps.
         if (_walker is not null)
             _ = RunEntityWorldTick(steps, flags, pad, soloFrameDelta: dt, secondFlags, secondPad);
-        // :200 func_80026D5C region pass: the projectile pairs leave their shot list here.
+        // :192 func_80026D5C region pass (gRunSessionFrame.c:235 on the split frame): the sweep
+        // refills the players' actor buckets, and the projectile pairs leave their shot list here.
+        UpdatePlayerCollisionCandidates();
         DeliverShotContactsPhase();
         // :210 gUpdateRegisteredSpawners: a due unit spawns before the sweep sees the list.
         int spawned = RunRegisteredSpawners(dt);
@@ -3465,6 +3467,8 @@ public sealed partial class LevelScene
             // The bodies and units exist only after EnableSecondPlayer, so the hooks resolve late.
             Rival = self => ReferenceEquals(self, _walker) ? _secondPlayer : _walker,
             EntityWords = EntityWordsOf,
+            // func_8005220C:128-133: the live entity behind a D_800A8DC0 entry.
+            ContactTarget = ContactTargetOf,
             PlayerHit = (target, amount, source) =>
                 PlayerEntityOf(target)?.ApplyHit(amount, unchecked((uint)source)),
         };
@@ -3964,6 +3968,7 @@ public sealed partial class LevelScene
         // AdvanceWalker driver has no frame delta of its own and keeps the frame count of its ticks.
         int legacyDelta = RetailClock.TicksPerFrame * frames;
         int frameDelta = soloFrameDelta ?? legacyDelta;
+        _walkerWorld.FrameDelta = frameDelta;                                  // D_8009F9FC
         // In retail there is one word: state + 0x30 carries the translated buttons, the walker
         // integrate reads it, and :260-266 masks it in place before :288 gWeaponSlotInput reads the
         // masked result. HeldPadWord is that word for the trigger; the flags argument is the same
@@ -4355,6 +4360,7 @@ public sealed partial class LevelScene
         if (_entities is not { } world || _walker is null) return;
         CullActiveSolo();
         RunDeferredUpdates();
+        UpdatePlayerCollisionCandidates();
         DeliverShotContacts(world);
         // A capture script of this step can queue a 0x3D pair through OnPostCaptureScript; the entry
         // pass applies it before the sweep, as func_8004CECC does. The pending-message timers are

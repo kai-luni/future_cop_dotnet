@@ -8,8 +8,8 @@ namespace FutureCop.Assets.Tests;
 /// <summary>
 /// Disc census for the todo-248 residuals: the D_800A8DC0 actor collision candidate list, the
 /// func_80051EB8 2D branch (mask bit 0), the owner + 0xB8 |= 0x10 mark and the obj + 0x1A contact
-/// damage word. The port keeps no producer for the candidate list (MechContact.CheckPlayerContactHits
-/// sees an empty list), and this census pins what the retail producer chain would be fed with.
+/// damage word. PlayerCollisionCandidates is the port's producer; this census pins what the shipped
+/// records feed it with.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -204,6 +204,25 @@ public sealed class PlayerContactCandidateCensusTests
         Assert.Equal(6, players.Count(p => p.Record.U16(0x1A) == 5));
         Assert.Equal(22, players.Count(p => p.Record.U16(0x1A) == 1));
         Assert.Equal(3, players.Where(p => p.Record.U16(0x1A) == 5).Select(p => p.Mission).Distinct().Count());
+    }
+
+    /// <summary>
+    /// func_80061CAC reaches mode 1 - mask bit 0, the 2D branch of func_80051EB8 - only for a candidate
+    /// whose model lacks bit 27 of +0x0C (a null model binds radius 0 and never overlaps the player's
+    /// zero box). Every shipped model carries the bit, so on this disc a contact always takes mode 3.
+    /// </summary>
+    [RetailFact]
+    public void EveryShippedModelCarriesTheCollisionPartBit()
+    {
+        int models = 0;
+        foreach (var (mission, file) in ShippedMissions())
+        foreach (var model in file.Models)
+        {
+            models++;
+            Assert.True(model.UsesCollisionParts, $"{mission} model {model.Id} would select func_80061CAC mode 1");
+        }
+        _output.WriteLine($"models={models}");
+        Assert.True(models > 1000);
     }
 
     [RetailFact]

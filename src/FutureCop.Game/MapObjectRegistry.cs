@@ -839,6 +839,11 @@ public sealed class PlacedProp : IRegisteredMapObject, IGroundSurface, ISceneRen
     internal GroundObjectPose GroundPose() =>
         new(ObjectFlags, _basis, X, Y, Z, _probeCenter, _probeRadius, 0);
 
+    /// <summary>The instance coord (obj+0x28) of the pair sweep: frame 0 of the bound model at the spawn pose.</summary>
+    internal CollisionCoord InstanceCoord() => Model is null
+        ? CollisionCoord.FromFrameBounds(X, Y, Z, Array.Empty<short[]>())
+        : CollisionCoord.FromModel(X, Y, Z, Model, 0, _basis);
+
     /// <summary>
     /// The disc the per-view entity gather tests: centre <c>obj+0x5C/+0x64</c> (the transformed
     /// frame-zero centre message 2 wrote with <c>func_80010234</c>) and coarse radius
