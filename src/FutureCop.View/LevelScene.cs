@@ -3490,6 +3490,7 @@ public sealed partial class LevelScene
         })
         {
             MotionBody = body,
+            Word1A = Actor.Spawn?.ContactDamage ?? 0, // gInitEntityBase.c:131
             Checkpoint = (body.X, body.Y, body.Z),
         };
         RegisterPlayerEntity(_playerUnit, Actor.Id);
@@ -3543,6 +3544,7 @@ public sealed partial class LevelScene
         {
             SlotC1 = 1,
             MotionBody = body,
+            Word1A = actor.Spawn?.ContactDamage ?? 0, // gInitEntityBase.c:131
             Checkpoint = (body.X, body.Y, body.Z),
         };
         RegisterPlayerEntity(_secondPlayerUnit, actor.Id);

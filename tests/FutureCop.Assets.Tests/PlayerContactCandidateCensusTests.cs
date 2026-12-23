@@ -200,8 +200,7 @@ public sealed class PlayerContactCandidateCensusTests
         }
 
         // The contact word src + 0x1A the base init copies to obj + 0x1A (gInitEntityBase.c:131):
-        // 5 on the three launch missions, 1 everywhere else. The port's PlayerUnit never loads it
-        // (LevelScene.EntityWordsOf binds unit.Word1A, which stays 0).
+        // 5 on the three launch missions, 1 everywhere else.
         Assert.Equal(6, players.Count(p => p.Record.U16(0x1A) == 5));
         Assert.Equal(22, players.Count(p => p.Record.U16(0x1A) == 1));
         Assert.Equal(3, players.Where(p => p.Record.U16(0x1A) == 5).Select(p => p.Mission).Distinct().Count());
