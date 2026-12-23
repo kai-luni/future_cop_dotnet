@@ -1090,6 +1090,12 @@ public sealed partial class LevelScene
             // The clip table of the spawned model (model +0x30) backs the entity's animation track.
             AnimationClips = id => _modelsById.TryGetValue(id, out var m) ? m.AnimationClips : null,
             ResolveModel = ModelById,
+            // gInitType11Entity.c:163-169 calls gGetGroundHeight(&pos, &out, 0, 0): a3 = 0 skips
+            // the dynamic-object search, so the probe is the bare terrain query of func_80066F78
+            // (MechGround.Probe without an object queue). It refines the type-11 spawn height and
+            // supplies the surface normal of the slope basis when tACT +0x25 bit 0 is set
+            // (todo 184b); no shipped record sets the bit (DeferredScenePropTests census).
+            ProbeGround = p => MechGround.Probe(Map, p),
         };
         // The ordered slots are a pre-scan of the mission archive, not the retail request
         // queue: an inline load script can see networks that retail has not loaded yet.

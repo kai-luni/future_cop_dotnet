@@ -1311,7 +1311,9 @@ public sealed class CsacUnitSpawner
     /// <summary>
     /// Optional <c>func_80066F78</c> (<c>gGetGroundHeight</c>) surface-normal probe
     /// <c>pos -&gt; GroundProbe</c> used by the type-11 slope-aligned spawn branch
-    /// (<c>gInitType11Entity.c:163-169</c>).
+    /// (<c>gInitType11Entity.c:163-169</c>, tACT +0x25 bit 0) and by the linked type-8/33/36
+    /// base placements (tACT +0x44 bit 0, todo 231). The production <c>LevelScene</c> setup
+    /// binds the bare terrain query (todo 184b); a null probe keeps the yaw-only fallback.
     /// </summary>
     public Func<Vec3, GroundProbe>? ProbeGround { get; set; }
 
@@ -1617,13 +1619,11 @@ public sealed class CsacUnitSpawner
         if (ResolveModel is { } resolveModel && QuerySurfaceHeight is { } surfaceHeight
             // todo 231 parity: LinkedTurretPlacement.Create takes the slope branch (tACT +0x44
             // bit 0, gInitType11Entity.c:163-169) when given a func_80066F78 surface-normal probe.
-            // The spawner carries no normal source (GroundHeight is height-only) and no shipped
-            // Csac record sets the bit (todo 231 census), so the probe stays null here: a bit-set
-            // Csac base would still be rejected, a latent gap. Wiring it needs a spawner probe
-            // property plus the LevelScene spawner construction (outside todo 231's file scope;
-            // the same gap remains for the direct arm).
+            // The scene binds ProbeGround (todo 184b), so a bit-set Csac base takes the same
+            // slope branch the Cact loader's scene path supplies; no shipped Csac record sets
+            // the bit (todo 231 census), so the branch stays latent on retail data.
             && LinkedTurretPlacement.Create(slot.Record, resolveModel, surfaceHeight, AttackTable,
-                probeGround: null) is { } placement)
+                probeGround: ProbeGround) is { } placement)
         {
             unit.LinkedTurret = placement;
             var pose = placement.TurretPose;
@@ -1654,10 +1654,11 @@ public sealed class CsacUnitSpawner
                     0, unit.GroundObjectPose));
         }
         else if (ResolveModel is { } resolve && QuerySurfaceHeight is { } surface
-            // probeGround: null for the same reason as the type-8 call above (todo 231): kinds
-            // 33/36 Csac bases with tACT +0x44 bit 0 would keep the yaw-only base pose.
+            // The same bound probe as the type-8 call above (todo 184b): kinds 33/36 Csac bases
+            // with tACT +0x44 bit 0 take the slope branch instead of keeping the yaw-only base
+            // pose; no shipped Csac record sets the bit (todo 231 census), so this stays latent.
             && LinkedPropPlacement.Create(slot.Record, resolve, surface, AttackTable,
-                probeGround: null) is { } prop)
+                probeGround: ProbeGround) is { } prop)
         {
             // Dispatch type 6: the same handler's init without a child (gInitObjectFromDef.c:297-299,
             // the ground placement of :387-391); the unit is placed at the prop's obj +0x50.
