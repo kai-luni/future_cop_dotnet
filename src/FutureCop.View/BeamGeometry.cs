@@ -124,6 +124,12 @@ public sealed record RibbonBeam(RibbonParams Params, IReadOnlyList<(int X, int Y
     internal (short X, short Y, short Z)[]? Velocities { get; set; }
 
     /// <summary>
+    /// The 0x800 active flag gTickBeamNodeList.c:66-73 sets on a node's first list pass so
+    /// subsequent passes step it with gStepBeamNode (gTickBeamNodeList.c:64-66).
+    /// </summary>
+    internal bool Activated { get; set; }
+
+    /// <summary>
     /// The 0x1000 retire flag gStepBeamNode.c:139-142 raises once no entry timer still runs;
     /// gTickBeamNodeList.c:58-63 unlinks the node on the next pass.
     /// </summary>
@@ -173,6 +179,12 @@ public sealed record ChainArcBeam(RibbonParams Params, IReadOnlyList<(int X, int
     /// node +0x14 (arg10) is non-zero; gStepBeamNode.c:132-136 integrates the interior vertices.
     /// </summary>
     internal (short X, short Y, short Z)[]? Velocities { get; set; }
+
+    /// <summary>
+    /// The 0x800 active flag gTickBeamNodeList.c:66-73 sets on a node's first list pass so
+    /// subsequent passes step it with gStepBeamNode (gTickBeamNodeList.c:64-66).
+    /// </summary>
+    internal bool Activated { get; set; }
 
     /// <summary>
     /// The 0x1000 retire flag gStepBeamNode.c:139-142 raises once no entry timer still runs;

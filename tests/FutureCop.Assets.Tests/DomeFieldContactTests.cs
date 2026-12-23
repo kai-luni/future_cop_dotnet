@@ -262,6 +262,152 @@ public sealed class DomeFieldContactTests
     }
 
     /// <summary>
+    /// gRunSoloSessionFrame.c:183 -&gt; gRunEntityWorldTick.c:103 -&gt; gRunSceneListPasses.c:43 -&gt;
+    /// gTickBeamNodeList.c:58-73 -&gt; gStepBeamNode.c:118-142: dome lobe arcs activate on their
+    /// creation world tick (0x800, unstepped 0x303040), step once per world tick by gFrameDelta
+    /// regardless of locomotion substeps ((5,0) -&gt; 0x292936, (10,1) -&gt; 0x21212C, (5,2) -&gt;
+    /// 0x292936), draw their black retiring frame (0x000000), and unlink on the following zero-
+    /// substep world tick before drawing.
+    /// </summary>
+    [ConftTheory]
+    [InlineData(5, 0, 0x292936u)]
+    [InlineData(10, 1, 0x21212Cu)]
+    [InlineData(5, 2, 0x292936u)]
+    public void DomeLobeArcListPassUsesFrameDeltaAndUnlinksOnZeroSubstepFrames(
+        int frameDelta, int steps, uint expectedSteppedColourWord)
+    {
+        var scene = NewScene(out var weapons, out _);
+        var sink = new FlatColourSink();
+        scene.Sink = sink;
+        weapons.Equip(new byte[] { 0x05, 1, 0 });
+        scene.AdvanceSoloFrame(5, 1, WeaponInput.PrimaryMask, AnalogPad.Digital);
+        Assert.True(weapons.DomeActive);
+
+        // Creation pass on a zero-substep frame: UpdateDomeAmmo(5) creates the 12 arcs and
+        // gTickBeamNodeList(5) sets 0x800 without draining (0x303040).
+        scene.AdvanceSoloFrame(5, 0, 0, AnalogPad.Digital);
+        var arcs = weapons.BeamPrimitives.OfType<RibbonBeam>()
+            .Where(a => a.Params == BeamGeometry.LobeArcParams).ToArray();
+        Assert.Equal(12, arcs.Length);
+        var arc = arcs[0];
+        Assert.Equal(0x303040u, PackRgb(arc.DrawParams.R, arc.DrawParams.G, arc.DrawParams.B));
+        RenderAllYaws(scene, sink);
+        Assert.Contains(0x303040u, sink.FlatColours);
+
+        // Next world tick with (frameDelta, steps): runs gStepBeamNode once with dt = frameDelta.
+        scene.AdvanceSoloFrame(frameDelta, steps, 0, AnalogPad.Digital);
+        Assert.Contains(weapons.BeamPrimitives, p => ReferenceEquals(p, arc));
+        Assert.Equal(expectedSteppedColourWord, PackRgb(arc.DrawParams.R, arc.DrawParams.G, arc.DrawParams.B));
+        sink.FlatColours.Clear();
+        RenderAllYaws(scene, sink);
+        Assert.Contains(expectedSteppedColourWord, sink.FlatColours);
+
+        // Drain the arc to its black retiring frame (0x000000) using zero-substep ticks and verify
+        // it still draws black on that tick, then unlinks on the very next zero-substep tick.
+        for (int guard = 0; guard < 10 && !arc.Retiring; guard++)
+            scene.AdvanceSoloFrame(5, 0, 0, AnalogPad.Digital);
+        Assert.True(arc.Retiring);
+        Assert.Contains(weapons.BeamPrimitives, p => ReferenceEquals(p, arc));
+        Assert.Equal(0x000000u, PackRgb(arc.DrawParams.R, arc.DrawParams.G, arc.DrawParams.B));
+        sink.FlatColours.Clear();
+        RenderAllYaws(scene, sink);
+        Assert.Contains(0x000000u, sink.FlatColours);
+
+        scene.AdvanceSoloFrame(5, 0, 0, AnalogPad.Digital);
+        Assert.DoesNotContain(weapons.BeamPrimitives, p => ReferenceEquals(p, arc));
+    }
+
+    /// <summary>
+    /// gRunSoloSessionFrame.c:183 -&gt; gRunEntityWorldTick.c:103 -&gt; gRunSceneListPasses.c:43 -&gt;
+    /// gTickBeamNodeList.c:58-73 -&gt; gStepBeamNode.c:118-142 for a shipped 0x0B ribbon shot
+    /// (CONFT weapon id 0x03, col 0x32, RGB 0x60/0x60/0x60, divisor 0x198, gradient step 963):
+    /// activation on (5,0) leaves 0x606060; (5,0) drains by (963*5)&gt;&gt;8 = 18 -&gt; 0x4E4E4E;
+    /// (10,1) drains by (963*10)&gt;&gt;8 = 37 -&gt; 0x292929; (5,2) drains once by 18 -&gt; 0x171717;
+    /// (10,2) clamps to 0x000000 and marks 0x1000; next (5,0) unlinks the node and retires the beam.
+    /// </summary>
+    [ConftFact]
+    public void Weapon0x0BRibbonListPassUsesFrameDeltaAndUnlinksAcrossZeroAndMultiSubstepFrames()
+    {
+        var scene = NewScene(out var weapons, out _);
+        var sink = new FlatColourSink();
+        scene.Sink = sink;
+        weapons.Equip(new byte[] { 0x03, 1, 0 });
+        weapons.Slots.Ammo[0] = 3;
+        weapons.Slots.Timers[0] = 0;
+
+        // Fire on tick 0: FireBeam creates the node (flags 0x800 clear).
+        scene.AdvanceSoloFrame(5, 1, WeaponInput.PrimaryMask, AnalogPad.Digital);
+        Assert.Single(weapons.Beams);
+
+        // (5, 0) activation pass: sets 0x800 without draining -> 0x606060.
+        scene.AdvanceSoloFrame(5, 0, 0, AnalogPad.Digital);
+        var ribbon = Assert.IsType<RibbonBeam>(Assert.Single(weapons.BeamPrimitives));
+        Assert.Equal(0x606060u, PackRgb(ribbon.DrawParams.R, ribbon.DrawParams.G, ribbon.DrawParams.B));
+        RenderAllYaws(scene, sink);
+        Assert.Contains(0x606060u, sink.FlatColours);
+
+        // (5, 0) zero-substep drain: 96 - 18 = 78 -> 0x4E4E4E.
+        scene.AdvanceSoloFrame(5, 0, 0, AnalogPad.Digital);
+        Assert.Equal(0x4E4E4Eu, PackRgb(ribbon.DrawParams.R, ribbon.DrawParams.G, ribbon.DrawParams.B));
+        sink.FlatColours.Clear();
+        RenderAllYaws(scene, sink);
+        Assert.Contains(0x4E4E4Eu, sink.FlatColours);
+
+        // (10, 1) larger frameDelta: 78 - 37 = 41 -> 0x292929.
+        scene.AdvanceSoloFrame(10, 1, 0, AnalogPad.Digital);
+        Assert.Equal(0x292929u, PackRgb(ribbon.DrawParams.R, ribbon.DrawParams.G, ribbon.DrawParams.B));
+        sink.FlatColours.Clear();
+        RenderAllYaws(scene, sink);
+        Assert.Contains(0x292929u, sink.FlatColours);
+
+        // (5, 2) multi-substep frame: runs list pass ONCE with dt=5 -> 41 - 18 = 23 -> 0x171717.
+        scene.AdvanceSoloFrame(5, 2, 0, AnalogPad.Digital);
+        Assert.Equal(0x171717u, PackRgb(ribbon.DrawParams.R, ribbon.DrawParams.G, ribbon.DrawParams.B));
+        sink.FlatColours.Clear();
+        RenderAllYaws(scene, sink);
+        Assert.Contains(0x171717u, sink.FlatColours);
+
+        // (10, 2) drains to 0x000000 and marks 0x1000; node still draws black on this tick.
+        scene.AdvanceSoloFrame(10, 2, 0, AnalogPad.Digital);
+        Assert.True(ribbon.Retiring);
+        Assert.Same(ribbon, Assert.Single(weapons.BeamPrimitives));
+        Assert.Equal(0x000000u, PackRgb(ribbon.DrawParams.R, ribbon.DrawParams.G, ribbon.DrawParams.B));
+        sink.FlatColours.Clear();
+        RenderAllYaws(scene, sink);
+        Assert.Contains(0x000000u, sink.FlatColours);
+
+        // (5, 0) zero-substep unlink pass removes the retiring node and retires the beam.
+        scene.AdvanceSoloFrame(5, 0, 0, AnalogPad.Digital);
+        Assert.Empty(weapons.BeamPrimitives);
+        Assert.Empty(weapons.Beams);
+    }
+
+    private static uint PackRgb(byte r, byte g, byte b) => ((uint)r << 16) | ((uint)g << 8) | b;
+
+    private static void RenderAllYaws(LevelScene scene, FlatColourSink sink)
+    {
+        for (int yaw = 0; yaw < 360; yaw += 30)
+            scene.Render(new LevelCamera(yaw, 20.0, 0x1200));
+    }
+
+    private sealed class FlatColourSink : IPrimitiveSink
+    {
+        internal List<uint> FlatColours { get; } = new();
+
+        public void TexturedTriangle(
+            int x0, int y0, int u0, int v0, byte r0, byte g0, byte b0,
+            int x1, int y1, int u1, int v1, byte r1, byte g1, byte b1,
+            int x2, int y2, int u2, int v2, byte r2, byte g2, byte b2,
+            ushort tpage, ushort clut, bool semi) { }
+
+        public void FlatTriangle(int x0, int y0, int x1, int y1, int x2, int y2, byte red, byte green, byte blue) =>
+            FlatColours.Add(((uint)red << 16) | ((uint)green << 8) | blue);
+
+        public void SemiTransparentFlatTriangle(
+            int x0, int y0, int x1, int y1, int x2, int y2, byte red, byte green, byte blue, int abr) { }
+    }
+
+    /// <summary>
     /// The schedule of gSpawnLobeArc.c:55-58 and the life of the node it creates. A lobe steps only
     /// once <c>D_8009FAA4</c> has passed its own word, which then becomes
     /// <c>D_8009FAA4 + (rand &amp; 0x7F) + 0x3F</c>: 63..190 ticks, i.e. 13..38 of the port's

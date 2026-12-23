@@ -856,8 +856,8 @@ public sealed class LevelWeapons
                 // :372-374: the ribbon from the lobe point to the candidate's attached centre, which
                 // gAllocAttachedEffectNode takes from the +0x28 coord block, i.e. +0x5C - not the
                 // instance origin the facing test just measured.
-                _domeArcs.Add(new LiveDomeArc(
-                    BeamGeometry.ArmedLobeBeam(lobePoint, (coord.X, coord.Y, coord.Z), Random), 0));
+                _domeArcs.Add(
+                    BeamGeometry.ArmedLobeBeam(lobePoint, (coord.X, coord.Y, coord.Z), Random));
                 damage = candidate.DispatchType is 2 or 7 or 0x0F
                     ? (short)(block.Armed ? 1000 : ((int)(Random() & 7) == 7 ? 0x12C : 0))
                     : unchecked((short)block.Damage);
@@ -912,29 +912,25 @@ public sealed class LevelWeapons
         // zeroed by func_80010820; +0x48 is the radius the spring of :202-206 just advanced.
         _domeLobes!.Step(_fireClock, block.Radius, body.Basis, centreX, centreY, centreZ,
             DomeMeshFlags(block), Random, _createdArcs);
-        foreach (var arc in _createdArcs) _domeArcs.Add(new LiveDomeArc(arc, 0));
+        foreach (var arc in _createdArcs) _domeArcs.Add(arc);
     }
 
     /// <summary>
-    /// One list pass for dome ribbon nodes. The creation pass only activates the node; subsequent
-    /// passes drain its entry colour and integrate any side buffer. A node marked 0x1000 on the
-    /// previous pass is unlinked before drawing (gTickBeamNodeList.c:58-73).
+    /// One list pass for dome ribbon nodes (gRunSceneListPasses.c:43 -&gt; gTickBeamNodeList.c:58-73
+    /// -&gt; gStepBeamNode.c:118-142). The creation pass only sets 0x800 (Activated); subsequent
+    /// passes drain its entry colour by <paramref name="step"/> (gFrameDelta) and integrate any
+    /// side buffer. A node marked 0x1000 (Retiring) on the previous pass is unlinked before drawing.
     /// </summary>
-    private void AppendDomeArcs()
+    private void AppendDomeArcs(int step)
     {
         for (int i = _domeArcs.Count - 1; i >= 0; i--)
         {
-            var live = _domeArcs[i];
-            if (live.Arc.Retiring)
-            {
+            if (!TickBeamListNode(_domeArcs[i], step))
                 _domeArcs.RemoveAt(i);
-                continue;
-            }
-            if (live.Age > 0)
-                StepBeamListNode(live.Arc, RetailClock.TicksPerFrame);
-            _domeArcs[i] = live with { Age = live.Age + 1 };
         }
-        foreach (var arc in _domeArcs) BeamPrimitives.Add(arc.Arc);
+        int insertAt = 0;
+        for (int i = 0; i < _domeArcs.Count; i++)
+            BeamPrimitives.Insert(insertAt++, _domeArcs[i]);
     }
 
     /// <summary>
@@ -947,12 +943,9 @@ public sealed class LevelWeapons
     /// </summary>
     private static int DomeMeshFlags(DomeEffectBlock block) => 0x09 | (block.Armed ? 0 : 0x04);
 
-    /// <summary>One live dome lobe ribbon: the strip of its gCreateRibbonBeam call and its draw age.</summary>
-    private readonly record struct LiveDomeArc(RibbonBeam Arc, int Age);
-
     private DomeLobeField? _domeLobes;
     private DomeEffectBlock? _domeLobeBlock;
-    private readonly List<LiveDomeArc> _domeArcs = new();
+    private readonly List<RibbonBeam> _domeArcs = new();
     private readonly List<RibbonBeam> _createdArcs = new();
 
     private static ushort SpawnFlags(SpawnTableRecord record) => record.Payload.Length >= 0x34
@@ -2229,18 +2222,89 @@ public sealed class LevelWeapons
     /// beam lives until its nodes drain and retire. The scene owns both wirings - the map through
     /// <see cref="BeamGroundMap"/>, the entity world through <see cref="BeamHitWorld"/>.
     /// </summary>
-    public void AdvanceBeams() => AdvanceBeams(stepEmitters: true);
+    /// <summary>
+    /// One gTickBeamNodeList pass (gRunSoloSessionFrame.c:183 / gRunSessionFrame.c:231 -&gt;
+    /// gRunEntityWorldTick.c:103 -&gt; gRunSceneListPasses.c:43 -&gt; gTickBeamNodeList.c:58-73 -&gt;
+    /// gStepBeamNode.c:118-142) over D_8009F38C (dome lobe arcs, armed-lobe sprites, and stored
+    /// 0x0B weapon ribbon/chain-arc nodes) with <paramref name="step"/> equal to gFrameDelta.
+    /// Unlinks 0x1000 retiring nodes, steps 0x800 active nodes by dt, activates newly created nodes,
+    /// and places live nodes ahead of tracer bands in <see cref="BeamPrimitives"/>
+    /// (gRunViewScenePasses.c:86-87).
+    /// </summary>
+    internal void StepBeamListNodes(int step)
+    {
+        if (step <= 0) return;
+        BeamPrimitives.RemoveAll(p => p is RibbonBeam or ChainArcBeam);
+        AppendDomeArcs(step);
+        for (int i = 0; i < Beams.Count; i++)
+        {
+            var beam = Beams[i];
+            if (!beam.NodeListLifetime || !_beamRibbonNodes.TryGetValue(beam, out var nodes))
+                continue;
+            for (int j = nodes.Count - 1; j >= 0; j--)
+            {
+                if (!TickBeamListNode(nodes[j], step))
+                    nodes.RemoveAt(j);
+            }
+            if (nodes.Count == 0)
+            {
+                // The last node of the shot was unlinked this pass: the beam's visual life is
+                // over (gTickBeamNodeList.c:58-63 freed it before the draw of this frame).
+                beam.Retire();
+                _beamRibbonNodes.Remove(beam);
+                continue;
+            }
+            // gCreateRibbonBeam.c:190-191 prepends each node onto D_8009F38C head-first and
+            // gDrawBeamNodeList.c:47-57 walks head-to-tail ahead of gDrawTracerList.
+            BeamPrimitives.InsertRange(0, nodes);
+        }
+        Beams.RemoveAll(b => b.Expired && b.NodeListLifetime);
+    }
 
-    internal void AdvanceBeams(bool stepEmitters)
+    /// <summary>
+    /// gTickBeamNodeList.c:58-73 for one D_8009F38C node: returns false when flags &amp; 0x1000
+    /// (Retiring) requires unlinking before drawing; otherwise steps active (0x800) nodes by
+    /// <paramref name="step"/> (gFrameDelta) or sets 0x800 on a newly created node.
+    /// </summary>
+    private static bool TickBeamListNode(BeamPrimitive node, int step)
+    {
+        switch (node)
+        {
+            case RibbonBeam ribbon:
+                if (ribbon.Retiring) return false;
+                if (ribbon.Activated) StepBeamListNode(ribbon, step);
+                else ribbon.Activated = true;
+                return true;
+            case ChainArcBeam arc:
+                if (arc.Retiring) return false;
+                if (arc.Activated) StepBeamListNode(arc, step);
+                else arc.Activated = true;
+                return true;
+            default:
+                return true;
+        }
+    }
+
+    public void AdvanceBeams() => AdvanceBeams(stepEmitters: true, stepListPasses: true, step: RetailClock.TicksPerFrame);
+
+    internal void AdvanceBeams(bool stepEmitters, bool stepListPasses = false, int step = RetailClock.TicksPerFrame)
     {
         // One gWeaponSlotUpdate call at an eligible firing tick creates one beam and delivers
         // damage once (gWeaponSlotUpdate.c:173-192, gBeamPartUpdate.c:352-385). The scene advances
         // queued beams before polling the next trigger. Older segments are only a visual tail.
-        BeamPrimitives.Clear();
-        // The dome lobe arcs are nodes of the same beam list D_8009F38C (gCreateRibbonBeam pushes
-        // them there) and gDrawBeamNodeList draws the whole list per view (func_80073700), so their
-        // live strips join this frame's geometry - and are retired on the list pass of the frame.
-        AppendDomeArcs();
+        if (stepListPasses)
+        {
+            BeamPrimitives.Clear();
+            // The dome lobe arcs and 0x0B shot strips are nodes of D_8009F38C
+            // (gTickBeamNodeList.c:58-73); standalone callers run the list pass here.
+            StepBeamListNodes(step);
+        }
+        else
+        {
+            // Scene world ticks run StepBeamListNodes once per frame with gFrameDelta; preserve
+            // the ribbon/arc nodes it emitted and rebuild only the tracer entries here.
+            BeamPrimitives.RemoveAll(p => p is TracerBeam);
+        }
         foreach (var beam in Beams)
         {
             beam.HitEntityThisFrame = false;
@@ -2252,39 +2316,18 @@ public sealed class LevelWeapons
         if (BeamHitWorld is { } world) DeliverBeamHits(world);
         foreach (var beam in Beams)
         {
-            if (beam.NodeListLifetime && _beamRibbonNodes.TryGetValue(beam, out var nodes))
-            {
-                // One gTickBeamNodeList pass (func_8007364C) over the shot's nodes of D_8009F38C
-                // with the frame delta as its argument. A node created since the last pass only
-                // takes the 0x800 "active" bit (:66-73) and is not stepped yet, which is the
-                // beam.Age == 0 pass here; every later pass steps the node.
-                if (beam.Age > 0)
-                {
-                    // :58-63 unlinks a node whose flags carry 0x1000 before anything else, so a
-                    // node retired on the previous pass is neither stepped nor drawn again.
-                    nodes.RemoveAll(node => node is RibbonBeam r ? r.Retiring :
-                        node is ChainArcBeam a && a.Retiring);
-                    foreach (var node in nodes)
-                        StepBeamListNode(node, RetailClock.TicksPerFrame);
-                }
-                if (nodes.Count == 0)
-                {
-                    // The last node of the shot was unlinked this pass: the beam's visual life is
-                    // over (gTickBeamNodeList.c:58-63 freed it before the draw of this frame).
-                    beam.Retire();
-                    continue;
-                }
-            }
+            if (beam.Expired) continue;
             UpdateBeamFrame(beam);
         }
         foreach (var beam in Beams) beam.Advance();
         AgeEffectSpawns();
-        UpdateMapLights();
+        if (stepListPasses)
+            UpdateMapLights(step, advanceFrameTime: true);
         if (stepEmitters)
         {
-            AdvanceRibbonEmitters(RetailClock.TicksPerFrame, BeamGroundMap);
-            SyncPeriodicEmitters(RetailClock.TicksPerFrame, advanceStandalone: true, BeamGroundMap);
-            SyncGlowActors(RetailClock.TicksPerFrame, advanceStandalone: true);
+            AdvanceRibbonEmitters(step, BeamGroundMap);
+            SyncPeriodicEmitters(step, advanceStandalone: true, BeamGroundMap);
+            SyncGlowActors(step, advanceStandalone: true);
         }
         foreach (var expired in Beams.Where(b => b.Expired))
         {
@@ -2386,17 +2429,9 @@ public sealed class LevelWeapons
 
         if (action == 0x0B)
         {
-            // The nodes were created once by the shot's gBeamPartUpdate call and pushed onto
-            // gBeamNodeList (D_8009F38C) head-first (gCreateRibbonBeam.c:190-191,
-            // gSpawnChainBeamArcs.c:187-212), then walked head-to-tail by gDrawBeamNodeList.c:47-57
-            // ahead of gDrawTracerList (gRunViewScenePasses.c:86-87). InsertRange(0, ...) preserves
-            // head-first LIFO order both within one shot ([arc_{n-1}, ..., arc_0, mainRibbon]) and
-            // across concurrent live 0x0B shots, re-emitting the stored nodes unchanged.
-            if (_beamRibbonNodes.TryGetValue(beam, out var nodes))
-            {
-                BeamPrimitives.InsertRange(0, nodes);
-            }
-            else
+            // Stored 0x0B nodes live on D_8009F38C and are emitted in head-first LIFO order by
+            // StepBeamListNodes; only a synthetic beam added without FireBeam takes the fallback.
+            if (!beam.NodeListLifetime && !_beamRibbonNodes.ContainsKey(beam))
             {
                 BeamPrimitives.Insert(0, BeamGeometry.Ribbon(beam, s1));
                 if (beam.ChainArcs is { Count: > 0 } arcs)
@@ -2812,18 +2847,19 @@ public sealed class LevelWeapons
     /// stamp advances by the retail tick delta like gStepGameplayFrameTime steps D_8009FAA4
     /// (gStepGameplayFrameTime.c:59-110); the exact game-clock smoothing is unported.
     /// </remarks>
-    internal void UpdateMapLights()
+    internal void UpdateMapLights(int step, bool advanceFrameTime = true, bool colourSteppingDisabled = false)
     {
-        if (MapLightGrid is not { } grid)
+        if (step <= 0 || MapLightGrid is not { } grid)
             return;
-        grid.FrameTime = unchecked(grid.FrameTime + RetailClock.TicksPerFrame);
+        if (advanceFrameTime)
+            grid.FrameTime = unchecked(grid.FrameTime + step);
         foreach (var node in LightObjectNodes)
         {
             if (node.MapLightNode is not { } light || node.ObjectLightRequest is not { } request)
                 continue;
-            // gUpdateObjectLights.c:84-95 updates the inner node before placing it.
-            if (node.ObjectLight is { } owner)
-                (light.Red, light.Green, light.Blue) = owner.StepColour(light.Red, light.Green, light.Blue, RetailClock.TicksPerFrame);
+            // gUpdateObjectLights.c:84-95 updates the inner node colour by gFrameDelta before placing it.
+            if (!colourSteppingDisabled && node.ObjectLight is { } owner)
+                (light.Red, light.Green, light.Blue) = owner.StepColour(light.Red, light.Green, light.Blue, step);
             int scale = unchecked((short)request.Width) << 4;
             grid.UpdateNode(light, node.X, node.Z, node.Y, scale, scale,
                 unchecked((short)request.Angle), unchecked((short)request.Unk1E), 0);
