@@ -102,13 +102,19 @@ public sealed class TvMenuFocusTests
         game.SetCross(true);
         Assert.Equal(MenuScreen.Scene, game.Flow.Screen);
         game.Click("XF86Back");
-        Assert.Equal(MenuScreen.Loadout, game.Flow.Screen);
+        // Leaving the mission re-runs gSetupFrontEndMenus.c:276 -> gResumeFrontEndForReturnMode,
+        // whose modes 1/2 end in gRouteFrontEndModeMenu (gResumeFrontEndForReturnMode.c:82,109):
+        // the mode hub replaces the active panel, not the loadout.
+        Assert.Equal(MenuScreen.Hub, game.Flow.Screen);
         game.Tick();
-        Assert.Equal(MenuScreen.Loadout, game.Flow.Screen);
+        Assert.Equal(MenuScreen.Hub, game.Flow.Screen);
         game.SetCross(false);
-        Assert.Equal(MenuScreen.Loadout, game.Flow.Screen);
+        Assert.Equal(MenuScreen.Hub, game.Flow.Screen);
         game.SetCross(true);
-        Assert.Equal(MenuScreen.Scene, game.Flow.Screen);
+        // The fresh press acts on the routed hub: row 0 arms the mission list
+        // (gHandleProfileListItem list:3 takes the depth 0 -> 1); it does not relaunch the scene.
+        Assert.Equal(MenuScreen.Hub, game.Flow.Screen);
+        Assert.Equal(1, game.Flow.FrontEnd.MenuDepth[0]);
     }
 
     [RetailGpuFact]
@@ -135,6 +141,12 @@ public sealed class TvMenuFocusTests
         game.SetCross(false);
         game.SetDirection(0);
         game.Click("XF86Back");
+        // Leaving the mission routes to the mode hub (gSetupFrontEndMenus.c:276,
+        // gResumeFrontEndForReturnMode.c:82,109 -> gRouteFrontEndModeMenu), not the loadout;
+        // walk hub -> list -> loadout to reach the selection this test watches.
+        Assert.Equal(MenuScreen.Hub, game.Flow.Screen);
+        game.Click("Return");   // arm the mission list on hub row 0
+        game.Click("Return");   // confirm the zone, push the loadout
         Assert.Equal(MenuScreen.Loadout, game.Flow.Screen);
         game.Click("Down");
         int selected = game.Flow.FrontEnd.LoadoutSelection[0, 0];

@@ -92,6 +92,122 @@ public class MenuFlowTests
         Assert.Equal(PrecinctAssaultMenus.Hub1P, flow.FrontEnd.ActiveMenu);
     }
 
+    // gInitMissionSelectState.c:79-90 runs as the setup enter callback before
+    // gActivateMenuPanel.c:81-85 copies its backdrop. The draw path consumes it.
+    [RetailFact]
+    public void SoloSetupDrawUsesTheBackdropChangedByItsEnterCallback()
+    {
+        var flow = NewFlow(FrontEndPath()!);
+        flow.HandleKey(Down); flow.HandleKey(Down); flow.HandleKey(Enter);
+        Assert.Equal(MenuScreen.Setup, flow.Screen);
+        Assert.Equal(9, flow.FrontEnd.Panels.BackdropIndex);
+        var panel = flow.Panel((_, fallback) => fallback)!;
+        int requested = -1;
+        PanelBackdropPresentation.Draw(flow, panel, null, d => { requested = d; return null; },
+            (_, _, _, _) => { });
+        Assert.Equal(9, requested);
+    }
+
+    // gUpdateAndDrawFrontEndMenu.c:401-404 pushes setup; gActivateMenuPanel.c:60-65
+    // links the live main-menu parent and syncs setup's font before its callback.
+    [RetailFact]
+    public void MainMenuPushesSetupWithParentAndFont()
+    {
+        var flow = NewFlow(FrontEndPath()!);
+        flow.HandleKey(Down); flow.HandleKey(Down); flow.HandleKey(Enter);
+        Assert.Equal(MenuScreen.Setup, flow.Screen);
+        Assert.Equal(PrecinctAssaultMenus.MainMenu, flow.FrontEnd.MenuParent[PrecinctAssaultMenus.PlayerSetup]);
+        Assert.Equal(1, flow.FrontEnd.Panels.Fonts.CurrentIndex);
+        flow.HandleKey(Escape);
+        Assert.Equal(MenuScreen.Main, flow.Screen);
+        Assert.Equal(PrecinctAssaultMenus.MainMenu, flow.FrontEnd.ActiveMenu);
+    }
+
+    // gHandleProfileListItem.c:184-188 pushes the loadout; gActivateMenuPanel.c:60-63
+    // records the old panel as its parent and gPopMenuPanel.c:41-52 restores it.
+    [RetailFact]
+    public void SoloLoadoutPushAndBackRestoreTheActualHubParent()
+    {
+        var flow = NewFlow(FrontEndPath()!);
+        ToLoadout(flow);
+        Assert.Equal(PrecinctAssaultMenus.Loadout1P, flow.FrontEnd.ActiveMenu);
+        Assert.True(flow.FrontEnd.MenuParent.TryGetValue(PrecinctAssaultMenus.Loadout1P, out uint parent));
+        Assert.Equal(PrecinctAssaultMenus.Hub1P, parent);
+        flow.HandleKey(Escape);
+        Assert.Equal(MenuScreen.Hub, flow.Screen);
+        Assert.Equal(parent, flow.FrontEnd.ActiveMenu);
+        Assert.Equal(new sbyte[] { 0, 0 }, flow.FrontEnd.MenuDepth);
+    }
+
+    // FE.MIS registers its streamed Cfnt records in archive order through
+    // gLoadQueuedAssets.c:169-173. The 2P loadout selects panel font 2 on push
+    // (gSetupFrontEndMenus.c:225-231, gSyncMenuFontBank.c:36-43).
+    [RetailFact]
+    public void CompetitiveLoadoutBindsItsRegisteredFrontEndFont()
+    {
+        var flow = NewFlow(FrontEndPath()!);
+        flow.HandleKey(Down); flow.HandleKey(Down); flow.HandleKey(Down); flow.HandleKey(Enter);
+        flow.HandleKey(Enter); flow.HandleKey(43); // both ready
+        flow.HandleKey(Enter); flow.HandleKey(Enter); // list, loadout
+        Assert.Equal(MenuScreen.Loadout, flow.Screen);
+        Assert.Equal(3, flow.FrontEnd.Panels.Fonts.Count);
+        Assert.Equal(2, flow.FrontEnd.Panels.Fonts.CurrentIndex);
+        Assert.Same(flow.FrontEnd.Panels.Fonts.Banks[2], flow.FrontEnd.Panels.Fonts.CurrentFont);
+    }
+
+    // gActivateMenuPanel.c:81-85 and gPopMenuPanel.c:53-55 carry the
+    // descriptor backdrop through real loadout navigation.
+    [RetailFact]
+    public void LoadoutBackdropRestoresHubBackdropOnPop()
+    {
+        var flow = NewFlow(FrontEndPath()!);
+        ToLoadout(flow);
+        Assert.Equal(2, flow.FrontEnd.Panels.BackdropIndex);
+        flow.HandleKey(Escape);
+        Assert.Equal(1, flow.FrontEnd.Panels.BackdropIndex);
+    }
+
+    // gSetupFrontEndMenus.c:210-217 and gActivateMenuPanel.c:60-65: the
+    // options descriptor is pushed over the hub, then popped on back.
+    [RetailFact]
+    public void OptionsPushAndBackFollowActualParent()
+    {
+        var flow = NewFlow(FrontEndPath()!);
+        flow.HandleKey(Down); flow.HandleKey(Down); flow.HandleKey(Enter); flow.HandleKey(Enter);
+        flow.HandleKey(Down); flow.HandleKey(Enter);
+        Assert.Equal(MenuScreen.Audio, flow.Screen);
+        Assert.Equal(0x800A3778u, flow.FrontEnd.ActiveMenu);
+        Assert.Equal(PrecinctAssaultMenus.Hub1P, flow.FrontEnd.MenuParent[0x800A3778]);
+        flow.HandleKey(Escape);
+        Assert.Equal(MenuScreen.Hub, flow.Screen);
+        Assert.Equal(PrecinctAssaultMenus.Hub1P, flow.FrontEnd.ActiveMenu);
+    }
+
+    // gEnterGameHubMenu.c:46-50 overwrites the pushed parent with the main panel.
+    [RetailFact]
+    public void SoloHubReparentsToMainOnEntry()
+    {
+        var flow = NewFlow(FrontEndPath()!);
+        flow.HandleKey(Down); flow.HandleKey(Down); flow.HandleKey(Enter); flow.HandleKey(Enter);
+        Assert.Equal(PrecinctAssaultMenus.MainMenu, flow.FrontEnd.MenuParent[PrecinctAssaultMenus.Hub1P]);
+        flow.HandleKey(Escape);
+        Assert.Equal(PrecinctAssaultMenus.MainMenu, flow.FrontEnd.ActiveMenu);
+        Assert.Equal(MenuScreen.Main, flow.Screen);
+    }
+
+    // gActivateMenuPanel.c:67-70 clears the list's edit depth on a push.
+    [RetailFact]
+    public void LoadoutPushClearsListDepth()
+    {
+        var flow = NewFlow(FrontEndPath()!);
+        flow.HandleKey(Down); flow.HandleKey(Down); flow.HandleKey(Enter); flow.HandleKey(Enter);
+        flow.HandleKey(Enter);
+        Assert.Equal(1, flow.FrontEnd.MenuDepth[0]);
+        flow.HandleKey(Enter);
+        Assert.Equal(MenuScreen.Loadout, flow.Screen);
+        Assert.Equal(new sbyte[] { 0, 0 }, flow.FrontEnd.MenuDepth);
+    }
+
     // gSelectCrimeWar2P.c:44-65, tests/host/leaf_hw_free_a_harness.c:965-1008 (@leaf 8007A450).
     [Fact]
     public void NonConfirmSelectorLeavesCrimeWarStateUnchanged()
@@ -1325,7 +1441,7 @@ public class MenuFlowTests
     }
 
     [Fact]
-    public void EscapeLeavesTheLevelBackToTheLoadout()
+    public void EscapeLeavesTheLevelBackToTheHub()
     {
         string? fe = FrontEndPath();
         if (fe == null) return;
@@ -1337,7 +1453,7 @@ public class MenuFlowTests
         flow.HandleKey(Enter);
         Assert.Equal(1, entered);
         flow.HandleKey(Escape);
-        Assert.Equal(MenuScreen.Loadout, flow.Screen);
+        Assert.Equal(MenuScreen.Hub, flow.Screen);
         Assert.Equal(0, flow.FrontEnd.ScreenState);
         Assert.Null(flow.Level);
         Assert.Equal(1, left);
@@ -1450,7 +1566,9 @@ public class MenuFlowTests
 
         flow.HandleKey(Up); flow.HandleKey(Enter);             // zone list
         Assert.Equal(MenuScreen.Hub, flow.Screen);
-        flow.HandleKey(Escape);
+        flow.HandleKey(Escape);                                // hub reparents to main
+        Assert.Equal(MenuScreen.Main, flow.Screen);
+        flow.HandleKey(Enter);                                 // enter setup again
         Assert.Equal(MenuScreen.Setup, flow.Screen);
         flow.HandleKey(Down);
         Assert.Equal("QWERTYUO", flow.PlayerName);
@@ -1516,7 +1634,7 @@ public class MenuFlowTests
         ToLoadout(flow);
         flow.HandleKey(Enter);
         flow.HandleKey(MenuFlow.KeyFromTizen("XF86Back", 166));
-        Assert.Equal(MenuScreen.Loadout, flow.Screen);
+        Assert.Equal(MenuScreen.Hub, flow.Screen);
     }
 
     private static string Fallback(ushort id, string fallback) => fallback;
@@ -1672,8 +1790,8 @@ public class MenuFlowTests
             Assert.Equal(MenuScreen.Scene, flow.Screen);
             Assert.Equal("CONFT.MIS", Path.GetFileName(flow.Level!.MissionPath));
 
-            flow.HandleKey(Escape); // Loadout
-            flow.HandleKey(Escape); // Hub
+            flow.HandleKey(Escape); // hub via mode router
+            flow.HandleKey(Enter);  // arm list after activation clears depth
             flow.HandleKey(Right);  // SLIM
             flow.HandleKey(Enter);  // Loadout
             Assert.Equal("slim", flow.FrontEnd.ModuleName);
@@ -1686,6 +1804,7 @@ public class MenuFlowTests
             Assert.Contains("SLIM.MIS", err.ToString());
 
             flow.HandleKey(Escape); // Hub
+            flow.HandleKey(Enter);  // reopen the list after the pop
             flow.HandleKey(Left);   // CONFT
             flow.HandleKey(Enter);  // Loadout
             flow.HandleKey(Enter);  // Re-enter CONFT.MIS
@@ -1712,8 +1831,8 @@ public class MenuFlowTests
         flow.HandleKey(Enter);
         Assert.Equal("CONFT.MIS", Path.GetFileName(flow.Level!.MissionPath));
 
-        flow.HandleKey(Escape);
-        flow.HandleKey(Escape);
+        flow.HandleKey(Escape); // return directly to hub via mode router
+        flow.HandleKey(Enter); // open the list after activation clears depth
         flow.HandleKey(Right);
         flow.HandleKey(Enter);
         flow.HandleKey(Enter);

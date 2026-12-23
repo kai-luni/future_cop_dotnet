@@ -152,14 +152,19 @@ public class PrecinctAssaultMatchEndTests
         flow.HandleKey(enter);
         if (outcome == MatchOutcome.Defeat)
         {
-            Assert.Equal(MenuScreen.Loadout, flow.Screen);
+            Assert.Equal(MenuScreen.Hub, flow.Screen);
+            Assert.Equal(PrecinctAssaultMenus.Hub1P, flow.FrontEnd.ActiveMenu);
             Assert.Null(flow.Level);
             Assert.Equal(1, sceneLeft);
             Assert.Equal(0, flow.FrontEnd.Session.LevelRow);
-            flow.HandleKey(enter); // repeat must not launch a new match from loadout
-            Assert.Equal(MenuScreen.Loadout, flow.Screen);
+            flow.HandleKey(enter); // repeat must not launch a new match from the hub
+            Assert.Equal(MenuScreen.Hub, flow.Screen);
             flow.HandleKeyRelease(enter);
-            flow.HandleKey(enter);
+            flow.HandleKey(enter); // open the list
+            flow.HandleKeyRelease(enter);
+            flow.HandleKey(enter); // confirm zone and push loadout
+            flow.HandleKeyRelease(enter);
+            flow.HandleKey(enter); // launch
             Assert.Equal(MenuScreen.Scene, flow.Screen);
             Assert.NotSame(level, flow.Level);
             Assert.Equal(0, flow.Level!.PurchasePads!.VmState.SessionPointerBank[2]);

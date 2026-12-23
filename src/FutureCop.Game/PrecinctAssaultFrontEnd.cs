@@ -13,6 +13,7 @@ public static class PrecinctAssaultMenus
     public const uint LevelSelect = 0x800A3838;       // D_800A3838 gScreenDescriptor
     public const uint Loadout1P = 0x800A3628;         // D_800A3628
     public const uint Loadout2P = 0x800A3658;         // D_800A3658
+    public const uint AudioOptions = 0x800A3778;       // D_800A3778 gAudioOptionsMenuDescriptor
 }
 
 /// <summary>The 0xF4-byte session block behind gGameSession (D_8009FA94); only proven fields.</summary>
@@ -50,6 +51,12 @@ public sealed class PrecinctAssaultLoadoutColumn
 /// </summary>
 public sealed class PrecinctAssaultFrontEnd
 {
+    public PrecinctAssaultFrontEnd()
+    {
+        Panels = new FrontEndPanelService(this);
+        Panels.RefreshUnlocks = UpdateMainMenuUnlocks;
+    }
+    public FrontEndPanelService Panels { get; }
     public PrecinctAssaultSession Session { get; } = new();
 
     public byte FrontEndListFlag;        // D_8009F3C0 unlock-all cheat
@@ -119,6 +126,12 @@ public sealed class PrecinctAssaultFrontEnd
     public Dictionary<uint, byte> MenuBytes { get; } = new();
     /// <summary>Descriptor +0x24 parent links keyed by descriptor address.</summary>
     public Dictionary<uint, uint> MenuParent { get; } = new();
+    /// <summary>Descriptor +0x10 enter callbacks keyed by descriptor address (gSetupFrontEndMenus.c unk10 stores).</summary>
+    public Dictionary<uint, Action> MenuEnterCallbacks { get; } = new();
+    /// <summary>Descriptor +0x14 exit callbacks keyed by descriptor address (gPopMenuPanel.c:44-46).</summary>
+    public Dictionary<uint, Action> MenuExitCallbacks { get; } = new();
+    /// <summary>Descriptors whose +0x10 is gEnterGameHubMenuCallback (D_8007B3F4); gActivateMenuPanel.c:78-80 re-runs it.</summary>
+    public HashSet<uint> HubEnterDescriptors { get; } = new();
 
     // Events recorded instead of calling UI/sound code.
     public List<uint> PushedMenus { get; } = new();          // func_80078650(menu, 1)
@@ -169,6 +182,26 @@ public sealed class PrecinctAssaultFrontEnd
         ListCount = (byte)(UnlockFlag + 4);
     }
 
+    /// <summary>Latched unlock state used by gUpdateMainMenuUnlocks.c:48-61.</summary>
+    public byte PausedMenuFlag, LockedMenuFlag;
+    public MainMenu MainMenu { get; } = new();
+
+    // gUpdateMainMenuUnlocks.c:46-62: once enabled, the two entries stay enabled.
+    public void UpdateMainMenuUnlocks()
+    {
+        if (FrontEndListFlag != 0 || PausedMenuFlag != 0 || CrimeWarProgress == 8)
+        {
+            PausedMenuFlag = 1;
+            MainMenu.Enable(2);
+        }
+        if (FrontEndListFlag != 0 || LockedMenuFlag != 0 ||
+            PrecinctAssaultData.PrecinctAssaultMissionList.All(index => RecordState[index] == 10))
+        {
+            LockedMenuFlag = 1;
+            MainMenu.Enable(5);
+        }
+    }
+
     /// <summary>func_80077FFC gUpdatePrecinctUnlockFlag: the fifth map unlocks when the first four are state 10.</summary>
     public void UpdatePrecinctUnlockFlag()
     {
@@ -178,31 +211,54 @@ public sealed class PrecinctAssaultFrontEnd
     }
 
     /// <summary>
-    /// func_800782EC gResumeFrontEndForReturnMode, Crime War branch (gResumeFrontEndForReturnMode.c:65-83).
+    /// func_800782EC gResumeFrontEndForReturnMode (gResumeFrontEndForReturnMode.c:50-110).
     /// Retail runs it from gSetupFrontEndMenus.c:276 when the front end is set up again, i.e. after a
     /// mission was left: D_8009F45A == 1 is the Crime War return mode gFinalizeMissionLoadout writes for
     /// +0x5C == 0 (gFinalizeMissionLoadout.c:70-75). While D_8009F9A8 is 0 (:67) and the cursor stands on
     /// the row the progress counter has reached (:70), the counter of the active list mode advances and
     /// the window grows by one row unless that exhausts the list (:71-75). A moved counter raises
-    /// D_8009FA10 (:78-81), the flag that makes the hub clear the row. Return modes 2 and 3 (:84-109)
-    /// activate menu panels the host drives itself, so they are not ported here.
+    /// D_8009FA10 (:78-81), the flag that makes the hub clear the row. Both mode 1 and mode 2 end in
+    /// gRouteFrontEndModeMenu (:82,:109); the mode-2 record scan (:84-103) is not ported (no host path
+    /// writes those records), and modes 3/0 activate the title descriptor D_800A38F8 (:106-108), which
+    /// the host does not port because it boots past the title screen.
     /// </summary>
     public void ResumeFrontEndForReturnMode()
     {
-        if (ReturnMode != 1) return;
-        if (PendingScreenState == 0)
+        switch (ReturnMode)
         {
-            if (SelectedMission == (sbyte)ListProgress && SelectedMission < (sbyte)ListCount)
-            {
-                ListProgress = (byte)(ListProgress + 1);
-                if ((sbyte)ListProgress < (sbyte)ListCount)
+            case 1:
+                if (PendingScreenState == 0)
                 {
-                    SelectedMission++;
-                    ListMax++;
+                    if (SelectedMission == (sbyte)ListProgress && SelectedMission < (sbyte)ListCount)
+                    {
+                        ListProgress = (byte)(ListProgress + 1);
+                        if ((sbyte)ListProgress < (sbyte)ListCount)
+                        {
+                            SelectedMission++;
+                            ListMax++;
+                        }
+                    }
                 }
-            }
+                if (SavedCrimeWarProgress != CrimeWarProgress) RowClear = 1;
+                Panels.RouteMode();
+                break;
+            case 2:
+                Panels.RouteMode();
+                break;
         }
-        if (SavedCrimeWarProgress != CrimeWarProgress) RowClear = 1;
+    }
+
+    /// <summary>func_8007B3F4 gEnterGameHubMenu (gEnterGameHubMenu.c:46-55), the +0x10 enter callback
+    /// of the three hub descriptors: reparent the active descriptor to the main menu D_800A3808 and,
+    /// when D_8009FA10 is set with a non-split or one-player session, re-select from item 3. The
+    /// descriptor byte 0 writes model the gSelectEnabledMenuItem results the host reads as its hub
+    /// row (the default focus pass leaves item 0, the gated re-selection item 3).</summary>
+    public void EnterGameHubMenu()
+    {
+        MenuParent[ActiveMenu] = PrecinctAssaultMenus.MainMenu;
+        SetMenuByte(ActiveMenu, 0);
+        if (RowClear != 0 && (Session.Split == 0 || Session.Players == 1))
+            SetMenuByte(ActiveMenu, 3);
     }
 
     /// <summary>func_8007A4CC gSelectPrecinctAssault1P (main-menu entry 3).</summary>
@@ -602,5 +658,9 @@ public sealed class PrecinctAssaultFrontEnd
         ScreenState = 5;
     }
 
-    private void Push(uint menu) => PushedMenus.Add(menu);
+    private void Push(uint menu)
+    {
+        PushedMenus.Add(menu);
+        Panels.Activate(menu, true);
+    }
 }

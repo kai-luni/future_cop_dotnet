@@ -6,13 +6,15 @@ namespace FutureCop.Assets.Tests;
 
 public sealed class PanelBackdropPresentationTests
 {
-    // gSetupFrontEndMenus.c:164,173; gActivateMenuPanel.c:82-85;
+    // gSetupFrontEndMenus.c:164,169,173; gInitMissionSelectState.c (func_8007B004) rewrites the setup
+    // descriptor's +3 in its enter callback - 9 for 1P split, 3 for 2P split - and gActivateMenuPanel.c:71-85
+    // runs that callback before copying +3 into D_8009F875, so the live picture is the rewritten byte;
     // gUpdateAndDrawFrontEndMenu.c:371; gComposeScreenSlices.c:71-76,120-157.
     [RetailFact]
     public void DrawPanelReceivesThePictureSelectedByTheLiveSetupFlow()
     {
         string mis = Path.Combine(Environment.GetEnvironmentVariable("FC_RETAIL_DISC") ?? "build/disc/files", "CW", "FE.MIS");
-        foreach (var (downCount, players, descriptor) in new[] { (2, 1, 1), (3, 2, 3) })
+        foreach (var (downCount, players, descriptor) in new[] { (2, 1, 9), (3, 2, 3) })
         {
             var flow = new MenuFlow(mis, SceneKind.Level, TextWriter.Null, TextWriter.Null);
             for (int i = 0; i < downCount; i++) flow.HandleKey(116);
