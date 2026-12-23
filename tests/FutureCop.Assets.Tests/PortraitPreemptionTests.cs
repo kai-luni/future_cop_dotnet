@@ -13,7 +13,8 @@ namespace FutureCop.Assets.Tests;
 /// clears the guard when it starts the next request (<c>gServiceStreamRequestQueue.c:121</c>).
 /// Vectors follow <c>tests/host/leaf_vsound_r5_harness.c:269-316</c> (<c>@leaf 80029DD8</c>). The
 /// ring globals are seeded the way that harness seeds them; every state change under test is made
-/// by the ring's producer or by the scene's frame close, never by the test or by the voice hook.
+/// by the ring's producer or by the scene's <c>func_80027D9C</c> port on the frame path, never by the
+/// test or by the voice hook.
 /// </summary>
 public sealed class PortraitPreemptionTests
 {

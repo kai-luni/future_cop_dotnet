@@ -11,8 +11,8 @@ namespace FutureCop.Assets.Tests;
 /// <c>0x40</c> load bit, the latch, the <c>0xBB8</c> deadline and the deferred-release flush - is
 /// skipped and the portrait already loaded for that id replays. Every frame below is driven through
 /// <see cref="LevelScene.AdvanceSoloFrame"/>: the request enters the ring through RPNS op 12
-/// (<c>gAppendScriptEvent</c>, the producer the mission scripts use) and the scene's frame close is
-/// the consumer.
+/// (<c>gAppendScriptEvent</c>, the producer the mission scripts use) and the scene's
+/// <c>func_80027D9C</c> port on the frame path is the consumer.
 /// </summary>
 public sealed class RepeatedPortraitRequestTests
 {
@@ -45,7 +45,7 @@ public sealed class RepeatedPortraitRequestTests
         return File.Exists(candidate) ? candidate : null;
     }
 
-    /// <summary>One frame close of the level, i.e. one consumer pass of the script event ring.</summary>
+    /// <summary>One frame of the level, i.e. one consumer pass of the script event ring.</summary>
     private static void Frame(LevelScene scene, int dt = RetailClock.TicksPerFrame) =>
         scene.AdvanceSoloFrame(dt, 0, 0, default);
 

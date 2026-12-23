@@ -2090,17 +2090,18 @@ public sealed partial class LevelScene
         RunScriptTimers(dt);
         // :212 gSweepRetiredEntities: message 5 and the unlink, once per frame.
         int swept = SweepRetiredEntities();
+        // gParseStreamedModuleChunks (func_8002902C): the requested module's blocks land while the
+        // 0x40 load bit of gServiceStreamRequestQueue.c:115 is set, so the portrait chunks of that
+        // stream arrive before the frame-close hook steps the animation. It stays ahead of the
+        // countdown advance so a stream that advance's stream service starts this frame receives its
+        // first chunk pass on the next frame, exactly as when the service still ran at the frame close.
+        _portrait?.ServiceChunks();
         AdvanceMatchResults(dt);
         // Frame close (gUpdateFrameCloseHud.c:45 with ScreenState 4): the pending session sound
         // (word 60 / D_8009FACC) plays once and is cleared - this is where the post-capture
         // script's accept beep lands, since the pad call sites already consumed their own fires.
         if (_purchasePads is { } pads)
             PlaySessionSfx(pads.VmState.SessionPointerBank[RpnsVmState.PointerBankSfxSlot]);
-        // gParseStreamedModuleChunks (func_8002902C): the requested module's blocks land while the
-        // 0x40 load bit of gServiceStreamRequestQueue.c:115 is set, so the portrait chunks of that
-        // stream arrive before the frame-close hook steps the animation.
-        _portrait?.ServiceChunks();
-        ServiceScriptEvents(dt);
         // gUpdateFrameCloseHud (func_800486FC:47-51), the hook gRefreshSoloFrameHud (:33) runs for one
         // player and gRunSessionFrame.c:308 runs for the split frame - both pass enable = 1. The
         // portrait step writes the frame switch, func_800487CC(0) turns it into the layout mode
@@ -2163,8 +2164,12 @@ public sealed partial class LevelScene
     public Action<short>? OnScriptEvent { get; set; }
 
     /// <summary>
-    /// Services the script event ring of the scene's VM state at frame close the way
-    /// <c>gServiceStreamRequestQueue</c> (<c>func_80029C34</c>) does. A stream started by a previous
+    /// Services the script event ring of the scene's VM state the way
+    /// <c>gServiceStreamRequestQueue</c> (<c>func_80029C34</c>) does. Retail's only main-executable
+    /// call site of <c>func_80029C34</c> is inside <c>func_80027D9C</c> after its suspension and
+    /// screen-state-4 gates (asm/us/main.s 0x80027DC4), so the port calls this from the
+    /// <c>func_80027D9C</c> port (<see cref="AdvanceMatchResults"/>) behind the same gates instead of
+    /// at the frame close. A stream started by a previous
     /// entry ends when its load deadline passes (<c>gUpdatePortraitStream</c>, <c>func_8002A26C</c>,
     /// <c>gUpdatePortraitStream.c:44-50</c>, see the remarks). The service then
     /// returns while <c>Flags &amp; 0x70</c> is set (<c>:81-83</c>), takes at most one entry per frame
