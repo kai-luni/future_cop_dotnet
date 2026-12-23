@@ -3435,6 +3435,7 @@ public sealed partial class LevelScene
             Sharing = () => new CoOpSharing(_walkerWorld?.Players ?? 1, _sharedResupplyGaugesBlocked),
         })
         {
+            MotionBody = body,
             Checkpoint = (body.X, body.Y, body.Z),
         };
         RegisterPlayerEntity(_playerUnit, Actor.Id);
@@ -3487,6 +3488,7 @@ public sealed partial class LevelScene
         })
         {
             SlotC1 = 1,
+            MotionBody = body,
             Checkpoint = (body.X, body.Y, body.Z),
         };
         RegisterPlayerEntity(_secondPlayerUnit, actor.Id);
@@ -4255,8 +4257,8 @@ public sealed partial class LevelScene
         // Both players' projectiles are entries of the one list D_800A8F90 retail walks, player 1's
         // blocks first because they were spawned earlier in the frame (gRunEntityWorldTick steps
         // D_8009FA58 in list order).
-        DeliverShotContacts(world, _weapons);
-        DeliverShotContacts(world, _secondWeapons);
+        DeliverShotContacts(world, _weapons, _walkerWorld?.Players >= 2 ? _secondPlayerUnit : null);
+        DeliverShotContacts(world, _secondWeapons, _walkerWorld?.Players >= 2 ? _playerUnit : null);
     }
 
     private readonly List<Kind59GlowActor> _glowActors = new();
@@ -4310,19 +4312,24 @@ public sealed partial class LevelScene
         _secondWeapons?.SyncGlowActors(0, advanceStandalone: false);
     }
 
-    private void DeliverShotContacts(EntityWorld world, LevelWeapons? weapons)
+    private void DeliverShotContacts(EntityWorld world, LevelWeapons? weapons, PlayerUnit? rival)
     {
         if (weapons is not { Shots.Count: > 0 }) return;
+        // Players join the dual-view grid (gBuildDualViewObjectListsAndGrid.c:257-282).
+        // Direct-shot message 10 rejects the owner, gHandleDirectShotProjectile.c:127-143.
+        var extraTargets = rival is null ? weapons.ExtraHitTargets
+            : weapons.ExtraHitTargets.Concat(new LiveEntity[] { rival }).ToList();
         foreach (var shot in weapons.Shots.ToArray())
         {
             var basis = ShotMotion.FlightBasis(shot.Direction);
             var shotCoord = CollisionCoord.FromModel(shot.X, shot.Y, shot.Z, shot.Model, basis: basis);
-            var projectile = new ProjectileContact(Actor.Id, unchecked((short)shot.Definition.ObjWord00),
+            int shooterId = ReferenceEquals(weapons, _secondWeapons) ? _secondPlayerId : Actor.Id;
+            var projectile = new ProjectileContact(shooterId, unchecked((short)shot.Definition.ObjWord00),
                 (byte)shot.Definition.ObjWord0E, shot.X, shot.Z, shot.Y,
                 weapons.IsKind15(shot) ? ProjectileBlast.None
                     : ProjectileBlast.FromDefinition(shot.Definition, shot.Muzzle.X, shot.Muzzle.Y, shot.Muzzle.Z),
                 flightAxis: shot.Direction);
-            DeliverShotContact(world, projectile, shotCoord, weapons.ExtraHitTargets, BindShotTargetPose);
+            DeliverShotContact(world, projectile, shotCoord, extraTargets, BindShotTargetPose, EntityAimPoint);
             // A contact that was spawned into the list touched an entity: the shot left the weapon.
             if (projectile.RuntimeId == 0) continue;
             short anchorScale = shot.Model is { FrameBounds.Count: > 0 } model && model.FrameBounds[0].Length >= 7
@@ -4352,7 +4359,8 @@ public sealed partial class LevelScene
 
     private static void DeliverShotContact(EntityWorld world, ProjectileContact projectile, CollisionCoord shotCoord,
         IReadOnlyList<LiveEntity> extraHitTargets,
-        Func<LiveEntity, CollisionCoord, CollisionCoord>? bindTargetPose = null)
+        Func<LiveEntity, CollisionCoord, CollisionCoord>? bindTargetPose = null,
+        Func<LiveEntity, CollisionCoord?>? playerCoord = null)
     {
         // The Sky Captain keeps its target block through rearm and has no runtime id in the port.
         // Apply the same pair and message checks, but only require an id for world entries.
@@ -4361,7 +4369,8 @@ public sealed partial class LevelScene
         foreach (var entity in candidates)
         {
             if (entity is ProjectileContact) continue;
-            if ((entity.Flags & 4) != 0 || entity.PairCoord is not { } coord) continue;
+            var targetCoord = entity is PlayerUnit ? playerCoord?.Invoke(entity) : entity.PairCoord;
+            if ((entity.Flags & 4) != 0 || targetCoord is not { } coord) continue;
             if ((entity.Flags & LiveEntity.PairGateFlag) != 0 && entity.HandleMessage(10, world, projectile) == 0)
                 continue;
             // The current damage handlers consume the other entity, not the mask's halfwords. The

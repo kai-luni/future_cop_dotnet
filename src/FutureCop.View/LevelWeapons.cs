@@ -2114,8 +2114,10 @@ public sealed class LevelWeapons
     /// (800331CC.c:167-176) and by the rearm and approach restores (gRearmDroneWander.c:132,
     /// gResetDroneApproach.c:73) - so <c>+0x84</c> keeps the spawn word: a locked Sky Captain
     /// answers that stale scale, not its live <c>F4 &gt;&gt; 8</c>, exactly like the C block.</item>
+    /// <item>Player locomotion writes the normalized direction and speed every update
+    /// (gTickOnFootPhysics.c:910-914, gTickHoverPhysics.c:496-501).</item>
     /// </list>
-    /// Every other block answers zeros like an unwritten retail block (gInitEntityBase.c:164 stores
+    /// Other unmodelled blocks answer zeros like an unwritten retail block (gInitEntityBase.c:164 stores
     /// <c>+0x84 = 0</c>): the solver's step is then zero and its result is the plain
     /// <c>normalize(posB - posA)</c> of the lock line.
     /// </summary>
@@ -2127,6 +2129,8 @@ public sealed class LevelWeapons
             (hover.Dir[0], hover.Dir[1], hover.Dir[2], hover.F84),
         SkyCaptainTarget { DroneBody: { } captain } =>
             (captain.Dir[0], captain.Dir[1], captain.Dir[2], captain.F84),
+        PlayerUnit { MotionBody: { } body } =>
+            (body.VelocityX, body.VelocityY, body.VelocityZ, body.Speed),
         _ => (0, 0, 0, 0),
     };
 
