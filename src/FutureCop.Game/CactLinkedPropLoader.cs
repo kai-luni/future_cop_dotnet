@@ -34,6 +34,7 @@ public abstract class CactLinkedPropBase : LiveEntity, IEntityCommandTarget, ICs
         // gInitEntityBase (8002A5F4.c:108-138) + gInitObjectFromDef.c:275-335
         DamageScript = record.Scripts.ElementAtOrDefault(0);
         RetireScript = record.Scripts.ElementAtOrDefault(1);
+        FrameScript = record.Scripts.ElementAtOrDefault(2); // gInitEntityBase.c:107-110
         Health = MaxHealth = unchecked((short)record.Health);
         Word1A = unchecked((short)record.U16(0x1A));
         Flags19 = (byte)Math.Max(15, record.U8(0x1F));
@@ -253,6 +254,7 @@ public sealed class LinkedPropBaseEntity : LiveEntity, ICsacNodeId
         // clear st+0x21 (:294) around the spawn, so +0x20/+0x21 differ from the parent's.
         DamageScript = record.Scripts.ElementAtOrDefault(0);
         RetireScript = record.Scripts.ElementAtOrDefault(1);
+        // gInitObjectFromDef.c:284 supplies a null script block to this child.
         Health = MaxHealth = unchecked((short)record.Health);
         Word1A = unchecked((short)record.U16(0x1A));
         Flags19 = (byte)Math.Max(15, record.U8(0x1F));

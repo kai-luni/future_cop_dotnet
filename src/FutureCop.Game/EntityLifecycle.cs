@@ -195,7 +195,7 @@ public abstract class LiveEntity
     /// obj+0x9C: the frame script, an RPNS offset - the third word of the spawn offset triple
     /// gInitEntityBase copies to +0x94..+0x9C (gInitEntityBase.c:70,108-110). gRunEntityScript
     /// (func_8004DEE0, gRunEntityScript.c:37-42) runs it per frame on the cull-selected entity;
-    /// no ported producer sets or runs it yet (see LevelScene.RunFrameEntityScript).
+    /// Its bytecode is run by the proximity cull through LevelScene.RunFrameEntityScript.
     /// </summary>
     public int FrameScript { get; set; }
 
@@ -768,17 +768,19 @@ public sealed class EntityWorld
     /// a runtime id that has <see cref="LiveEntity.AlwaysActiveFlag"/> or lies closer than
     /// <see cref="ActiveRange"/> (<c>adx + adz - min / 2</c>) joins D_800A8F90 with 0x20000000 set and
     /// <see cref="LiveEntity.DamagedFlag"/> cleared; the others lose 0x20000000. The capacity cap with
-    /// its shrinking threshold (:171-178), the positional sounds and the proximity script (:144-162,
-    /// :201-203) are not modelled.
+    /// its shrinking threshold (:171-178) and positional sounds are not modelled. The optional
+    /// frame-script selection returns the nearest eligible member in list order (:144-148,201-203).
     /// </summary>
     /// <param name="splitPlayer">
     /// The second player of <c>gCullActiveEntitiesSplit</c> (<c>func_8004E248</c>): with it the
     /// distance is the one to the first player, and only when that exceeds <c>0x21FFF</c> the
     /// smaller of the two distances (<c>8004E248.c</c>, the <c>d &gt; 0x21FFF</c> branch).
     /// </param>
-    public void CullActive(int x, int z, (int X, int Z)? splitPlayer = null)
+    public LiveEntity? CullActive(int x, int z, (int X, int Z)? splitPlayer = null, bool selectFrameScript = false)
     {
         _active.Clear();
+        LiveEntity? best = null;
+        int bestDistance = 0x40000000;
         foreach (var node in _units)
         {
             if (node.RuntimeId == 0) continue;
@@ -795,12 +797,19 @@ public sealed class EntityWorld
             {
                 node.Flags = (node.Flags | 0x20000000) & 0xFDFFFFFF;
                 _active.Add(node);
+                if (selectFrameScript && dist <= 0x21FFF && (node.Flags & 0x100000) != 0 &&
+                    node.DispatchType != 0x24 && dist < bestDistance)
+                {
+                    bestDistance = dist;
+                    best = node;
+                }
             }
             else
             {
                 node.Flags &= 0xDFFFFFFF;
             }
         }
+        return best;
     }
 
     /// <summary>

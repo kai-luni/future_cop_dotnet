@@ -1549,6 +1549,7 @@ public sealed partial class LevelScene
             _ground = (x, z);
             DamageScript = record.Scripts.ElementAtOrDefault(0);
             RetireScript = record.Scripts.ElementAtOrDefault(1);
+            FrameScript = record.Scripts.ElementAtOrDefault(2); // gInitEntityBase.c:107-110
             Health = MaxHealth = unchecked((short)record.Health);
         }
 
@@ -2065,6 +2066,7 @@ public sealed partial class LevelScene
 
         // gStepGameplayFrameTime.c:67-110: the frame clock D_8009FAA4 steps here, once for the frame.
         _mapLightGrid?.StepFrameTime(clockDelta);
+        _proximityFrameTime = unchecked(_proximityFrameTime + clockDelta);
         // gStepGameplayFrameTime.c:112, before the session frame (todo 246).
         StepMapTileAnimations(dt);
         // 8002703C.c:110-114: gStepAnimations(gFrameDelta) runs in the frame-time step, before the
@@ -2339,8 +2341,9 @@ public sealed partial class LevelScene
     private void CullActiveSolo()
     {
         var (x, z) = CullCentre();                                                     // :92-99
-        _entities?.CullActive(x, z);
+        var selected = _entities?.CullActive(x, z, selectFrameScript: ProximityScriptDue());
         ObjectRegistry.CullActiveElevators(x, z);
+        if (selected is not null) RunFrameEntityScript(selected);
     }
 
     /// <summary>
@@ -2354,8 +2357,22 @@ public sealed partial class LevelScene
         var (x, z) = CullCentre();
         (int X, int Z)? second = CameraOverrideFocus is not null ? (x, z)
             : _secondPlayer is { } body ? (body.X, body.Z) : null;
-        _entities?.CullActive(x, z, second);
+        var selected = _entities?.CullActive(x, z, second, ProximityScriptDue());
         ObjectRegistry.CullActiveElevators(x, z, second);
+        if (selected is not null) RunFrameEntityScript(selected);
+    }
+
+    // D_8009FAA4 is the raw frame clock (gStepGameplayFrameTime.c:67-71), not the
+    // potentially focus-overridden gFrameDelta. D_8009F7A4 starts at zero
+    // (gInitMarkerColorsAndPools.c:70) and is shared by the two culls.
+    private int _proximityFrameTime;
+    private int _proximityScriptDeadline;
+
+    private bool ProximityScriptDue()
+    {
+        if (_proximityScriptDeadline > _proximityFrameTime) return false;
+        _proximityScriptDeadline = unchecked(_proximityFrameTime + 0x12C);
+        return true;
     }
 
     /// <summary>
