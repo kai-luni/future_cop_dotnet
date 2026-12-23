@@ -49,7 +49,7 @@ public sealed class EntityCommandQueue
 
     /// <summary>
     /// gRemoveEntityCommand (func_8002A5B4, called from <c>8004CECC.c:232</c>): shifts the following
-    /// entries over the removed one and clears the last slot.
+    /// entries over the removed one and clears the trailing opcode (the argument is unchanged).
     /// </summary>
     public void RemoveAt(int index)
     {
@@ -60,7 +60,6 @@ public sealed class EntityCommandQueue
             _kinds[next] = _kinds[next + 1];
             _values[next] = _values[next + 1];
         }
-        _kinds[^1] = 0;
-        _values[^1] = 0;
+        _kinds[^1] = 0; // gRemoveEntityCommand clears the opcode only, not the trailing argument.
     }
 }
