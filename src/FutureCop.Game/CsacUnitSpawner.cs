@@ -179,7 +179,8 @@ public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNod
         HeightGrid? heightGrid = null,
         IReadOnlyList<AnimationClip>? animationClips = null,
         AttackDefinitionTable? attackTable = null,
-        EnemyWorld? attackWorld = null)
+        EnemyWorld? attackWorld = null,
+        Func<Vec3, GroundProbe>? probeGround = null)
     {
         Id = id;
         SourceSlot = sourceSlot;
@@ -272,16 +273,41 @@ public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNod
                 // :162: pos.y = gQuerySurfaceHeight(&pos, sel) + base.
                 Y = unchecked(surface(X, Z, rank) + lift);
             }
-            // :171-180: the explicit yaw matrix [cos, 0, -sin; 0, 0x10000, 0; sin, 0, cos] from
-            // gSinCos(angle) (func_8001846C). The slope-aligned branch of :163-169 (flag & 1, which
-            // refines the height with func_80066F78 and builds the basis with func_800192AC) is left
-            // out because it is unreachable for the shipped records: all twelve CONFT Csac type-11
-            // records - and every Csac type-11 record on the disc - carry +0x25 = 0.
-            var (sin, cos) = RetailAngles.SinCos(record.U16(0x26));
-            _type11Basis = new int[9];
-            _type11Basis[0] = cos; _type11Basis[1] = 0; _type11Basis[2] = -sin;
-            _type11Basis[3] = 0; _type11Basis[4] = 0x10000; _type11Basis[5] = 0;
-            _type11Basis[6] = sin; _type11Basis[7] = 0; _type11Basis[8] = cos;
+            int angle = unchecked((short)record.U16(0x26));
+            if ((record.U8(0x25) & 1) != 0 && probeGround is not null)
+            {
+                // :163-169: flag & 1 refines pos.y = gGetGroundHeight(&pos, &out, 0, 0) + base
+                // (a3 = 0 skips dynamic objects) and builds the basis with gBuildBasisFromPair(&out,
+                // &vec, basis) (func_800192AC, gBuildBasisFromPair.c:49-55) from the surface normal
+                // and vec = (cos, 0, sin) of gSinCos(angle) (func_8001846C).
+                var probe = probeGround(new Vec3(X, Y, Z));
+                Y = unchecked(probe.Height + lift);
+                if (probe.Normal is { } normal)
+                {
+                    var (sin, cos) = RetailAngles.SinCos(angle);
+                    int[] first = { normal.X, normal.Y, normal.Z };
+                    int[] second = { cos, 0, sin };
+                    var row0 = new int[3];
+                    MechMath.GteCross(first, second, row0);
+                    MechMath.Normalize(row0);
+                    var row2 = new int[3];
+                    MechMath.GteCross(row0, first, row2);
+                    _type11Basis = new[]
+                    {
+                        row0[0], row0[1], row0[2],
+                        first[0], first[1], first[2],
+                        row2[0], row2[1], row2[2],
+                    };
+                }
+            }
+            if (_type11Basis is null)
+            {
+                // :171-180: the explicit yaw matrix [cos, 0, -sin; 0, 0x10000, 0; sin, 0, cos] from
+                // gSinCos(angle) (func_8001846C) when flag & 1 is clear (every shipped record on the
+                // disc carries +0x25 = 0), or when no normal probe / surface normal was supplied.
+                var (sin, cos) = RetailAngles.SinCos(angle);
+                _type11Basis = new[] { cos, 0, -sin, 0, 0x10000, 0, sin, 0, cos };
+            }
         }
 
         // The general handler switch of func_8002AE54: types 5, 9 and 28 install the attack
@@ -982,8 +1008,10 @@ public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNod
     private readonly int[] _basis = new int[9];
 
     /// <summary>
-    /// The basis gInitType11Entity writes at entity +0x2C (<c>gInitType11Entity.c:171-180</c>), or
-    /// null for the other dispatch types. Set once at spawn from the record's yaw at tACT +0x26.
+    /// The basis gInitType11Entity writes at entity +0x2C (<c>gInitType11Entity.c:163-180</c>), or
+    /// null for the other dispatch types. Set once at spawn from the slope-aligned pair
+    /// (<c>:163-169</c>) when <c>+0x25 &amp; 1 != 0</c> and a normal probe is supplied, otherwise
+    /// from the record's yaw at tACT +0x26 (<c>:171-180</c>).
     /// </summary>
     private readonly int[]? _type11Basis;
 
@@ -998,7 +1026,7 @@ public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNod
     /// gOrientEntityBasis (+0x140 path direction, func_80037EB4, gOrientEntityBasis.c:75-90), which
     /// gStepPathMover re-runs every step (8005027C.c:256); a linked prop uses the turret basis its own
     /// tick builds (gUpdatePropTick.c:176-178/286-288), a type-11 unit the basis its spawn init wrote
-    /// (gInitType11Entity.c:171-180). A unit without an initialized mover keeps the identity placement
+    /// (gInitType11Entity.c:163-180). A unit without an initialized mover keeps the identity placement
     /// - testing DirX/DirZ instead would rotate a unit whose rail-mover initialization failed, because
     /// the spawner's default heading is (0x10000, 0).
     /// </remarks>
@@ -1031,9 +1059,9 @@ public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNod
         }
         if (_type11Basis is { } type11)
         {
-            // A type-11 unit keeps the basis its spawn init built (gInitType11Entity.c:171-180); no
+            // A type-11 unit keeps the basis its spawn init built (gInitType11Entity.c:163-180); no
             // other arm of the handler rewrites it, so the draw, the collision centre and the
-            // ground-object pose all use the authored yaw.
+            // ground-object pose all use the spawn basis.
             type11.CopyTo(basis, 0);
             return;
         }
@@ -1279,6 +1307,13 @@ public sealed class CsacUnitSpawner
     /// <see cref="LoadPathNetworks"/> (<c>800511E4.c:118</c>).
     /// </summary>
     public Func<int, int, int, int>? QuerySurfaceHeight { get; set; }
+
+    /// <summary>
+    /// Optional <c>func_80066F78</c> (<c>gGetGroundHeight</c>) surface-normal probe
+    /// <c>pos -&gt; GroundProbe</c> used by the type-11 slope-aligned spawn branch
+    /// (<c>gInitType11Entity.c:163-169</c>).
+    /// </summary>
+    public Func<Vec3, GroundProbe>? ProbeGround { get; set; }
 
     /// <summary>Loaded <c>Cnet</c> path networks keyed by resource id for type-5 and type-28 rail movers.</summary>
     public IDictionary<int, PathNetwork> PathNetworks => _pathNetworks;
@@ -1564,7 +1599,7 @@ public sealed class CsacUnitSpawner
         var pathNetwork = ResolvePathNetwork(slot.Record);
         var unit = new SpawnedCsacUnit(_nextRuntimeId++, slot, spawnMode, UnitMessageHandler,
             SampleGround, pathNetwork, Random.Next, QuerySurfaceHeight, _world, HeightGrid,
-            AnimationClips?.Invoke(slot.ModelId), AttackTable, AttackWorld);
+            AnimationClips?.Invoke(slot.ModelId), AttackTable, AttackWorld, ProbeGround);
         // gInitEntityBase (func_8002A5F4) binds the Cobj at entity +0x28; the tick then reads the
         // 3DBB records behind it for obj+0x5C (gUpdateHoverEnemy.c:384, gUpdateFallMotion.c:122).
         unit.Model = ResolveModel?.Invoke(slot.ModelId);
