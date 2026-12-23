@@ -30,11 +30,31 @@ public sealed class EnemyMathTests
     [Fact]
     public void AddScaled_AliasingAllowed()
     {
-        // 8001ACA4.c: the out pointer may alias a; components are computed one at a time.
+        // 8001ACA4.c:34-69: the out pointer may alias a; components are computed one at a time.
         int[] a = { 5, -6, 7 };
         int[] b = { 1, -2, 3 };
-        EnemyMath.AddScaled(a, b, 5, out var result);
-        Assert.Equal(new[] { 5, -7, 7 }, result);
+        EnemyMath.AddScaled(a, b, 5, a);
+        Assert.Equal(new[] { 5, -7, 7 }, a);
+        Assert.Equal(new[] { 1, -2, 3 }, b);
+    }
+
+    [Fact]
+    public void AddScaled_DestinationAliasAndDistinctOutputMatchLeafOracle()
+    {
+        // leaf_follow_b_harness.c:151-158: mid32(0x10000 * 1) = 1; a == out aliasing.
+        int[] aliased = { 1, 2, 3 };
+        int[] direction = { 0x10000, 0x10000, 0x10000 };
+        EnemyMath.AddScaled(aliased, direction, 1, aliased);
+        Assert.Equal(new[] { 2, 3, 4 }, aliased);
+        Assert.Equal(new[] { 0x10000, 0x10000, 0x10000 }, direction);
+
+        // Distinct-output control: base and direction remain untouched.
+        int[] distinctBase = { 1, 2, 3 };
+        int[] distinctOut = { -1, -1, -1 };
+        EnemyMath.AddScaled(distinctBase, direction, 1, distinctOut);
+        Assert.Equal(new[] { 1, 2, 3 }, distinctBase);
+        Assert.Equal(new[] { 2, 3, 4 }, distinctOut);
+        Assert.Equal(new[] { 0x10000, 0x10000, 0x10000 }, direction);
     }
 
 
