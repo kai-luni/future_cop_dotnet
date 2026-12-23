@@ -72,8 +72,11 @@ public sealed class LightObjectEffect
     public int Unk82 { get; }
     /// <summary>dest-&gt;unk94 = src-&gt;unk48.</summary>
     public int Unk94 { get; }
+    /// <summary>gInitObjectLightColorSteps.c:40-64: signed 12-bit colour rates.</summary>
+    public (short R, short G, short B) ColourSteps { get; }
+    private readonly (byte R, byte G, byte B) _colourTarget;
 
-    /// <summary>gCreateLightObject.c:49-77: the field copies from the source record.</summary>
+    /// <summary>gCreateLightObject.c:113-147: the field copies from the source record.</summary>
     public LightObjectEffect(SpawnTableRecord source)
     {
         ArgumentNullException.ThrowIfNull(source);
@@ -93,6 +96,60 @@ public sealed class LightObjectEffect
         Unk80 = U16(p, 0x54);
         Unk82 = U16(p, 0x3E);
         Unk94 = U16(p, 0x48);
+        _colourTarget = (p[0x45], p[0x46], p[0x47]);
+        int count = unchecked((short)Unk94);
+        if (count >= 16)
+        {
+            if ((KindWord & 0x100) != 0)
+            {
+                short rate = unchecked((short)(((Red + Green + Blue) << 12) / count));
+                ColourSteps = (rate, rate, rate);
+            }
+            else
+                ColourSteps = (unchecked((short)(((_colourTarget.R - Red) << 12) / count)),
+                    unchecked((short)(((_colourTarget.G - Green) << 12) / count)),
+                    unchecked((short)(((_colourTarget.B - Blue) << 12) / count)));
+        }
+    }
+
+    /// <summary>
+    /// gUpdateObjectLights.c:84-95 and gStepObjectLightColor.c:28-56 or
+    /// gDrainObjectLightColor.c:37-64, applied to the allocated inner node colour bytes.
+    /// </summary>
+    public (byte R, byte G, byte B) StepColour(byte red, byte green, byte blue, int dt)
+    {
+        if (unchecked((short)Unk94) <= 0 || (KindWord & 0x30) == 0)
+            return (red, green, blue);
+        int x = unchecked(ColourSteps.R * dt) >> 8;
+        if ((KindWord & 0x100) != 0)
+        {
+            if (red == 0) return (red, green, blue);
+            int amount = x;
+            if (blue != 0)
+            {
+                if (blue >= amount) return (red, green, unchecked((byte)(blue - amount)));
+                amount -= blue;
+                blue = 0;
+            }
+            if (green != 0)
+            {
+                if (green >= amount) return (red, unchecked((byte)(green - amount)), blue);
+                amount -= green;
+                green = 0;
+            }
+            red = red < amount ? (byte)0 : unchecked((byte)(red - amount));
+            return (red, green, blue);
+        }
+        return (StepChannel(red, _colourTarget.R, x),
+            StepChannel(green, _colourTarget.G, unchecked(ColourSteps.G * dt) >> 8),
+            StepChannel(blue, _colourTarget.B, unchecked(ColourSteps.B * dt) >> 8));
+    }
+
+    private static byte StepChannel(byte value, byte target, int delta)
+    {
+        int next = unchecked(value + delta);
+        if (delta > 0 && next >= target || delta < 0 && next <= target) return target;
+        return delta == 0 ? value : unchecked((byte)next);
     }
 
     /// <summary>

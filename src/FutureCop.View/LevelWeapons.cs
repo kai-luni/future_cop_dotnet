@@ -2531,6 +2531,7 @@ public sealed class LevelWeapons
             var node = new ParticleLight
             {
                 ObjectLightRequest = request,
+                ObjectLight = light,
                 X = x, Y = y, Z = z,
                 Red = request.Red, Green = request.Green, Blue = request.Blue,
                 Radius = request.Width << 4,
@@ -2580,6 +2581,7 @@ public sealed class LevelWeapons
             var node = new ParticleLight
             {
                 ObjectLightRequest = request,
+                ObjectLight = light,
                 X = position.X, Y = position.Y, Z = position.Z,
                 Red = request.Red, Green = request.Green, Blue = request.Blue,
                 Radius = request.Width << 4,
@@ -2796,10 +2798,10 @@ public sealed class LevelWeapons
     /// angle/arg7 = the raw request angle words and arg8 = 0.
     /// </summary>
     /// <remarks>
-    /// Not ported (todo 323 ## Open): the motion integration of gUpdateObjectLights.c:64-119
-    /// (velocity, size and angle rates, the flags0f bit-3 skip gate, the colour drain/step and
-    /// the flags1a &amp; 0x100 parent-transform path), so the position and angle words stay at
-    /// their spawn values and every frame re-places the node with identical arguments. The frame
+    /// Not ported (todo 323 ## Open): the velocity, size and angle integration and the
+    /// flags0f bit-3 skip gate of gUpdateObjectLights.c:64-83, and the flags1a &amp; 0x100
+    /// parent-transform path (:99-115), so position and angle words stay at their spawn values.
+    /// Colour stepping is ported below (:84-95). The frame
     /// stamp advances by the retail tick delta like gStepGameplayFrameTime steps D_8009FAA4
     /// (gStepGameplayFrameTime.c:59-110); the exact game-clock smoothing is unported.
     /// </remarks>
@@ -2812,6 +2814,9 @@ public sealed class LevelWeapons
         {
             if (node.MapLightNode is not { } light || node.ObjectLightRequest is not { } request)
                 continue;
+            // gUpdateObjectLights.c:84-95 updates the inner node before placing it.
+            if (node.ObjectLight is { } owner)
+                (light.Red, light.Green, light.Blue) = owner.StepColour(light.Red, light.Green, light.Blue, RetailClock.TicksPerFrame);
             int scale = unchecked((short)request.Width) << 4;
             grid.UpdateNode(light, node.X, node.Z, node.Y, scale, scale,
                 unchecked((short)request.Angle), unchecked((short)request.Unk1E), 0);
