@@ -1846,6 +1846,15 @@ public sealed partial class LevelScene
         _onPostCaptureScript?.Invoke(objective, claimantId);
     }
 
+    /// <summary>
+    /// Test observation: invoked at every func_80069D68 entry (<see cref="RunEntityScript"/>, before
+    /// the VM's own first-byte guard of 80069D68.c:163-165), with the entity context, the script
+    /// offset, arg1 and arg2 exactly as the caller passed them. This is the managed counterpart of
+    /// the round-8 harness call records (tests/host/leaf_entity_r8_harness.c), which count and
+    /// argument-check every gInterpretEntityScript call.
+    /// </summary>
+    internal Action<LiveEntity?, int, int, int>? ScriptEntryTrace { get; set; }
+
     /// <param name="entity">
     /// The script-owning entity <c>ent</c> (80069D68.c:159): <see cref="EntityWorld.OnScript"/>
     /// supplies the entity whose +0x94/+0x98 script runs, so op 47's zero-tag message-12 query asks
@@ -1854,6 +1863,7 @@ public sealed partial class LevelScene
     private void RunEntityScript(int offset, int arg1, int arg2, LiveEntity? entity = null)
     {
         if (_purchasePads is not { } pads || _objectives is not { } objectives) return;
+        ScriptEntryTrace?.Invoke(entity, offset, arg1, arg2);
         var script = pads.Pool.Slice(offset);
         if (script.IsEmpty || script[0] == 0) return; // 80069D68.c:163-165
 
@@ -1864,6 +1874,30 @@ public sealed partial class LevelScene
         if (_skyCaptain is { } skyAfter) pads.SyncToEconomy(skyAfter.Economy);
         // The script's op-30 write to session word 60 is consumed at frame close, exactly where
         // retail's gUpdateFrameCloseHud.c:45 hook runs func_80049260 (see AdvanceSoloFrame).
+    }
+
+    /// <summary>
+    /// gRunEntityScript (func_8004DEE0, gRunEntityScript.c:37-42): the per-frame entity-script
+    /// wrapper. Unlike the damage and retire producers, which leave the empty-script check to the
+    /// VM (80069D68.c:163-165), this wrapper guards both the null script and the zero first byte
+    /// itself (gRunEntityScript.c:39) - the only producer-side first-byte check in the retail
+    /// code - then enters the VM through <see cref="RunEntityScript"/> with arg1 the dead flag of
+    /// the +0x1C health (&lt; 0 means dead) and arg2 -1 (gRunEntityScript.c:40), the call shape
+    /// the damage path uses (8002AA1C.c:128-130). Retail calls it only from the two active-list
+    /// culls, on the nearest entity within 0x21FFF that carries flag 0x100000 and is not type
+    /// 0x24, at most once per 0x12C ticks of D_8009FAA4 against the D_8009F7A4 deadline
+    /// (gCullActiveEntitiesSolo.c:104-108,145-147,202; gCullActiveEntitiesSplit.c:95-97,144-146,190).
+    /// That proximity selection and its deadline clock are not modelled, so no ported producer
+    /// calls this wrapper yet.
+    /// </summary>
+    internal void RunFrameEntityScript(LiveEntity entity)
+    {
+        ArgumentNullException.ThrowIfNull(entity);
+        if (_purchasePads is not { } pads || _objectives is null) return;
+        if (entity.FrameScript == 0) return;                       // gRunEntityScript.c:39 script != 0
+        var script = pads.Pool.Slice(entity.FrameScript);
+        if (script.IsEmpty || script[0] == 0) return;              // gRunEntityScript.c:39 script[0] != 0
+        RunEntityScript(entity.FrameScript, entity.Health < 0 ? 1 : 0, -1, entity); // gRunEntityScript.c:40
     }
 
     private SkyCaptainSystem? _skyCaptain;

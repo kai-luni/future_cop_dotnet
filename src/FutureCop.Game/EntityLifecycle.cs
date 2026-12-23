@@ -190,6 +190,14 @@ public abstract class LiveEntity
     public int RetireScript { get; set; }
 
     /// <summary>
+    /// obj+0x9C: the frame script, an RPNS offset - the third word of the spawn offset triple
+    /// gInitEntityBase copies to +0x94..+0x9C (gInitEntityBase.c:70,108-110). gRunEntityScript
+    /// (func_8004DEE0, gRunEntityScript.c:37-42) runs it per frame on the cull-selected entity;
+    /// no ported producer sets or runs it yet (see LevelScene.RunFrameEntityScript).
+    /// </summary>
+    public int FrameScript { get; set; }
+
+    /// <summary>
     /// obj+0xDC: the linked child of a kind-1 entity, which the propagation arms of the entry pass
     /// reach (8004CECC.c:154-174, :190-205). No class of this port links one yet: the player's child
     /// part is not a <see cref="LiveEntity"/>.
