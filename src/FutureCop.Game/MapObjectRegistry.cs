@@ -1064,6 +1064,12 @@ public sealed class MapObjectRegistry
     public const int ScreenStateLoading = 5;
     /// <summary>Second immediate-apply screen state of <c>8003FA34.c:56</c>; exact gameplay role unproven.</summary>
     public const int ScreenStateImmediateAlt = 0xD;
+    /// <summary>
+    /// gScreenState 0xB stored by func_80027D9C on countdown expiry when session +0x5C != 1
+    /// (gAdvanceGameplayScreenCountdown.c:89-90, asm 0x80027E08 -> the 0x80027E44 store); the frame
+    /// loop leaves on it (gRunGameFrameLoop repeats only in states 4, 0xD and 8, asm 0x800287B4-0x800287D0).
+    /// </summary>
+    public const int ScreenStateCountdownExit = 0xB;
 
     /// <summary>Count of <c>D_800A1070</c> list-head words zeroed by <c>func_8003F79C</c> (<c>8003F79C.c:66-68</c>).</summary>
     public const int ListHeadCount = 7;

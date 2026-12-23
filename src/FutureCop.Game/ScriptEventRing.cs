@@ -11,8 +11,9 @@ namespace FutureCop.Game;
 /// (nonzero); both are injected as delegates. The entity producer shares only the screen state gate
 /// and adds its own queue and <c>D_8009F6B8</c> guards. The consumer side is split:
 /// <see cref="TakeNext"/> is the index/count step of <c>gServiceStreamRequestQueue</c>, its busy gate
-/// (<see cref="Flags"/>) and stream deadline (<see cref="StreamDeadline"/>) are serviced by the scene
-/// frame close, and the audio transition itself (<c>gOutStreamId</c>, <c>func_80029520</c>) is not ported.
+/// (<see cref="Flags"/>) and stream deadline (<see cref="StreamDeadline"/>) are serviced by the scene's
+/// <c>func_80027D9C</c> port on the frame path, and the audio transition itself (<c>gOutStreamId</c>,
+/// <c>func_80029520</c>) is not ported.
 /// </summary>
 public sealed class ScriptEventRing
 {
@@ -65,7 +66,7 @@ public sealed class ScriptEventRing
     /// once the deadline is nonzero and below the counter: the deadline is cleared, the guarded stop
     /// <see cref="StopPortraitStreamAndVoice"/> runs and, while the <c>0x40</c> bit is set,
     /// <see cref="Flags"/> is zeroed and the stream id takes <c>-1</c>
-    /// (<c>gUpdatePortraitStream.c:44-49</c>, the scene's frame close).
+    /// (<c>gUpdatePortraitStream.c:44-49</c>, serviced with the ring consumer on the scene's frame path).
     /// Zero means no stream is running. The <c>0xBB8</c> expiry is retail's load-timeout fallback,
     /// standing in for the unported audio start, not the normal end of a stream: on a normal load
     /// <c>gParseStreamedModuleChunks.c:164-165</c> clears the deadline and the <c>0x40</c> bit when
@@ -78,8 +79,8 @@ public sealed class ScriptEventRing
     /// <summary>
     /// Register guard byte <c>D_8009F69C</c> (<c>gRegisterGuard</c>): latched to 1 by
     /// <see cref="StopPortraitStreamAndVoice"/> (<c>gStopPortraitStreamAndVoice.c:40</c>) and cleared
-    /// when the consumer starts the next request (<c>gServiceStreamRequestQueue.c:121</c>, the scene
-    /// frame close) or by module stream init (<c>gInitModuleStream.c:144</c>). While it is nonzero the
+    /// when the consumer starts the next request (<c>gServiceStreamRequestQueue.c:121</c>, the scene's
+    /// <c>func_80027D9C</c> port on the frame path) or by module stream init (<c>gInitModuleStream.c:144</c>). While it is nonzero the
     /// stop is a no-op, so one preemption releases the voice once until the next stream start.
     /// </summary>
     public byte RegisterGuard { get; set; }
