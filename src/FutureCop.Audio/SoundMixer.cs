@@ -1461,21 +1461,54 @@ public sealed class SoundMixer
     private int _vagmWriteIndex;                        // D_8009F6D4 gVagmWriteIndex
 
     /// <summary>
+    /// The <c>unk0C</c> write of <c>gStartVagmAudioStream</c> (<c>gStartVagmAudioStream.c:67</c>):
+    /// <c>p-&gt;unk0C = -1</c>, the active-stream word of <c>D_800A0B70</c>. -1 is what disables the read
+    /// callback's <c>RVWS</c> stop (<c>gCompleteModuleBufferRead.c:94</c> checks
+    /// <c>state-&gt;unk0c != -1</c> before recycling a second <c>RVWS</c>-headed buffer). The C function
+    /// performs the write itself, so the start records it here and the module reader applies it to its
+    /// live word.
+    /// </summary>
+    public int VagmStartActiveStreamId { get; private set; }
+
+    /// <summary>
+    /// The <c>unk20</c> write of <c>gStartVagmAudioStream</c> (<c>gStartVagmAudioStream.c:68</c>):
+    /// <c>p-&gt;unk20 = 0</c>, clearing the module read's stop byte so the repositioned read can run.
+    /// </summary>
+    public bool VagmStartReadStopped { get; private set; }
+
+    /// <summary>
+    /// The <c>unk08</c> write of <c>gStartVagmAudioStream</c> (<c>gStartVagmAudioStream.c:69</c>):
+    /// <c>p-&gt;unk08 = p-&gt;unk4C + p-&gt;unk48 + gVagmNextChunkIndex * 0x6000</c>, the repositioned module
+    /// read position. <see cref="VagmNextChunkIndex"/> never leaves 0 in the port -
+    /// <c>gDequeueVagmChunk</c> (<c>func_8002A398</c>), which advances it per dequeued ring block, is not
+    /// ported - so the index term currently contributes 0.
+    /// </summary>
+    public int VagmStartReadPosition { get; private set; }
+
+    /// <summary>
     /// <c>func_8002A16C</c> <c>gStartVagmAudioStream</c> (<c>gStartVagmAudioStream.c:46-71</c>): with a
     /// non-zero low byte of <paramref name="arg0"/> the volume is <c>gGetVagmVolumeSetting</c>
     /// (<c>D_8009F334</c>, <see cref="VagmVolumeSetting"/>), otherwise 1 (:50-54). The start arms only while the
     /// stream state is armed, the volume is positive, the module read has stopped and the load bit is
-    /// clear (:58-59); it then moves the call gate to 3 (from 0, resetting the prime count, :60-62) or 4 (:64).
+    /// clear (:58-59); it then moves the call gate to 3 (from 0, resetting the prime count, :60-62) or 4 (:64)
+    /// and performs the reader-word writes of :67-69 itself, recorded in
+    /// <see cref="VagmStartActiveStreamId"/> (<c>unk0C = -1</c>, :67),
+    /// <see cref="VagmStartReadStopped"/> (<c>unk20 = 0</c>, :68) and
+    /// <see cref="VagmStartReadPosition"/> (<c>unk08 = unk4C + unk48 + gVagmNextChunkIndex * 0x6000</c>, :69).
     /// </summary>
     /// <param name="arg0">The start argument (the <c>VAGB</c> completion passes 1).</param>
     /// <param name="streamArmed"><c>state-&gt;unk44</c> of <c>D_800A0B70</c>: the mission <c>CTRL</c>
     /// chunk's <c>+0x0C</c> word, nonzero when the module stream is armed.</param>
     /// <param name="readStopped"><c>state-&gt;unk20</c>: the module read's stop byte.</param>
     /// <param name="loadBitSet"><c>gBitFieldState &amp; 0x40</c>, the load bit of the request.</param>
-    /// <returns>True when the start armed; the caller then updates the reader words
-    /// (<c>unk0C = -1</c>, <c>unk20 = 0</c>, <c>unk08 = unk4C + unk48 + gVagmNextChunkIndex * 0x6000</c>),
-    /// which live with the module reader, not the mixer.</returns>
-    public bool StartVagmAudioStream(int arg0, bool streamArmed, bool readStopped, bool loadBitSet)
+    /// <param name="streamBase"><c>state-&gt;unk4C</c>: the module stream base the <c>CTRL</c> arm stored
+    /// (<c>gParseStreamedModuleChunks.c:126-131</c>), the first term of the :69 reposition.</param>
+    /// <param name="vagmBase"><c>state-&gt;unk48</c>: the <c>CTRL</c> chunk's <c>+0x10</c> word
+    /// (<c>gParseStreamedModuleChunks.c:126-131</c>), the second term of the :69 reposition.</param>
+    /// <returns>True when the start armed; the module reader then applies the recorded writes to its live
+    /// <c>D_800A0B70</c> words.</returns>
+    public bool StartVagmAudioStream(int arg0, bool streamArmed, bool readStopped, bool loadBitSet,
+        int streamBase = 0, int vagmBase = 0)
     {
         lock (_gate)
         {
@@ -1490,6 +1523,9 @@ public sealed class SoundMixer
             {
                 VagmCallGate = 4;                                     // :64
             }
+            VagmStartActiveStreamId = -1;                             // :67 p->unk0C = -1
+            VagmStartReadStopped = false;                             // :68 p->unk20 = 0
+            VagmStartReadPosition = streamBase + vagmBase + VagmNextChunkIndex * 0x6000; // :69
             return true;
         }
     }
