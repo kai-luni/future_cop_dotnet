@@ -381,20 +381,25 @@ made on that exact state):
   this bullet are delivered on `task/1225-313b` (see the newest Status block): weapon `0x13`
   columns `0x6E`/`0x73` now build their `WeaponRibbonEmitter` on the production spawn path and
   draw the retail untextured POLY_G4 ribbon of `gDrawRibbonList.c:318-334,396-472`.
-- **Delayed/periodic kind-0x59 child re-spawns:** `Kind59GlowActor.UpdateLifecycle`
-  (`src/FutureCop.Game/LightObjectEffect.cs:480-556`) tracks the timers but discards the spawn
-  flag instead of re-entering `gSpawnObjectFromTable` (`gUpdateSpawnNodeLifecycle.c:63-75`).
-  A retail installed-cell census found candidates, so this is not a negative settlement:
-  CONFT bank 0 column `0x3D` has child `0x3E`, delay 300, interval 29, repeat 20; CONFT bank 1
-  column `0x9E` has child `0x9F`, delay 89, interval 44, repeat 2. A temporary diagnostic scanned
-  each `*.MIS` under the disc tree, both banks and columns `0..255` with
-  `SpawnTableFactory.FromMission(...).Resolve`, constructed each resolved kind-`0x59` actor and
-  ran message 0; it counted 954 resolved cells, of which 668 had `Unk06 != 0` or a positive
-  interval with `Unk07 != -1`. This is a broad candidate count, not a count of proven runtime
-  re-spawns: immediate child chains, timer gates and repeated installed tables are included.
-  The census alone does not establish an actual producer, owner, or complete production-frame
-  path for these cells. Port the timer callback, child/clone setup and ordering only with such a
-  regression. The temporary diagnostic was removed; no regression or mutation witness landed.
+- **Delayed/periodic kind-0x59 child re-spawns (partial, review open):** pkg 1226 wired the
+  production factory, live view anchors and a direct linked spawn (`task/1226-313b`,
+  `abcfcaa`: `LightObjectEffect.cs` lifecycle callback, `SpawnTableFactory.cs:249-260,586-601`,
+  `LevelScene.cs:4274-4289`, with a kind-0x21 impact scene regression). The round-2 delivery
+  review kept this item open: `SpawnTableFactory.cs:588-602` recurses without clearing the
+  parent's `Unk06` or setting `Flags0F` bit `0x02`, so a shipped immediate child (CONFT loadout
+  `00/10/24`, burst slot 2) is requested a second time when the timed path runs
+  (`gSpawnObjectFromTable.c:486-502`, `gStepSpawnNodeTimers.c:72-89`); a shipped timed child of
+  kind `0x5A` from player retirement (CONFT bank 1 column `0x09`, child `0x08`, delay 150) reaches
+  `LevelScene.cs:4306-4314` and is discarded instead of running
+  `gCreateMeshFractureEntity.c:93-125` / `gHandleDebrisObjectMessage.c:94-128`; the request gate
+  uses the request position and the dome the actor position instead of the resolved child
+  transform (`gBuildNodePlacement.c:176-191,264-337`, `gResolveNodeTransform.c:57-100`,
+  `gSpawnObjectFromTable.c:296-313`); and `Kind59ChildRespawnTests.cs:233-264` uses weapon `0x21`
+  in a primary slot with `Split=1`, which the mission loadout never selects
+  (`gFinalizeMissionLoadout.c:82-88`), while nulling the link still passes the scene test.
+  Remaining work: handle the immediate child at creation, apply `gSpawnObjectFromTable.c:501-502`
+  even on child rejection, dispatch the timed `0x5A` fracture/debris child, resolve placement
+  before gating, and rebuild the regression on a selectable producer with a link-sensitive case.
 - **Projectile impact spawn for non-contact retirements:** `LevelScene.DeliverShotContacts`
   and `OnRetireFootprint` cover entity contact, but `LevelWeapons.AdvanceKind15` and
   `AdvanceShots` (`src/FutureCop.View/LevelWeapons.cs:1642-1769,2167-2174`) remove shots without
