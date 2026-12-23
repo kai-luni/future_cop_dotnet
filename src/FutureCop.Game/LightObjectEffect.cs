@@ -218,6 +218,27 @@ public sealed class Kind59GlowActor
     public bool IsRetired => (Flags0F & 1) != 0;
     public bool IsFreed { get; private set; }
 
+    /// <summary>
+    /// Optional spawn table factory used by <see cref="UpdateLifecycle"/> to re-enter
+    /// <c>gSpawnObjectFromTable</c> when a delayed or periodic child spawn fires
+    /// (<c>gUpdateSpawnNodeLifecycle.c:63-75</c>).
+    /// </summary>
+    public SpawnTableFactory? SpawnFactory { get; set; }
+
+    /// <summary>
+    /// Optional view ground anchors <c>(x, z)</c> evaluated by <c>gSpawnObjectFromTable</c>'s
+    /// player-distance gate during <see cref="UpdateLifecycle"/> child re-spawns.
+    /// </summary>
+    public IReadOnlyList<(int X, int Z)>? ViewGroundAnchors { get; set; }
+
+    /// <summary>
+    /// Optional callback invoked when <see cref="UpdateLifecycle"/> spawns a child or clone
+    /// through <see cref="SpawnFactory"/> (<c>gUpdateSpawnNodeLifecycle.c:63-75</c>), receiving
+    /// the spawned objects (root first, then any recursive child chain) and the <c>gStepSpawnNodeTimers</c>
+    /// result flag (<c>1</c> for periodic self-respawn, <c>0</c> for delayed child spawn).
+    /// </summary>
+    public Action<IReadOnlyList<SpawnedTableObject>, int>? OnLifecycleSpawned { get; set; }
+
     /// <summary>Packed <c>lw 0x78</c> word passed as <c>color0</c> to <c>gEmitGouraudDisc</c> / <c>gEmitRayBurst</c> (R/G/B in bytes 1..3).</summary>
     public uint Color0Word => ((uint)ColourValues[0] << 8) | ((uint)ColourValues[1] << 16) | ((uint)ColourValues[2] << 24);
 
@@ -479,7 +500,9 @@ public sealed class Kind59GlowActor
     /// </summary>
     public bool UpdateLifecycle(int dt, PeriodicParticlePoolState? poolState = null)
     {
+        poolState ??= SpawnFactory?.ParticlePoolState;
         byte spawnFlag = 0;
+        int stepResult = 0;
         if ((Flags0F & 1) == 0)
         {
             if ((Flags0F & 8) != 0 && (Unk07 == -1 || Unk04 <= 0))
@@ -512,7 +535,10 @@ public sealed class Kind59GlowActor
             if ((Flags0F & 4) != 0 && spawnFlag == 0)
             {
                 if (OnMessage(1, poolState) != 1)
+                {
                     spawnFlag = Column;
+                    stepResult = 1;
+                }
                 Flags0F &= unchecked((byte)~4);
             }
 
@@ -548,12 +574,82 @@ public sealed class Kind59GlowActor
                 if (Unk0C <= 0)
                     OnMessage(8, poolState);
             }
+
+            // gUpdateSpawnNodeLifecycle.c:63-75: re-enter gSpawnObjectFromTable when
+            // gStepSpawnNodeTimers sets flag != 0 (delayed child Unk06 or periodic Column).
+            if (spawnFlag != 0 && SpawnFactory is { } factory)
+                RespawnFromTable(factory, spawnFlag, stepResult);
         }
 
         if ((Flags0F & 1) != 0 && (Unk07 >= 0 || Unk04 > 0))
             Flags0F = (byte)((Flags0F & ~1) | 8);
 
         return (Flags0F & 1) != 0;
+    }
+
+    /// <summary>
+    /// Port of <c>gUpdateSpawnNodeLifecycle.c:63-75</c>: re-enters <c>gSpawnObjectFromTable</c>
+    /// through <see cref="SpawnTableFactory.SpawnTypeAtOwner"/> when <c>gStepSpawnNodeTimers</c>
+    /// sets <paramref name="spawnFlag"/> (<see cref="Unk06"/> on delayed/final child spawn with
+    /// <paramref name="stepResult"/> = 0, or <see cref="Column"/> on periodic repeat with
+    /// <paramref name="stepResult"/> = 1), forwards <see cref="Unk18"/> to the spawned root node,
+    /// and clamps periodic clones (<c>stepResult != 0</c>) to single-shot lifetime.
+    /// </summary>
+    private void RespawnFromTable(SpawnTableFactory factory, byte spawnFlag, int stepResult)
+    {
+        var created = new List<SpawnedTableObject>();
+        (int X, int Y, int Z)? ownerPos = HasOwner
+            ? (OwnerBlock[9], OwnerBlock[10], OwnerBlock[11])
+            : null;
+        (int X, int Y, int Z) spawnPos = ownerPos ?? (Matrix[9], Matrix[10], Matrix[11]);
+        int[]? ownerBasis = HasOwner ? OwnerBlock[..9] : null;
+        var anchors = ViewGroundAnchors ?? Array.Empty<(int X, int Z)>();
+        int row = (Flags10 >> 1) & 1;                                      // gUpdateSpawnNodeLifecycle.c:64
+
+        var outcome = factory.SpawnTypeAtOwner(spawnFlag, row, spawnPos, anchors, created,
+            ownerPos, ownerBasis);
+        if (!SpawnTableFactory.IsCreated(outcome) || created.Count == 0)
+            return;
+
+        for (int i = 0; i < created.Count; i++)
+        {
+            if (created[i].GlowActor is { } glow)
+            {
+                glow.SpawnFactory ??= factory;
+                glow.ViewGroundAnchors ??= ViewGroundAnchors;
+                glow.OnLifecycleSpawned ??= OnLifecycleSpawned;
+            }
+        }
+
+        // gUpdateSpawnNodeLifecycle.c:65-75: apply post-spawn child adjustments to the root
+        // object returned by gSpawnObjectFromTable (created[0]).
+        var root = created[0];
+        if (root.GlowActor is { } childGlow)
+        {
+            childGlow.Unk18 = Unk18;                                       // :67
+            if ((stepResult & 0xFF) != 0)                                  // :68-74
+            {
+                childGlow.Unk07 = -1;
+                childGlow.Unk04 = -1;
+                childGlow.IntervalTicks = 0;
+                childGlow.Flags0F |= 2;
+                childGlow.Flags1A &= 0xF7FF;
+            }
+        }
+        if (root.PeriodicEmitter is { } childEmitter)
+        {
+            childEmitter.Unk18 = Unk18;                                    // :67
+            if ((stepResult & 0xFF) != 0)                                  // :68-74
+            {
+                childEmitter.Unk07 = -1;
+                childEmitter.Unk04 = -1;
+                childEmitter.IntervalTicks = 0;
+                childEmitter.Flags0F |= 2;
+                childEmitter.Flags1A &= 0xF7FF;
+            }
+        }
+
+        OnLifecycleSpawned?.Invoke(created, stepResult);
     }
 
     /// <summary>
