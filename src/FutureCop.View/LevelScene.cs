@@ -275,10 +275,16 @@ public sealed partial class LevelScene
     /// (<c>obj+0xE0</c>) is an argument because the port has no anim-flag field.
     /// </summary>
     /// <remarks>
-    /// The handler is the type-80 object class (<c>EntityTypeDispatch.ResolveHandler</c>), and the
-    /// port has no producer for its messages: a type-80 Cact/Csac record is spawned as a generic
-    /// <see cref="SpawnedCsacUnit"/> and never runs func_80039C58, so shipped gameplay cannot set the
-    /// global yet. This entry point is the message path the handler will call.
+    /// The handler is the type-80 object class (<c>EntityTypeDispatch.ResolveHandler</c>). The retail
+    /// binary does contain its take/drop writer, but func_80039C58 reaches <c>D_8009F9A0</c> only
+    /// gp-relatively (<c>0x78C($gp)</c> with <c>$gp = 0x8009F214</c> set at 0x8009659C; take
+    /// <c>sw $s0</c> at 0x80039D7C, drops <c>sw $zero</c> at 0x80039E38/0x80039E54), so a symbol-name
+    /// grep of asm/us/main.s sees just the init clear <c>sw $zero</c> at 0x80024B1C and undercounts
+    /// the stores. No shipped Cact/Csac/tACT record carries type 80, so retail gameplay never runs
+    /// the take and the global stays at its init-cleared zero; the port accordingly wires no
+    /// producer (a type-80 record would spawn as a generic <see cref="SpawnedCsacUnit"/> and never
+    /// run func_80039C58). This entry point is the message path the handler would call; the focus
+    /// tests set the global through it directly.
     /// </remarks>
     public void SetCameraOverrideFocus(int message, LiveEntity self, uint animFlags = 0)
     {
