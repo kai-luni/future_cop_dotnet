@@ -20,21 +20,62 @@ public sealed class DebrisFragmentPool
     /// </summary>
     public const int Capacity = Budget - 1;
 
+    private readonly DebrisFragment[] _nodes = new DebrisFragment[Budget];
+    private readonly int[] _next = new int[Budget];
+
+    /// <summary>Index representation of the mission-boot pool: 199 links, leaving node 199 as sentinel
+    /// (<c>gInitDebrisFragmentPool.c:54-69</c>; <c>gPopFragmentFreeList.c:32-45</c>).
+    /// The managed pool does not model the C allocator, tag, raw zero-fill, or allocation failure.</summary>
+    public DebrisFragmentPool()
+    {
+        for (int i = 0; i < Budget; i++)
+        {
+            _nodes[i] = new DebrisFragment(i);
+            _next[i] = i < Capacity ? i + 1 : -1;
+        }
+    }
+
+    /// <summary>Index of the allocation head, <c>D_8009F79C</c>.</summary>
+    public int AllocationHeadIndex => 0;
+    /// <summary>Index of the free-list head, <c>D_8009F798</c>.</summary>
+    public int FreeHeadIndex { get; private set; }
+    /// <summary>The next pointer at <c>+0x48</c>, as a pool index; -1 represents null.</summary>
+    public int NextFreeIndex(int index) => _next[index];
+
     /// <summary><c>D_8009F9DC</c>: fragments currently owned by an entity.</summary>
     public int LiveCount { get; internal set; }
+
+    internal DebrisFragment? Pop()
+    {
+        int next = _next[FreeHeadIndex];
+        if (next < 0) return null;
+        int index = FreeHeadIndex;
+        FreeHeadIndex = next;
+        return _nodes[index];
+    }
+
+    // gFreeDebrisFragment.c:55-61: caller unlinks first, then prepends to the free list.
+    internal void Push(DebrisFragment fragment)
+    {
+        _next[fragment.PoolIndex] = FreeHeadIndex;
+        FreeHeadIndex = fragment.PoolIndex;
+    }
 }
 
 /// <summary>One 0x58-byte polygon fragment of a <see cref="MeshFractureEntity"/> (<c>gSpawnMeshFractureDebris.c:71-88</c>).</summary>
 public sealed class DebrisFragment
 {
+    internal DebrisFragment(int poolIndex) => PoolIndex = poolIndex;
+    /// <summary>Position within the allocation at stride 0x58.</summary>
+    public int PoolIndex { get; }
     /// <summary>+0x00..+0x1F: the four corners, relative to the polygon centre (type 3 leaves the fourth unused).</summary>
     public Vertex[] Corners { get; } = new Vertex[4];
     /// <summary>+0x28 (low seven bits): 3 for a triangle, 4 for a quad.</summary>
-    public int Type { get; init; }
+    public int Type { get; internal set; }
     /// <summary>+0x29: the polygon's loaded flag byte.</summary>
-    public byte Flags { get; init; }
+    public byte Flags { get; internal set; }
     /// <summary>+0x2A: byte offset of the polygon's texture record.</summary>
-    public ushort TextureOffset { get; init; }
+    public ushort TextureOffset { get; internal set; }
     /// <summary>+0x2C / +0x2E: rotation angles, advanced by <see cref="SpinA"/> / <see cref="SpinB"/>.</summary>
     public short AngleA { get; set; }
     /// <inheritdoc cref="AngleA"/>
@@ -238,8 +279,9 @@ public sealed class MeshFractureEntity
             var polygon = model.Polygons[cursor];
             int type = polygon.PrimitiveType;
             if ((uint)(type - 3) >= 2) continue;                                               // :389
-            if (_pool.LiveCount >= DebrisFragmentPool.Capacity) break;                         // :390-393
-            AddFragment(polygon, type, verts);
+            var fragment = _pool.Pop();                                                       // :390-393
+            if (fragment is null) break;
+            AddFragment(fragment, polygon, type, verts);
         }
 
         Unk0C = 0;                                                                             // :507
@@ -287,14 +329,13 @@ public sealed class MeshFractureEntity
     }
 
     // gSpawnMeshFractureDebris.c:413-487 for one polygon.
-    private void AddFragment(Polygon polygon, int type, List<Vertex> verts)
+    private void AddFragment(DebrisFragment fragment, Polygon polygon, int type, List<Vertex> verts)
     {
-        var fragment = new DebrisFragment
-        {
-            Type = type,
-            Flags = ModelRender.RewriteFlags(polygon.Flags0),
-            TextureOffset = polygon.TextureOffset,
-        };
+        fragment.Type = type;
+        fragment.Flags = ModelRender.RewriteFlags(polygon.Flags0);
+        fragment.TextureOffset = polygon.TextureOffset;
+        fragment.AngleA = 0;
+        fragment.AngleB = 0;
         var corners = fragment.Corners;
         corners[0] = Rotate(verts[polygon.V0]);                                                // :416-432
         corners[1] = Rotate(verts[polygon.V1]);
@@ -450,6 +491,7 @@ public sealed class MeshFractureEntity
             {
                 _pool.LiveCount--;
                 Fragments.Remove(node);
+                _pool.Push(node.Value);
                 if (Fragments.Count == 0) Flags0F |= 1;
             }
             node = next;
@@ -459,8 +501,12 @@ public sealed class MeshFractureEntity
     /// <summary>Message 10 (<c>gHandleDebrisObjectMessage.c:129-139</c>): returns every fragment to the pool.</summary>
     public void Release()
     {
-        _pool.LiveCount -= Fragments.Count;
-        Fragments.Clear();
+        while (Fragments.First is { } node)
+        {
+            _pool.LiveCount--;
+            Fragments.RemoveFirst();
+            _pool.Push(node.Value);
+        }
     }
 
     private static short S16(byte[] p, int offset) => BinaryPrimitives.ReadInt16LittleEndian(p.AsSpan(offset));
