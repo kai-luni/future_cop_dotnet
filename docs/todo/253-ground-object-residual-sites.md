@@ -1,4 +1,4 @@
-Status: OPEN — pkg 1225 delivered (pkg/1225; task/1225-253); the Open items below stay open.
+Status: OPEN — pkg 1226 delivered (pkg/1226; task/1226-253: type-12 base-damage arm); the Open items below stay open.
 
 ## Problem
 

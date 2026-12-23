@@ -6,7 +6,7 @@ namespace FutureCop.Assets.Tests;
 /// <summary>
 /// The launcher's composite scale (tools/FcMainMenu Program.cs <c>MenuWindow.Present</c>): the boot
 /// movie and the menu draw into the 640x480 pixmap and XRender stretches it over the current window,
-/// so a resize during playback has to reach the frame being presented. Todo 287.
+/// so a resize during playback has to reach the frame being presented.
 /// </summary>
 public class BootMovieRescaleTests
 {
@@ -98,7 +98,7 @@ public class BootMovieRescaleTests
 /// The drain decision of the boot-movie resize pump (tools/FcMainMenu Program.cs
 /// <c>MenuWindow.PumpResize</c>, whose event-kind filter is <see cref="ResizePump"/>): ConfigureNotify
 /// (22) and Expose (12) leave the X queue, any other event stops the drain and stays queued for
-/// TakeSkipKeyPress and Pump. Todo 287 residual: automated coverage of the pump's filter, without a
+/// TakeSkipKeyPress and Pump. Residual: automated coverage of the pump's filter, without a
 /// live display.
 /// </summary>
 public class BootMovieRescalePumpTests

@@ -1,4 +1,4 @@
-Status: OPEN — pkg 1225 delivered (pkg/1225; task/1225-127); the Open items below stay open.
+Status: OPEN — pkg 1226 delivered (pkg/1226; task/1226-127: rival-player projectile contact and PlayerUnit lock motion); the Open items below stay open.
 
 ## Problem
 

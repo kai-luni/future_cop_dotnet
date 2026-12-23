@@ -1621,7 +1621,7 @@ public sealed class CsacUnitSpawner
             // Csac record sets the bit (todo 231 census), so the probe stays null here: a bit-set
             // Csac base would still be rejected, a latent gap. Wiring it needs a spawner probe
             // property plus the LevelScene spawner construction (outside todo 231's file scope;
-            // docs/todo/184-purchase-pad-orientation.md records the same gap for the direct arm).
+            // the same gap remains for the direct arm).
             && LinkedTurretPlacement.Create(slot.Record, resolveModel, surfaceHeight, AttackTable,
                 probeGround: null) is { } placement)
         {

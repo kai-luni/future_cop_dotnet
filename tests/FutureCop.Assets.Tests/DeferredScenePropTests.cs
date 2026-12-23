@@ -438,7 +438,7 @@ public sealed class DeferredScenePropTests
     }
 
     /// <summary>
-    /// TODO 184 numeric oracle: pins the CONFT model-62 nodes named in the todo (P1 pair 196/197 at
+    /// Purchase-pad orientation numeric oracle: pins the CONFT model-62 nodes (P1 pair 196/197 at
     /// yaw 0x400 and P2 pair 352/353 at yaw 0xC00) through the real <see cref="LevelScene.Render"/>
     /// composition path (<see cref="SceneProp.Basis"/> -&gt; <see cref="ScriptRender.Compose"/> -&gt;
     /// <see cref="Gte.Load"/> -&gt; <see cref="Gte.TransformWorld"/> / <see cref="ModelRender.Project"/>)

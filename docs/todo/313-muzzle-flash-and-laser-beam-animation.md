@@ -1,4 +1,4 @@
-Status: OPEN — pkg 1225 delivered (pkg/1225; task/1225-313b); the Open items below stay open.
+Status: OPEN — pkg 1226 delivered (pkg/1226; task/1226-313: kind-0x59 child re-spawn); the Open items below stay open.
 
 ## Problem
 

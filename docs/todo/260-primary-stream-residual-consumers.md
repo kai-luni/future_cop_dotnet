@@ -1,4 +1,4 @@
-Status: OPEN — pkg 1225 delivered (pkg/1225; task/1225-260b); the Open items below stay open.
+Status: OPEN — pkg 1226 delivered (pkg/1226; task/1226-260: dome lobe arc colour drain); the Open items below stay open.
 
 ## Problem
 

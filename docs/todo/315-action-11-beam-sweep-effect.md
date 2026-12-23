@@ -1,4 +1,4 @@
-Status: OPEN — pkg 1225 delivered (pkg/1225; task/1225-315); the Open items below stay open.
+Status: OPEN — pkg 1226 delivered (pkg/1226; task/1226-315: ground-marker link-colour fallback); the Open items below stay open.
 
 ## Problem
 

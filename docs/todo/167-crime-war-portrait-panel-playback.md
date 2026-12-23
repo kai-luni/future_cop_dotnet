@@ -1,4 +1,4 @@
-Status: OPEN — pkg 1225 delivered (pkg/1225; task/1225-167); the Open items below stay open.
+Status: OPEN — pkg 1226 delivered (pkg/1226; task/1226-167: VAGM repositioned read); the Open items below stay open.
 
 ## Status (2026-12-21, base cd239d69c22711c6c4d7119d9b3da73d3b042e10, task/1225-167)
 
