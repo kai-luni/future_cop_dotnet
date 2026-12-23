@@ -3,6 +3,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using FutureCop.Assets;
 using FutureCop.Game.Mech;
 
 namespace FcMainMenu;
@@ -56,6 +57,9 @@ public sealed class TvLevelControl
     private PadButtons _menuRepeatBlocked;
     private long _menuRepeatAt;
     private TvKeyAction _pendingMenuAction;
+    // The gamepad poll the pacing boundary's mapped-pad adapter performed, captured so the timer
+    // tick's own input poll is the boundary's poll (one evdev poll per tick, as before).
+    private GamepadPollResult? _pacingPadPoll;
 
     /// <param name="clock">Monotonic timestamp source; default <see cref="Stopwatch.GetTimestamp"/>.</param>
     /// <param name="frequency">Timestamp units per second; default <see cref="Stopwatch.Frequency"/>.</param>
@@ -70,6 +74,28 @@ public sealed class TvLevelControl
         _gamepad = gamepad;
         _log = log;
         _lastTick = _clock();
+        // The TV host loop is timer-driven, so the NUI timer repeats the input poll that retail's
+        // gWaitForInteractiveFrameTicks do-while repeats internally (func_80027E68,
+        // gWaitForInteractiveFrameTicks.c:42-47): each front-end timer tick runs one poll iteration
+        // of the boundary through Flow.PollInteractiveFrameTick (Tick below). The game clock is
+        // this control's injected clock projected onto the retail 300 ticks/s clock
+        // (RetailClock.TicksPerSecond); the mapped-pad poll is the evdev gamepad poll. The scene
+        // runs the game frame loop instead, which has its own timing, so only front-end ticks poll
+        // the boundary.
+        long pacingEpoch = _clock();
+        Flow.UseInteractiveFramePacing(() => RetailPacingTicks(pacingEpoch),
+            () => _pacingPadPoll = PollGamepad());
+    }
+
+    /// <summary>
+    /// Retail clock ticks (300/s, RetailClock.TicksPerSecond) since <paramref name="epoch"/> on the
+    /// injected clock, in signed 32-bit like gGameClock (D_8009FA60).
+    /// </summary>
+    private int RetailPacingTicks(long epoch)
+    {
+        long delta = _clock() - epoch;
+        return (int)(delta / _frequency * RetailClock.TicksPerSecond
+            + delta % _frequency * RetailClock.TicksPerSecond / _frequency);
     }
 
     /// <summary>False after an unexpected native adapter exception disabled native input for this run.</summary>
@@ -189,7 +215,14 @@ public sealed class TvLevelControl
         _lastTick = now;
         LastAdvanceSeconds = 0;
 
-        GamepadPollResult gamepadPoll = PollGamepad();
+        // One poll iteration of the retail interactive-frame wait on front-end ticks
+        // (gWaitForInteractiveFrameTicks, func_80027E68): the NUI timer repeats the poll that
+        // retail's do-while repeats internally, and the boundary publishes the frame time on every
+        // poll plus the capped delta with the full-tick base update once five retail ticks passed.
+        if (Flow.Screen != MenuScreen.Scene)
+            Flow.PollInteractiveFrameTick();
+        GamepadPollResult gamepadPoll = _pacingPadPoll ?? PollGamepad();
+        _pacingPadPoll = null;
         UpdateNativeActive();
 
         if (Flow.Screen != MenuScreen.Scene)
