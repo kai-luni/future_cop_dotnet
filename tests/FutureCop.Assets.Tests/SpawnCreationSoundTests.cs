@@ -161,6 +161,20 @@ public sealed class SpawnCreationSoundTests
     }
 
     [Fact]
+    public void MinimumWordAnchorPlaysOneNonPositionalCueThroughTheWrappedLength()
+    {
+        // gSpawnObjectFromTable.c:457-469 measures anchor - player with gApproxVectorLength
+        // and compares the signed return with 0x1FFFF (:468-471). The PS1 negu wraps
+        // int.MinValue (asm/us/main.s:12098-12110), so the anchor (int.MinValue,0,0) against
+        // a player at zero yields -536870912, which passes the signed <= 0x1FFFF gate and
+        // plays exactly one non-positional cue with no positional call. The positive 0x20000
+        // out-of-range control stays silent in SinglePlayerNonPositionalIsGatedAt0x1FFFF.
+        var (non, pos) = Run(0x64, 0x10, (int.MinValue, 0, 0), 1, (0, 0, 0), null);
+        Assert.Equal(new[] { (0x10, 0) }, non);
+        Assert.Empty(pos);
+    }
+
+    [Fact]
     public void TwoPlayerNonPositionalOnlyPlaysWhenTheFirstPlayerIsStrictlyNearer()
     {
         // :449-455 (asm 8003F078-8003F0A8): dist < dist2 first; then P1 within range, else P2

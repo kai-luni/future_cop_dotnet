@@ -96,9 +96,32 @@ public sealed class EnemyMathTests
     [InlineData(new[] { 0x10000, 0, 0 }, 0x10000)]
     [InlineData(new[] { 0x10000, 0x10000, 0x10000 }, 0x18000)]
     [InlineData(new[] { -0x400, 0x200, 0x80 }, 0x4A0)]
+    [InlineData(new[] { 12, -20, 100 }, 108)]
+    [InlineData(new[] { 1, 2, 3 }, 3)]
     public void ApproxVectorLength_MatchesSortAndQuarter(int[] v, int expected)
     {
         Assert.Equal(expected, EnemyMath.ApproxVectorLength(v));
+    }
+
+    [Fact]
+    public void ApproxVectorLength_MinimumWordWrapsLikeTheMipsNegu()
+    {
+        // gApproxVectorLength.c:37-48 negates with `if (a < 0) a = -a`, which the retail
+        // listing asm/us/main.s:12098-12110 lowers to negu: negu(0x80000000) wraps back to
+        // 0x80000000 instead of throwing like Math.Abs(int). The signed slt swaps
+        // (main.s:12112-12131) then sort the wrapped word below zero, addu wraps b + c and
+        // sra is arithmetic (main.s:12132-12133), so each axis permutation returns
+        // 0 + (int.MinValue >> 2) = -536870912 and leaves the input untouched. Checked
+        // against the unchanged decomp unit under qemu-mipsel (tests/host toolchain) and
+        // the same C compiled with -fwrapv.
+        foreach (int axis in new[] { 0, 1, 2 })
+        {
+            int[] v = new int[3];
+            v[axis] = int.MinValue;
+            int[] before = (int[])v.Clone();
+            Assert.Equal(-536870912, EnemyMath.ApproxVectorLength(v));
+            Assert.Equal(before, v);
+        }
     }
 
 
