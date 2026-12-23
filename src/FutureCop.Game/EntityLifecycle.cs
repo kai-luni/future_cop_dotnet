@@ -154,9 +154,11 @@ public abstract class LiveEntity
     public byte Word21 { get; set; }
 
     /// <summary>
-    /// obj+0x23: the radar blip kind gDrawMapRadarBlips reads (gDrawMapRadarBlips.c:44), seeded from
-    /// tACT +0x1E by gInitEntityBase (8002A5F4.c:132) and written by the 0x3E arm of the entry pass
-    /// (8004CECC.c:111-113).
+    /// obj+0x23: the radar blip kind byte. Both retail radar walks read it live: the production HUD
+    /// walk func_8004EDC8 (gDrawTargetMarkers.c:73, asm main.s:73933) gates on it and forwards it to
+    /// func_8005B088, and the map-screen walk func_8004ED18 (gDrawMapRadarBlips.c:44) gates on it
+    /// before func_80065834. Seeded from tACT +0x1E by gInitEntityBase (8002A5F4.c:132) and written
+    /// by the 0x3E arm of the entry pass (8004CECC.c:111-113).
     /// </summary>
     public byte Word23 { get; set; }
 
