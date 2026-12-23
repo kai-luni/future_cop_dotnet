@@ -6,7 +6,7 @@ namespace FutureCop.Assets.Tests;
 /// <summary>
 /// The launcher's composite scale (tools/FcMainMenu Program.cs <c>MenuWindow.Present</c>): the boot
 /// movie and the menu draw into the 640x480 pixmap and XRender stretches it over the current window,
-/// so a resize during playback has to reach the frame being presented. Todo 287.
+/// so a resize during playback has to reach the frame being presented.
 /// </summary>
 public class BootMovieRescaleTests
 {
@@ -91,5 +91,115 @@ public class BootMovieRescaleTests
         Assert.Equal(duringMovie, menuAfterwards);
         Assert.Equal((int)(((long)FrameWidth << 16) / 1600), duringMovie.ScaleX);
         Assert.Equal("bilinear", duringMovie.Filter);
+    }
+}
+
+/// <summary>
+/// The drain decision of the boot-movie resize pump (tools/FcMainMenu Program.cs
+/// <c>MenuWindow.PumpResize</c>, whose event-kind filter is <see cref="ResizePump"/>): ConfigureNotify
+/// (22) and Expose (12) leave the X queue, any other event stops the drain and stays queued for
+/// TakeSkipKeyPress and Pump. Residual: automated coverage of the pump's filter, without a
+/// live display.
+/// </summary>
+public class BootMovieRescalePumpTests
+{
+    /// <summary>X event kind KeyPress (2): a skip-key event, must never be drained by the resize pump.</summary>
+    private const int KeyPress = 2;
+
+    /// <summary>
+    /// Mirrors Program.cs <c>MenuWindow.PumpResize</c>: while the queue has a head event the pump
+    /// decides; a drained event leaves the queue, any other event stops the drain and stays queued.
+    /// Returns the drained kinds in order and the kinds left queued, in order.
+    /// </summary>
+    private static (List<int> Drained, List<int> Queued) RunPump(ResizePump pump, params int[] pending)
+    {
+        var queue = new List<int>(pending);
+        var drained = new List<int>();
+        while (queue.Count > 0 && pump.Next(queue[0]))
+        {
+            drained.Add(queue[0]);
+            queue.RemoveAt(0);
+        }
+        return (drained, queue);
+    }
+
+    [Fact]
+    public void ConfigureNotifyIsDrainedAndFlagsAResize()
+    {
+        Assert.Equal(22, ResizePump.ConfigureNotify);
+        Assert.Equal(12, ResizePump.Expose);
+
+        var pump = new ResizePump();
+        (List<int> drained, List<int> queued) = RunPump(pump, ResizePump.ConfigureNotify);
+
+        Assert.Equal(new List<int> { ResizePump.ConfigureNotify }, drained);
+        Assert.Equal(0, queued.Count);
+        Assert.Equal(1, pump.DrainedCount);
+        Assert.True(pump.ResizeSeen);
+    }
+
+    [Fact]
+    public void ExposeIsDrainedWithoutTheResizeFlag()
+    {
+        var pump = new ResizePump();
+        (List<int> drained, List<int> queued) = RunPump(pump, ResizePump.Expose);
+
+        Assert.Equal(new List<int> { ResizePump.Expose }, drained);
+        Assert.Equal(0, queued.Count);
+        Assert.Equal(1, pump.DrainedCount);
+        Assert.False(pump.ResizeSeen);
+    }
+
+    [Fact]
+    public void AKeyPressStopsTheDrainAndStaysQueued()
+    {
+        // A resize, then a key press, then an expose: the pump drains the resize, stops at the key
+        // press (TakeSkipKeyPress and Pump still see it) and never reaches the expose behind it.
+        var pump = new ResizePump();
+        (List<int> drained, List<int> queued) =
+            RunPump(pump, ResizePump.ConfigureNotify, KeyPress, ResizePump.Expose);
+
+        Assert.Equal(new List<int> { ResizePump.ConfigureNotify }, drained);
+        Assert.Equal(new List<int> { KeyPress, ResizePump.Expose }, queued);
+        Assert.Equal(1, pump.DrainedCount);
+        Assert.True(pump.ResizeSeen);
+    }
+
+    [Fact]
+    public void AnEmptyQueueDrainsNothing()
+    {
+        var pump = new ResizePump();
+        (List<int> drained, List<int> queued) = RunPump(pump);
+
+        Assert.Equal(0, drained.Count);
+        Assert.Equal(0, queued.Count);
+        Assert.Equal(0, pump.DrainedCount);
+        Assert.False(pump.ResizeSeen);
+    }
+
+    [Fact]
+    public void SeveralDrainedEventsLeaveTheQueueInOrder()
+    {
+        // ConfigureNotify, Expose, ConfigureNotify all drain in queue order, and the resize is
+        // reported once seen; expose-only runs drain without flagging a resize.
+        var pump = new ResizePump();
+        (List<int> drained, List<int> queued) = RunPump(pump,
+            ResizePump.ConfigureNotify, ResizePump.Expose, ResizePump.ConfigureNotify);
+
+        Assert.Equal(new List<int>
+        {
+            ResizePump.ConfigureNotify, ResizePump.Expose, ResizePump.ConfigureNotify
+        }, drained);
+        Assert.Equal(0, queued.Count);
+        Assert.Equal(3, pump.DrainedCount);
+        Assert.True(pump.ResizeSeen);
+
+        var exposeOnly = new ResizePump();
+        (List<int> exposeDrained, List<int> exposeQueued) =
+            RunPump(exposeOnly, ResizePump.Expose, ResizePump.Expose);
+        Assert.Equal(new List<int> { ResizePump.Expose, ResizePump.Expose }, exposeDrained);
+        Assert.Equal(0, exposeQueued.Count);
+        Assert.Equal(2, exposeOnly.DrainedCount);
+        Assert.False(exposeOnly.ResizeSeen);
     }
 }

@@ -72,8 +72,11 @@ public sealed class LightObjectEffect
     public int Unk82 { get; }
     /// <summary>dest-&gt;unk94 = src-&gt;unk48.</summary>
     public int Unk94 { get; }
+    /// <summary>gInitObjectLightColorSteps.c:40-64: signed 12-bit colour rates.</summary>
+    public (short R, short G, short B) ColourSteps { get; }
+    private readonly (byte R, byte G, byte B) _colourTarget;
 
-    /// <summary>gCreateLightObject.c:49-77: the field copies from the source record.</summary>
+    /// <summary>gCreateLightObject.c:113-147: the field copies from the source record.</summary>
     public LightObjectEffect(SpawnTableRecord source)
     {
         ArgumentNullException.ThrowIfNull(source);
@@ -93,6 +96,60 @@ public sealed class LightObjectEffect
         Unk80 = U16(p, 0x54);
         Unk82 = U16(p, 0x3E);
         Unk94 = U16(p, 0x48);
+        _colourTarget = (p[0x45], p[0x46], p[0x47]);
+        int count = unchecked((short)Unk94);
+        if (count >= 16)
+        {
+            if ((KindWord & 0x100) != 0)
+            {
+                short rate = unchecked((short)(((Red + Green + Blue) << 12) / count));
+                ColourSteps = (rate, rate, rate);
+            }
+            else
+                ColourSteps = (unchecked((short)(((_colourTarget.R - Red) << 12) / count)),
+                    unchecked((short)(((_colourTarget.G - Green) << 12) / count)),
+                    unchecked((short)(((_colourTarget.B - Blue) << 12) / count)));
+        }
+    }
+
+    /// <summary>
+    /// gUpdateObjectLights.c:84-95 and gStepObjectLightColor.c:28-56 or
+    /// gDrainObjectLightColor.c:37-64, applied to the allocated inner node colour bytes.
+    /// </summary>
+    public (byte R, byte G, byte B) StepColour(byte red, byte green, byte blue, int dt)
+    {
+        if (unchecked((short)Unk94) <= 0 || (KindWord & 0x30) == 0)
+            return (red, green, blue);
+        int x = unchecked(ColourSteps.R * dt) >> 8;
+        if ((KindWord & 0x100) != 0)
+        {
+            if (red == 0) return (red, green, blue);
+            int amount = x;
+            if (blue != 0)
+            {
+                if (blue >= amount) return (red, green, unchecked((byte)(blue - amount)));
+                amount -= blue;
+                blue = 0;
+            }
+            if (green != 0)
+            {
+                if (green >= amount) return (red, unchecked((byte)(green - amount)), blue);
+                amount -= green;
+                green = 0;
+            }
+            red = red < amount ? (byte)0 : unchecked((byte)(red - amount));
+            return (red, green, blue);
+        }
+        return (StepChannel(red, _colourTarget.R, x),
+            StepChannel(green, _colourTarget.G, unchecked(ColourSteps.G * dt) >> 8),
+            StepChannel(blue, _colourTarget.B, unchecked(ColourSteps.B * dt) >> 8));
+    }
+
+    private static byte StepChannel(byte value, byte target, int delta)
+    {
+        int next = unchecked(value + delta);
+        if (delta > 0 && next >= target || delta < 0 && next <= target) return target;
+        return delta == 0 ? value : unchecked((byte)next);
     }
 
     /// <summary>
@@ -217,6 +274,38 @@ public sealed class Kind59GlowActor
     public bool OwnerRetired { get; private set; }
     public bool IsRetired => (Flags0F & 1) != 0;
     public bool IsFreed { get; private set; }
+
+    /// <summary>
+    /// Optional spawn table factory used by <see cref="UpdateLifecycle"/> to re-enter
+    /// <c>gSpawnObjectFromTable</c> when a delayed or periodic child spawn fires
+    /// (<c>gUpdateSpawnNodeLifecycle.c:63-75</c>).
+    /// </summary>
+    public SpawnTableFactory? SpawnFactory { get; set; }
+
+    /// <summary>
+    /// Optional view ground anchors <c>(x, z)</c> evaluated by <c>gSpawnObjectFromTable</c>'s
+    /// player-distance gate during <see cref="UpdateLifecycle"/> child re-spawns.
+    /// </summary>
+    public IReadOnlyList<(int X, int Z)>? ViewGroundAnchors { get; set; }
+
+    /// <summary>Live view anchors for the lifecycle distance gate.</summary>
+    public Func<IReadOnlyList<(int X, int Z)>>? ViewGroundAnchorProvider { get; set; }
+
+    internal (int X, int Y, int Z) SpawnAnchorPosition { get; set; }
+    internal int[]? SpawnAnchorBasis { get; set; }
+    internal short? SpawnAnchorScale { get; set; }
+    internal PeriodicPlacementAnchor? SpawnPlacementAnchor { get; set; }
+    /// <summary><c>object-&gt;unk1C</c> (<c>gSpawnObjectFromTable.c:353</c>) when the request carried the owner's instance.</summary>
+    internal SpawnAnchorNode? SpawnAnchorNode { get; set; }
+    internal SpawnTableRecord? SpawnRecord { get; set; }
+
+    /// <summary>
+    /// Optional callback invoked when <see cref="UpdateLifecycle"/> spawns a child or clone
+    /// through <see cref="SpawnFactory"/> (<c>gUpdateSpawnNodeLifecycle.c:63-75</c>), receiving
+    /// the spawned objects (root first, then any recursive child chain) and the <c>gStepSpawnNodeTimers</c>
+    /// result flag (<c>1</c> for periodic self-respawn, <c>0</c> for delayed child spawn).
+    /// </summary>
+    public Action<IReadOnlyList<SpawnedTableObject>, int>? OnLifecycleSpawned { get; set; }
 
     /// <summary>Packed <c>lw 0x78</c> word passed as <c>color0</c> to <c>gEmitGouraudDisc</c> / <c>gEmitRayBurst</c> (R/G/B in bytes 1..3).</summary>
     public uint Color0Word => ((uint)ColourValues[0] << 8) | ((uint)ColourValues[1] << 16) | ((uint)ColourValues[2] << 24);
@@ -479,7 +568,9 @@ public sealed class Kind59GlowActor
     /// </summary>
     public bool UpdateLifecycle(int dt, PeriodicParticlePoolState? poolState = null)
     {
+        poolState ??= SpawnFactory?.ParticlePoolState;
         byte spawnFlag = 0;
+        int stepResult = 0;
         if ((Flags0F & 1) == 0)
         {
             if ((Flags0F & 8) != 0 && (Unk07 == -1 || Unk04 <= 0))
@@ -512,7 +603,10 @@ public sealed class Kind59GlowActor
             if ((Flags0F & 4) != 0 && spawnFlag == 0)
             {
                 if (OnMessage(1, poolState) != 1)
+                {
                     spawnFlag = Column;
+                    stepResult = 1;
+                }
                 Flags0F &= unchecked((byte)~4);
             }
 
@@ -548,12 +642,75 @@ public sealed class Kind59GlowActor
                 if (Unk0C <= 0)
                     OnMessage(8, poolState);
             }
+
+            // gUpdateSpawnNodeLifecycle.c:63-75: re-enter gSpawnObjectFromTable when
+            // gStepSpawnNodeTimers sets flag != 0 (delayed child Unk06 or periodic Column).
+            if (spawnFlag != 0 && SpawnFactory is { } factory)
+                RespawnFromTable(factory, spawnFlag, stepResult);
         }
 
         if ((Flags0F & 1) != 0 && (Unk07 >= 0 || Unk04 > 0))
             Flags0F = (byte)((Flags0F & ~1) | 8);
 
         return (Flags0F & 1) != 0;
+    }
+
+    /// <summary>
+    /// Port of <c>gUpdateSpawnNodeLifecycle.c:63-75</c>: re-enters <c>gSpawnObjectFromTable</c>
+    /// directly with the current node as link when <c>gStepSpawnNodeTimers</c>
+    /// sets <paramref name="spawnFlag"/> (<see cref="Unk06"/> on delayed/final child spawn with
+    /// <paramref name="stepResult"/> = 0, or <see cref="Column"/> on periodic repeat with
+    /// <paramref name="stepResult"/> = 1), forwards <see cref="Unk18"/> to the spawned root node,
+    /// and clamps periodic clones (<c>stepResult != 0</c>) to single-shot lifetime.
+    /// </summary>
+    private void RespawnFromTable(SpawnTableFactory factory, byte spawnFlag, int stepResult)
+    {
+        var created = new List<SpawnedTableObject>();
+        var anchors = ViewGroundAnchorProvider?.Invoke() ?? ViewGroundAnchors ?? Array.Empty<(int X, int Z)>();
+        if (!factory.SpawnLifecycleChild(this, spawnFlag, anchors, created))
+            return;
+
+        for (int i = 0; i < created.Count; i++)
+        {
+            if (created[i].GlowActor is { } glow)
+            {
+                glow.SpawnFactory ??= factory;
+                glow.ViewGroundAnchors ??= ViewGroundAnchors;
+                glow.OnLifecycleSpawned ??= OnLifecycleSpawned;
+            }
+        }
+
+        // gUpdateSpawnNodeLifecycle.c:65-75: apply post-spawn child adjustments to the root
+        // object returned by gSpawnObjectFromTable (created[0]).
+        var root = created[0];
+        if (root.GlowActor is { } childGlow)
+        {
+            childGlow.Unk18 = Unk18;                                       // :67
+            if ((stepResult & 0xFF) != 0)                                  // :68-74
+            {
+                childGlow.Unk07 = -1;
+                childGlow.Unk04 = -1;
+                childGlow.IntervalTicks = 0;
+                childGlow.Flags0F |= 2;
+                childGlow.Flags1A &= 0xF7FF;
+            }
+        }
+        if (root.PeriodicEmitter is { } childEmitter)
+        {
+            childEmitter.Unk18 = Unk18;                                    // :67
+            if ((stepResult & 0xFF) != 0)                                  // :68-74
+            {
+                childEmitter.Unk07 = -1;
+                childEmitter.Unk04 = -1;
+                childEmitter.IntervalTicks = 0;
+                childEmitter.Flags0F |= 2;
+                childEmitter.Flags1A &= 0xF7FF;
+            }
+        }
+        // :68. The :69-75 clamp only applies to a node's clone of itself, never to a kind-0x5A child.
+        if (root.MeshFracture is { } fracture) fracture.Unk18 = Unk18;
+
+        OnLifecycleSpawned?.Invoke(created, stepResult);
     }
 
     /// <summary>

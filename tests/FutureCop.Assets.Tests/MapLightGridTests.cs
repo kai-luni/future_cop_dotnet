@@ -322,9 +322,9 @@ public sealed class MapLightGridTests
     /// spawn chain, is drawn by the environment pass through gDrawCellWindowObjects -&gt; gDrawMapCellNode
     /// (gDrawViewLayers.c:69-70) on every rendered frame while the effect lives, and draws nothing once
     /// the effect retired. The first rendered frame's eye, rotation, cell and clock are exactly the
-    /// square-draw scenario of tests/golden/map-cell-node.vectors, so the emitted packet must equal the
-    /// packet the original gDrawMapCellNode.c emits for that state (one POLY_GT4, code 0x3E, the light
-    /// colour 127/32/32, ABR 1, the Cpyr record 5 texture words). A control render without the map-cell
+    /// square-draw scenario of tests/golden/map-cell-node.vectors. Its geometry and texture are pinned
+    /// by the original gDrawMapCellNode.c; after the per-frame object-light update its colour is
+    /// 118/29/29 rather than the vector's unstepped 127/32/32. A control render without the map-cell
     /// layer shows that the packet reaches the rasterizer and changes only pixels inside its quad.
     /// </summary>
     [ConftFact]
@@ -363,9 +363,12 @@ public sealed class MapLightGridTests
         at = Array.IndexOf(golden, "cell");
         Assert.Equal(cell, Int(golden[at + 1]) + grid.Width * Int(golden[at + 2]));
         uint[] expected = golden.Skip(Array.IndexOf(golden, "out") + 1).Select(w => Convert.ToUInt32(w, 16)).ToArray();
+        // The C draw vector pins the geometry/texture. The object-light list has now also
+        // stepped the CONFT colour once: (-423,-106,-106)*5 >> 8 = (-9,-3,-3).
+        foreach (int i in new[] { 1, 4, 7, 10 }) expected[i] = 0x3E1D1D76u;
         var packet = Assert.Single(scene.MapCellNodePackets);
         Assert.Equal(expected, packet);
-        Assert.Equal(0x3E20207Fu, packet[1]);              // code 0x3E + b/g/r of the node (+0x09..+0x0B)
+        Assert.Equal(0x3E1D1D76u, packet[1]);
 
         // Control: the same frame without the map-cell layer differs only inside the quad.
         byte[] lit = (byte[])scene.Rgb.Clone();
@@ -389,12 +392,16 @@ public sealed class MapLightGridTests
         }
         Assert.True(changed > 0, "the map-cell packet changed no rendered pixels");
 
-        // Every rendered frame while the first light lives draws it (its packet stays in the pass).
+        // Every rendered frame while the first light lives carries its current colour.
         int aliveFrames = 0;
         for (int frame = 0; frame < 60 && weapons.LightObjectNodes.Contains(spawn.LightNodes![0]); frame++)
         {
             scene.Render(new LevelCamera());
-            Assert.Contains(scene.MapCellNodePackets, p => p.SequenceEqual(expected));
+            uint colour = 0x3E000000u | (uint)light.Red | ((uint)light.Green << 8) | ((uint)light.Blue << 16);
+            Assert.Contains(scene.MapCellNodePackets, p =>
+                new[] { 1, 4, 7, 10 }.All(i => p[i] == colour) &&
+                p.Where((_, i) => i is not (1 or 4 or 7 or 10)).SequenceEqual(
+                    expected.Where((_, i) => i is not (1 or 4 or 7 or 10))));
             aliveFrames++;
             scene.AdvanceSoloFrame(5, 1, 0, AnalogPad.Digital);
         }

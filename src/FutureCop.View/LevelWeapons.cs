@@ -201,19 +201,15 @@ public sealed class LevelWeapons
     public Func<IReadOnlyList<(int X, int Z)>>? ViewGroundAnchors { get; set; }
 
     /// <summary>
-    /// A kind-<c>0x5C</c> object a player spawn created: (column, X, Y, Z). The object is a node of
-    /// the effect list <c>D_800A1070[2]</c> (gSpawnObjectFromTable.c:322-324,
-    /// gPrependSpawnNodeByKind.c:41-49), which the scene ticks with gTickEffectNodes; the scene's
-    /// handler builds the node from the installed record.
+    /// Kind-<c>0x5C</c> effect node spawned into <c>D_800A1070[2]</c>: column, spawn position, the
+    /// <c>gBuildNodePlacement</c> width (<c>object-&gt;unk12</c>, <c>gSpawnObjectFromTable.c:380</c>),
+    /// the node's <c>+0x10</c> team bits (<c>res-&gt;flags</c>), and the optional owner entity passed
+    /// to <c>gSpawnTypeAtOwner</c> (<c>gWriteCellEventValue.c:58</c> -&gt; <c>gCreateModelNode.c:174-180</c>
+    /// storing owner at anchor <c>+0x04</c> with <c>+0x38 = 0</c>, stored at marker <c>+0x1C</c> by
+    /// <c>gSpawnObjectFromTable.c:352</c>; beam-impact spawns pass <c>null</c> per
+    /// <c>gSpawnBeamContactImpact.c:101</c> / <c>gSweepBeamSegments.c:325</c> and tag <c>res-&gt;flags</c>).
     /// </summary>
-    /// <summary>
-    /// Kind-<c>0x5C</c> effect node spawned by <c>gWriteCellEventValue</c>: column, spawn position,
-    /// the <c>gBuildNodePlacement</c> width (<c>object-&gt;unk12</c>, <c>gSpawnObjectFromTable.c:380</c>)
-    /// and the node's <c>+0x10</c> team bits (<c>res-&gt;flags</c>). Only the beam-impact spawns tag
-    /// them (<c>gSpawnBeamContactImpact.c:102-125</c>, <c>gSweepBeamSegments.c:327-354</c>); every
-    /// other spawn passes 0.
-    /// </summary>
-    public Action<byte, int, int, int, short, byte>? OnCellEventNode { get; set; }
+    public Action<byte, int, int, int, short, byte, LiveEntity?>? OnCellEventNode { get; set; }
 
     /// <summary>
     /// The creation-sound tail of gSpawnObjectFromTable (<c>:424-478</c>) for every object a player
@@ -766,7 +762,7 @@ public sealed class LevelWeapons
     /// order right after the matrix copy and before the damage window and the contact walk, so a
     /// lobe arc rides the same expanded radius the contact pass measures. See
     /// <see cref="DomeLobeField"/> for the per-lobe arithmetic and <see cref="AppendDomeArcs"/> for
-    /// the three-frame life of the ribbon node.
+    /// the colour-drained life of the ribbon node.
     /// </para>
     /// <para>
     /// Armed-lobe sprite, :370-376: the check block runs for every candidate that reaches it - the one
@@ -860,8 +856,8 @@ public sealed class LevelWeapons
                 // :372-374: the ribbon from the lobe point to the candidate's attached centre, which
                 // gAllocAttachedEffectNode takes from the +0x28 coord block, i.e. +0x5C - not the
                 // instance origin the facing test just measured.
-                _domeArcs.Add(new LiveDomeArc(
-                    BeamGeometry.ArmedLobeBeam(lobePoint, (coord.X, coord.Y, coord.Z), Random), 0));
+                _domeArcs.Add(
+                    BeamGeometry.ArmedLobeBeam(lobePoint, (coord.X, coord.Y, coord.Z), Random));
                 damage = candidate.DispatchType is 2 or 7 or 0x0F
                     ? (short)(block.Armed ? 1000 : ((int)(Random() & 7) == 7 ? 0x12C : 0))
                     : unchecked((short)block.Damage);
@@ -916,28 +912,26 @@ public sealed class LevelWeapons
         // zeroed by func_80010820; +0x48 is the radius the spring of :202-206 just advanced.
         _domeLobes!.Step(_fireClock, block.Radius, body.Basis, centreX, centreY, centreZ,
             DomeMeshFlags(block), Random, _createdArcs);
-        foreach (var arc in _createdArcs) _domeArcs.Add(new LiveDomeArc(arc, 0));
+        foreach (var arc in _createdArcs) _domeArcs.Add(arc);
     }
 
     /// <summary>
-    /// The per-frame life of the dome lobe ribbons, i.e. the beam node list D_8009F38C the lobes push
-    /// their gCreateRibbonBeam node onto. gTickBeamNodeList (func_8007364C) draws the node on the frame
-    /// it was created, sets its 0x800 "active" bit on the next pass, steps it on the pass after that
-    /// (gStepBeamNode raises 0x1000 once no entry reports activity, gStepBeamNode.c:133-137) and
-    /// unlinks it on the following one - three draws. The entry timers the step drains (+0x0C..+0x0F)
-    /// are never initialised by gCreateRibbonBeam, so the minimum life is the one the port keeps, and
-    /// the strip itself is fixed at creation (gCreateRibbonBeam.c:132-135).
+    /// One list pass for dome ribbon nodes (gRunSceneListPasses.c:43 -&gt; gTickBeamNodeList.c:58-73
+    /// -&gt; gStepBeamNode.c:118-142). The creation pass only sets 0x800 (Activated); subsequent
+    /// passes drain its entry colour by <paramref name="step"/> (gFrameDelta) and integrate any
+    /// side buffer. A node marked 0x1000 (Retiring) on the previous pass is unlinked before drawing.
     /// </summary>
-    private void AppendDomeArcs()
+    private void AppendDomeArcs(int step)
     {
+        for (int i = _domeArcs.Count - 1; i >= 0; i--)
+        {
+            if (!TickBeamListNode(_domeArcs[i], step))
+                _domeArcs.RemoveAt(i);
+        }
+        int insertAt = 0;
         for (int i = 0; i < _domeArcs.Count; i++)
-            _domeArcs[i] = _domeArcs[i] with { Age = _domeArcs[i].Age + 1 };
-        _domeArcs.RemoveAll(arc => arc.Age > DomeArcFrames);
-        foreach (var arc in _domeArcs) BeamPrimitives.Add(arc.Arc);
+            BeamPrimitives.Insert(insertAt++, _domeArcs[i]);
     }
-
-    /// <summary>Draws of one dome lobe ribbon node: its creation frame and two list passes (see <see cref="AppendDomeArcs"/>).</summary>
-    public const int DomeArcFrames = 3;
 
     /// <summary>
     /// The +0x18 flag byte of the player's dome patch mesh, the byte gSpawnLobeArc reads as
@@ -949,12 +943,9 @@ public sealed class LevelWeapons
     /// </summary>
     private static int DomeMeshFlags(DomeEffectBlock block) => 0x09 | (block.Armed ? 0 : 0x04);
 
-    /// <summary>One live dome lobe ribbon: the strip of its gCreateRibbonBeam call and its draw age.</summary>
-    private readonly record struct LiveDomeArc(RibbonBeam Arc, int Age);
-
     private DomeLobeField? _domeLobes;
     private DomeEffectBlock? _domeLobeBlock;
-    private readonly List<LiveDomeArc> _domeArcs = new();
+    private readonly List<RibbonBeam> _domeArcs = new();
     private readonly List<RibbonBeam> _createdArcs = new();
 
     private static ushort SpawnFlags(SpawnTableRecord record) => record.Payload.Length >= 0x34
@@ -991,9 +982,11 @@ public sealed class LevelWeapons
         // by the same frame's stream pass - so the node is announced whichever one created it, with
         // the object->unk12 width resolved by gBuildNodePlacement.c:254-262 (:380).
         if (record.Kind == SpawnTableEntry.KindDomeMeshEffect)
-            // gAttachPartEffect tags no res->flags team bits; only the impact spawns do
-            // (gSpawnBeamContactImpact.c:102-125, gSweepBeamSegments.c:327-354).
-            OnCellEventNode?.Invoke(column, body.X, body.Y, body.Z, _created[0].NodeWidth, 0);
+            // gWriteCellEventValue.c:58 passes owner -> gCreateModelNode.c:174-180 stores owner at
+            // anchor +0x04 with +0x38 = 0 -> gSpawnObjectFromTable.c:352 stores anchor at marker
+            // +0x1C. gWriteCellEventValue tags no res->flags team bits (teamFlags = 0).
+            OnCellEventNode?.Invoke(column, body.X, body.Y, body.Z, _created[0].NodeWidth, 0,
+                OwnerOfBody?.Invoke(body));
         // The fire path's own record of the spawn: its lifetime and param word. A kind-0x5C entry is
         // no longer drawn from here - the scene's node list draws it (LevelSceneEnemyVisuals).
         EffectSpawns.Add(new WeaponEffectSpawn(column, record.Kind, 1, value, ArmSecondaryLifetime,
@@ -1424,8 +1417,11 @@ public sealed class LevelWeapons
             byte teamFlag = ComputeImpactTeamFlag(owner, linkedPlayer);
             var primary = _created[0];
             if (primary.Record.Kind == SpawnTableEntry.KindDomeMeshEffect)
+                // gSpawnBeamContactImpact.c:101 / gSweepBeamSegments.c:325 call
+                // gSpawnTypeAtOwner(0, ...), so gCreateModelNode.c:185-212 builds a source-less
+                // anchor with +0x38 = 1; team bits come from res->flags tagging (:102-125 / :327-354).
                 OnCellEventNode?.Invoke(node.ImpactColumn, pos.X, pos.Y, pos.Z, primary.NodeWidth,
-                    teamFlag);
+                    teamFlag, null);
             EffectSpawns.Add(new WeaponEffectSpawn(node.ImpactColumn, primary.Record.Kind, row,
                 arg1, BeamGeometry.ImpactEffectParam, pos.X, pos.Y, pos.Z, null, 0, false)
             {
@@ -2111,8 +2107,10 @@ public sealed class LevelWeapons
     /// (800331CC.c:167-176) and by the rearm and approach restores (gRearmDroneWander.c:132,
     /// gResetDroneApproach.c:73) - so <c>+0x84</c> keeps the spawn word: a locked Sky Captain
     /// answers that stale scale, not its live <c>F4 &gt;&gt; 8</c>, exactly like the C block.</item>
+    /// <item>Player locomotion writes the normalized direction and speed every update
+    /// (gTickOnFootPhysics.c:910-914, gTickHoverPhysics.c:496-501).</item>
     /// </list>
-    /// Every other block answers zeros like an unwritten retail block (gInitEntityBase.c:164 stores
+    /// Other unmodelled blocks answer zeros like an unwritten retail block (gInitEntityBase.c:164 stores
     /// <c>+0x84 = 0</c>): the solver's step is then zero and its result is the plain
     /// <c>normalize(posB - posA)</c> of the lock line.
     /// </summary>
@@ -2124,6 +2122,8 @@ public sealed class LevelWeapons
             (hover.Dir[0], hover.Dir[1], hover.Dir[2], hover.F84),
         SkyCaptainTarget { DroneBody: { } captain } =>
             (captain.Dir[0], captain.Dir[1], captain.Dir[2], captain.F84),
+        PlayerUnit { MotionBody: { } body } =>
+            (body.VelocityX, body.VelocityY, body.VelocityZ, body.Speed),
         _ => (0, 0, 0, 0),
     };
 
@@ -2222,18 +2222,89 @@ public sealed class LevelWeapons
     /// beam lives until its nodes drain and retire. The scene owns both wirings - the map through
     /// <see cref="BeamGroundMap"/>, the entity world through <see cref="BeamHitWorld"/>.
     /// </summary>
-    public void AdvanceBeams() => AdvanceBeams(stepEmitters: true);
+    /// <summary>
+    /// One gTickBeamNodeList pass (gRunSoloSessionFrame.c:183 / gRunSessionFrame.c:231 -&gt;
+    /// gRunEntityWorldTick.c:103 -&gt; gRunSceneListPasses.c:43 -&gt; gTickBeamNodeList.c:58-73 -&gt;
+    /// gStepBeamNode.c:118-142) over D_8009F38C (dome lobe arcs, armed-lobe sprites, and stored
+    /// 0x0B weapon ribbon/chain-arc nodes) with <paramref name="step"/> equal to gFrameDelta.
+    /// Unlinks 0x1000 retiring nodes, steps 0x800 active nodes by dt, activates newly created nodes,
+    /// and places live nodes ahead of tracer bands in <see cref="BeamPrimitives"/>
+    /// (gRunViewScenePasses.c:86-87).
+    /// </summary>
+    internal void StepBeamListNodes(int step)
+    {
+        if (step <= 0) return;
+        BeamPrimitives.RemoveAll(p => p is RibbonBeam or ChainArcBeam);
+        AppendDomeArcs(step);
+        for (int i = 0; i < Beams.Count; i++)
+        {
+            var beam = Beams[i];
+            if (!beam.NodeListLifetime || !_beamRibbonNodes.TryGetValue(beam, out var nodes))
+                continue;
+            for (int j = nodes.Count - 1; j >= 0; j--)
+            {
+                if (!TickBeamListNode(nodes[j], step))
+                    nodes.RemoveAt(j);
+            }
+            if (nodes.Count == 0)
+            {
+                // The last node of the shot was unlinked this pass: the beam's visual life is
+                // over (gTickBeamNodeList.c:58-63 freed it before the draw of this frame).
+                beam.Retire();
+                _beamRibbonNodes.Remove(beam);
+                continue;
+            }
+            // gCreateRibbonBeam.c:190-191 prepends each node onto D_8009F38C head-first and
+            // gDrawBeamNodeList.c:47-57 walks head-to-tail ahead of gDrawTracerList.
+            BeamPrimitives.InsertRange(0, nodes);
+        }
+        Beams.RemoveAll(b => b.Expired && b.NodeListLifetime);
+    }
 
-    internal void AdvanceBeams(bool stepEmitters)
+    /// <summary>
+    /// gTickBeamNodeList.c:58-73 for one D_8009F38C node: returns false when flags &amp; 0x1000
+    /// (Retiring) requires unlinking before drawing; otherwise steps active (0x800) nodes by
+    /// <paramref name="step"/> (gFrameDelta) or sets 0x800 on a newly created node.
+    /// </summary>
+    private static bool TickBeamListNode(BeamPrimitive node, int step)
+    {
+        switch (node)
+        {
+            case RibbonBeam ribbon:
+                if (ribbon.Retiring) return false;
+                if (ribbon.Activated) StepBeamListNode(ribbon, step);
+                else ribbon.Activated = true;
+                return true;
+            case ChainArcBeam arc:
+                if (arc.Retiring) return false;
+                if (arc.Activated) StepBeamListNode(arc, step);
+                else arc.Activated = true;
+                return true;
+            default:
+                return true;
+        }
+    }
+
+    public void AdvanceBeams() => AdvanceBeams(stepEmitters: true, stepListPasses: true, step: RetailClock.TicksPerFrame);
+
+    internal void AdvanceBeams(bool stepEmitters, bool stepListPasses = false, int step = RetailClock.TicksPerFrame)
     {
         // One gWeaponSlotUpdate call at an eligible firing tick creates one beam and delivers
         // damage once (gWeaponSlotUpdate.c:173-192, gBeamPartUpdate.c:352-385). The scene advances
         // queued beams before polling the next trigger. Older segments are only a visual tail.
-        BeamPrimitives.Clear();
-        // The dome lobe arcs are nodes of the same beam list D_8009F38C (gCreateRibbonBeam pushes
-        // them there) and gDrawBeamNodeList draws the whole list per view (func_80073700), so their
-        // live strips join this frame's geometry - and are retired on the list pass of the frame.
-        AppendDomeArcs();
+        if (stepListPasses)
+        {
+            BeamPrimitives.Clear();
+            // The dome lobe arcs and 0x0B shot strips are nodes of D_8009F38C
+            // (gTickBeamNodeList.c:58-73); standalone callers run the list pass here.
+            StepBeamListNodes(step);
+        }
+        else
+        {
+            // Scene world ticks run StepBeamListNodes once per frame with gFrameDelta; preserve
+            // the ribbon/arc nodes it emitted and rebuild only the tracer entries here.
+            BeamPrimitives.RemoveAll(p => p is TracerBeam);
+        }
         foreach (var beam in Beams)
         {
             beam.HitEntityThisFrame = false;
@@ -2245,39 +2316,18 @@ public sealed class LevelWeapons
         if (BeamHitWorld is { } world) DeliverBeamHits(world);
         foreach (var beam in Beams)
         {
-            if (beam.NodeListLifetime && _beamRibbonNodes.TryGetValue(beam, out var nodes))
-            {
-                // One gTickBeamNodeList pass (func_8007364C) over the shot's nodes of D_8009F38C
-                // with the frame delta as its argument. A node created since the last pass only
-                // takes the 0x800 "active" bit (:66-73) and is not stepped yet, which is the
-                // beam.Age == 0 pass here; every later pass steps the node.
-                if (beam.Age > 0)
-                {
-                    // :58-63 unlinks a node whose flags carry 0x1000 before anything else, so a
-                    // node retired on the previous pass is neither stepped nor drawn again.
-                    nodes.RemoveAll(node => node is RibbonBeam r ? r.Retiring :
-                        node is ChainArcBeam a && a.Retiring);
-                    foreach (var node in nodes)
-                        StepBeamListNode(node, RetailClock.TicksPerFrame);
-                }
-                if (nodes.Count == 0)
-                {
-                    // The last node of the shot was unlinked this pass: the beam's visual life is
-                    // over (gTickBeamNodeList.c:58-63 freed it before the draw of this frame).
-                    beam.Retire();
-                    continue;
-                }
-            }
+            if (beam.Expired) continue;
             UpdateBeamFrame(beam);
         }
         foreach (var beam in Beams) beam.Advance();
         AgeEffectSpawns();
-        UpdateMapLights();
+        if (stepListPasses)
+            UpdateMapLights(step, advanceFrameTime: true);
         if (stepEmitters)
         {
-            AdvanceRibbonEmitters(RetailClock.TicksPerFrame, BeamGroundMap);
-            SyncPeriodicEmitters(RetailClock.TicksPerFrame, advanceStandalone: true, BeamGroundMap);
-            SyncGlowActors(RetailClock.TicksPerFrame, advanceStandalone: true);
+            AdvanceRibbonEmitters(step, BeamGroundMap);
+            SyncPeriodicEmitters(step, advanceStandalone: true, BeamGroundMap);
+            SyncGlowActors(step, advanceStandalone: true);
         }
         foreach (var expired in Beams.Where(b => b.Expired))
         {
@@ -2379,17 +2429,9 @@ public sealed class LevelWeapons
 
         if (action == 0x0B)
         {
-            // The nodes were created once by the shot's gBeamPartUpdate call and pushed onto
-            // gBeamNodeList (D_8009F38C) head-first (gCreateRibbonBeam.c:190-191,
-            // gSpawnChainBeamArcs.c:187-212), then walked head-to-tail by gDrawBeamNodeList.c:47-57
-            // ahead of gDrawTracerList (gRunViewScenePasses.c:86-87). InsertRange(0, ...) preserves
-            // head-first LIFO order both within one shot ([arc_{n-1}, ..., arc_0, mainRibbon]) and
-            // across concurrent live 0x0B shots, re-emitting the stored nodes unchanged.
-            if (_beamRibbonNodes.TryGetValue(beam, out var nodes))
-            {
-                BeamPrimitives.InsertRange(0, nodes);
-            }
-            else
+            // Stored 0x0B nodes live on D_8009F38C and are emitted in head-first LIFO order by
+            // StepBeamListNodes; only a synthetic beam added without FireBeam takes the fallback.
+            if (!beam.NodeListLifetime && !_beamRibbonNodes.ContainsKey(beam))
             {
                 BeamPrimitives.Insert(0, BeamGeometry.Ribbon(beam, s1));
                 if (beam.ChainArcs is { Count: > 0 } arcs)
@@ -2531,6 +2573,7 @@ public sealed class LevelWeapons
             var node = new ParticleLight
             {
                 ObjectLightRequest = request,
+                ObjectLight = light,
                 X = x, Y = y, Z = z,
                 Red = request.Red, Green = request.Green, Blue = request.Blue,
                 Radius = request.Width << 4,
@@ -2558,15 +2601,23 @@ public sealed class LevelWeapons
     /// Port of a player projectile's message-4 impact spawn (<c>gRetireEntityBase.c:112-132</c> -&gt;
     /// <c>gSpawnEntitySlotTypes.c:75-76</c> with <c>entity-&gt;flags &amp; 0x40000</c> and
     /// <c>gGetEntitySpawnBank</c> = 1): spawns <paramref name="column"/> (e.g. MG col <c>0x53</c>,
-    /// kind <c>0x59</c> + child <c>0x54</c> kind <c>0x5D</c>) at the projectile impact position.
+    /// kind <c>0x59</c> + child <c>0x54</c> kind <c>0x5D</c>) at the projectile impact position. The
+    /// projectile's own instance is the holder of the anchor node, so every object of the chain is
+    /// placed at the model's effect point (<c>gBuildNodePlacement.c:264-309</c>).
     /// </summary>
     internal bool SpawnProjectileImpact(byte column, (int X, int Y, int Z) position,
-        int[] flightBasis, short anchorScale)
+        int[] flightBasis, short anchorScale, Model? model = null)
     {
         if (column == 0) return false;
         if (!_spawnRow1.TryGetValue(column, out var record)) return false;
+        var anchorNode = model is { FrameBounds.Count: > 0 }
+            ? new SpawnAnchorNode(new SpawnModelInstance(model, flightBasis, position.X, position.Y, position.Z, 0))
+            : null;
         var outcome = CreateFromTable(column, position, position, owner: position,
-            ownerBlock: flightBasis, anchorScale: anchorScale, row: PlayerSpawnBank);
+            ownerBlock: flightBasis, anchorScale: anchorScale, row: PlayerSpawnBank, anchorNode: anchorNode);
+        // gRetireEntityBase.c:140-142 clears the projectile's id in the same call, so the frame's
+        // gSyncAttachedNodes detaches the node before any timer of the chain can run.
+        if (anchorNode is not null) SpawnFactory?.DetachAnchorOwner(anchorNode, column, PlayerSpawnBank);
         if (!SpawnTableFactory.IsCreated(outcome) || _created.Count == 0) return false;
 
         var primary = _created[0];
@@ -2576,11 +2627,14 @@ public sealed class LevelWeapons
         {
             if (created.Record.Kind != LightObjectEffect.SpawnKind) continue;
             var light = new LightObjectEffect(created.Record);
-            var request = light.BuildLightRequest(position);
+            // gSpawnObjectFromTable.c:368-381: the light object sits at its own resolved placement.
+            var at = created.Position;
+            var request = light.BuildLightRequest(at);
             var node = new ParticleLight
             {
                 ObjectLightRequest = request,
-                X = position.X, Y = position.Y, Z = position.Z,
+                ObjectLight = light,
+                X = at.X, Y = at.Y, Z = at.Z,
                 Red = request.Red, Green = request.Green, Blue = request.Blue,
                 Radius = request.Width << 4,
                 Angle = request.Angle,
@@ -2589,8 +2643,8 @@ public sealed class LevelWeapons
             };
             LightObjectNodes.Add(node);
             // Todo 323: the impact request materializes as a D_8009F780 grid node like the
-            // muzzle path above (MapLightGrid.SpawnFromRequest at the impact position).
-            node.MapLightNode = MapLightGrid?.SpawnFromRequest(request, position);
+            // muzzle path above (MapLightGrid.SpawnFromRequest at the resolved position).
+            node.MapLightNode = MapLightGrid?.SpawnFromRequest(request, at);
             (lightNodes ??= new List<ParticleLight>()).Add(node);
             if (created.Depth == 0) lightObject = light;
         }
@@ -2632,14 +2686,15 @@ public sealed class LevelWeapons
 
     private SpawnAtOwnerOutcome CreateFromTable(byte column, (int X, int Y, int Z) position,
         (int X, int Y, int Z) soundAnchor, (int X, int Y, int Z)? owner = null, int[]? ownerBlock = null,
-        short? anchorScale = null, int row = PlayerSpawnBank, PeriodicPlacementAnchor? placementAnchor = null)
+        short? anchorScale = null, int row = PlayerSpawnBank, PeriodicPlacementAnchor? placementAnchor = null,
+        SpawnAnchorNode? anchorNode = null)
     {
         if (SpawnFactory is not { } factory) return SpawnAtOwnerOutcome.Rejected;
         _created.Clear();
         var anchors = ViewGroundAnchors?.Invoke()
             ?? (_lastBody is { } body ? new[] { (body.X, body.Z) } : Array.Empty<(int X, int Z)>());
         var outcome = factory.SpawnTypeAtOwner(column, row, position, anchors, _created,
-            owner, ownerBlock, anchorScale, placementAnchor);
+            owner, ownerBlock, anchorScale, placementAnchor, anchorNode);
         if (!SpawnTableFactory.IsCreated(outcome)) return outcome;
         foreach (var created in _created)
             OnSpawnCreated?.Invoke(created.Type, created.SoundId, soundAnchor.X, soundAnchor.Y, soundAnchor.Z);
@@ -2796,22 +2851,26 @@ public sealed class LevelWeapons
     /// angle/arg7 = the raw request angle words and arg8 = 0.
     /// </summary>
     /// <remarks>
-    /// Not ported (todo 323 ## Open): the motion integration of gUpdateObjectLights.c:64-119
-    /// (velocity, size and angle rates, the flags0f bit-3 skip gate, the colour drain/step and
-    /// the flags1a &amp; 0x100 parent-transform path), so the position and angle words stay at
-    /// their spawn values and every frame re-places the node with identical arguments. The frame
+    /// Not ported (todo 323 ## Open): the velocity, size and angle integration and the
+    /// flags0f bit-3 skip gate of gUpdateObjectLights.c:64-83, and the flags1a &amp; 0x100
+    /// parent-transform path (:99-115), so position and angle words stay at their spawn values.
+    /// Colour stepping is ported below (:84-95). The frame
     /// stamp advances by the retail tick delta like gStepGameplayFrameTime steps D_8009FAA4
     /// (gStepGameplayFrameTime.c:59-110); the exact game-clock smoothing is unported.
     /// </remarks>
-    internal void UpdateMapLights()
+    internal void UpdateMapLights(int step, bool advanceFrameTime = true, bool colourSteppingDisabled = false)
     {
-        if (MapLightGrid is not { } grid)
+        if (step <= 0 || MapLightGrid is not { } grid)
             return;
-        grid.FrameTime = unchecked(grid.FrameTime + RetailClock.TicksPerFrame);
+        if (advanceFrameTime)
+            grid.FrameTime = unchecked(grid.FrameTime + step);
         foreach (var node in LightObjectNodes)
         {
             if (node.MapLightNode is not { } light || node.ObjectLightRequest is not { } request)
                 continue;
+            // gUpdateObjectLights.c:84-95 updates the inner node colour by gFrameDelta before placing it.
+            if (!colourSteppingDisabled && node.ObjectLight is { } owner)
+                (light.Red, light.Green, light.Blue) = owner.StepColour(light.Red, light.Green, light.Blue, step);
             int scale = unchecked((short)request.Width) << 4;
             grid.UpdateNode(light, node.X, node.Z, node.Y, scale, scale,
                 unchecked((short)request.Angle), unchecked((short)request.Unk1E), 0);

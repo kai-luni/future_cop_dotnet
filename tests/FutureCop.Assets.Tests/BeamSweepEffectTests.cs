@@ -534,4 +534,153 @@ public sealed class BeamSweepEffectTests
         // The C selects different records for the two team bits: P1's word vs P2's word differ.
         Assert.NotEqual(p1Word, p2Word);
     }
+
+    /// <summary>
+    /// gDrawGroundMarker.c:115-129 (flat branch link-colour fallback):
+    /// action 0x0F (weapon id 0x23, column 0xAA, kind 0x5C, clear +0x10 team bits) spawns through
+    /// gWriteCellEventValue.c:58 passing owner -&gt; gCreateModelNode.c:174-180 stores owner at anchor
+    /// +0x04 with +0x38 = 0 -&gt; gSpawnObjectFromTable.c:352 stores anchor at marker +0x1C.
+    /// (1) While +0x38 == 0, gDrawGroundMarker.c:121-125 selects e-&gt;unk1C-&gt;unk04 (P1 0x800C in solo,
+    ///     P2 0x8010 in 2P split).
+    /// (2) Once the owner retires (gRetirePlayerUnit.c:102 sets bit 0x800000 in +0x08),
+    ///     gSyncAttachedNodes.c:118-171 sets anchor +0x38 = 1 permanently, and gDrawGroundMarker.c:126-127
+    ///     takes the else branch emitting colour word 0 (even after respawn); a source-less spawn
+    ///     (gCreateModelNode.c:185-212, +0x38 = 1 at creation) likewise emits 0.
+    /// (3) When +0x10 team bits (0x08 / 0x10) are set, gDrawGroundMarker.c:115-120 keeps the team
+    ///     colour word and strictly precedes a live +0x38 == 0 link pointing at the other player.
+    /// </summary>
+    [ConftFact]
+    public void GroundMarkerLinkColourFallbackFollowsAnchorStateAndYieldsToTeamBits()
+    {
+        // ---- (1a) P1 production action-0x0F path: clear team bits + anchor +0x38 == 0 -> P1 word ----
+        var scene = new LevelScene(LevelSceneRetirementTests.FindMission()!);
+        scene.EnableMechMovement();
+        scene.EnableFiring();
+        var weapons = scene.Weapons!;
+        var walker = scene.Walker!;
+        weapons.Equip(new byte[] { 0x23, 1, 0 });
+        uint p1Word = unchecked((uint)scene.PlayerUnit!.RecordId) | 0x8000u;
+        Assert.Equal(0x800Cu, p1Word);
+
+        short p1AnchorScale = walker.FrameBounds![walker.InstanceFrame][6];
+        var record = weapons.SpawnFactory!.Resolve(1, 0xAA)!;
+        short rawWidth = System.Buffers.Binary.BinaryPrimitives.ReadInt16LittleEndian(record.Payload.AsSpan(0x4C));
+        short builtWidth = SpawnTableFactory.BuildNodeWidth(rawWidth, p1AnchorScale);
+        var p1BandProbe = new BlastProbe(970, walker.X + (builtWidth << 4) + 0x100, walker.Z, y: walker.Y,
+            flags: LiveEntity.AlwaysActiveFlag);
+        scene.Entities!.Spawn(p1BandProbe);
+
+        LevelScene.GroundMarkerCall? frame2Call = null;
+        for (int frame = 0; frame < 6 && frame2Call is null; frame++)
+        {
+            scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1,
+                frame == 0 ? WeaponInput.PrimaryMask : 0u, AnalogPad.Digital);
+            var match = scene.LastGroundMarkerCalls.Where(c => c.Column == 0xAA).ToArray();
+            if (match.Length > 0)
+                frame2Call = Assert.Single(match);
+        }
+        Assert.NotNull(frame2Call);
+        Assert.Equal(1, frame2Call!.Value.Row);
+        Assert.Equal(0x12C, frame2Call.Value.Strength);
+        Assert.Equal(p1Word, frame2Call.Value.SourceWord);
+
+        var p1Hit = Assert.Single(p1BandProbe.AreaHits);
+        Assert.Equal(p1Word, p1Hit.SourceWord);
+        Assert.Same(scene.PlayerUnit, p1Hit.Source);
+
+        // ---- (2a) Same live P1 action-0x0F marker after owner retires -> gSyncAttachedNodes sets +0x38 = 1 -> word 0 ----
+        // Place probe at frame2Call.Radius: strictly outside frame 2's band and inside frame 6's band
+        // (frame 6 DeadZone = frame2Call.Radius - (bonus << 4) < frame2Call.Radius < frame 6 Radius).
+        var p1DetachedProbe = new BlastProbe(971, walker.X + frame2Call.Value.Radius, walker.Z, y: walker.Y,
+            flags: LiveEntity.AlwaysActiveFlag);
+        scene.Entities.Spawn(p1DetachedProbe);
+
+        Assert.Equal(1, scene.PlayerUnit.Retire());
+        Assert.True(scene.PlayerUnit.Dead);
+
+        LevelScene.GroundMarkerCall? detachedCall = null;
+        for (int frame = 0; frame < 6 && detachedCall is null; frame++)
+        {
+            scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital);
+            var match = scene.LastGroundMarkerCalls.Where(c => c.Column == 0xAA).ToArray();
+            if (match.Length > 0)
+                detachedCall = Assert.Single(match);
+        }
+        Assert.NotNull(detachedCall);
+        Assert.Equal(0u, detachedCall!.Value.SourceWord);
+
+        var detachedHit = Assert.Single(p1DetachedProbe.AreaHits);
+        Assert.Equal(0u, detachedHit.SourceWord);
+        Assert.Null(detachedHit.Source);
+
+        // Once gSyncAttachedNodes.c:170 sets anchor +0x38 = 1, it stays 1 even after the player
+        // finishes the respawn countdown and comes back alive (gRespawnPlayerEntity.c:127).
+        scene.PlayerUnit.RespawnTimer318 = 1;
+        LevelScene.GroundMarkerCall? postRespawnCall = null;
+        for (int frame = 0; frame < 6 && postRespawnCall is null; frame++)
+        {
+            scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital);
+            if (frame == 0) Assert.False(scene.PlayerUnit.Dead);
+            var match = scene.LastGroundMarkerCalls.Where(c => c.Column == 0xAA).ToArray();
+            if (match.Length > 0)
+                postRespawnCall = Assert.Single(match);
+        }
+        Assert.NotNull(postRespawnCall);
+        Assert.Equal(0u, postRespawnCall!.Value.SourceWord);
+
+        // ---- (1b) P2 production action-0x0F path: clear team bits + anchor +0x38 == 0 -> P2 word (distinct from P1) ----
+        var flow2 = SplitScreenFrameDriverTests.StartConftLevel(menuDowns: 3);
+        var scene2 = flow2.Level!;
+        var p2Weapons = scene2.SecondWeapons!;
+        var p2Body = scene2.SecondPlayer!;
+        p2Weapons.Equip(new byte[] { 0x23, 1, 0 });
+        uint p2Word = unchecked((uint)scene2.SecondPlayerUnit!.RecordId) | 0x8000u;
+        Assert.Equal(0x8010u, p2Word);
+        Assert.NotEqual(p1Word, p2Word);
+
+        short p2AnchorScale = p2Body.FrameBounds![p2Body.InstanceFrame][6];
+        short p2BuiltWidth = SpawnTableFactory.BuildNodeWidth(rawWidth, p2AnchorScale);
+        var p2BandProbe = new BlastProbe(972, p2Body.X + (p2BuiltWidth << 4) + 0x100, p2Body.Z, y: p2Body.Y,
+            flags: LiveEntity.AlwaysActiveFlag);
+        scene2.Entities!.Spawn(p2BandProbe);
+
+        LevelScene.GroundMarkerCall? p2Call = null;
+        for (int frame = 0; frame < 6 && p2Call is null; frame++)
+        {
+            scene2.AdvanceSplitFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital,
+                frame == 0 ? WeaponInput.PrimaryMask : 0u, AnalogPad.Digital);
+            var match = scene2.LastGroundMarkerCalls.Where(c => c.Column == 0xAA).ToArray();
+            if (match.Length > 0)
+                p2Call = Assert.Single(match);
+        }
+        Assert.NotNull(p2Call);
+        Assert.Equal(p2Word, p2Call!.Value.SourceWord);
+
+        var p2Hit = Assert.Single(p2BandProbe.AreaHits);
+        Assert.Equal(p2Word, p2Hit.SourceWord);
+        Assert.Same(scene2.SecondPlayerUnit, p2Hit.Source);
+
+        // ---- (2b) Source-less anchor (gCreateModelNode.c:185-212, +0x38 = 1 at spawn) + clear team bits -> word 0 ----
+        var flow3 = SplitScreenFrameDriverTests.StartConftLevel(menuDowns: 3);
+        var scene3 = flow3.Level!;
+        var body3 = scene3.Walker!;
+        scene3.AddCellEventNode(0xAA, body3.X, body3.Y, body3.Z, builtWidth, teamFlags: 0, linkOwner: null);
+        // ---- (3) Team bits set (0x08 / 0x10) keep team colour even when a live +0x38 == 0 link points at the other player ----
+        scene3.AddCellEventNode(0xAA, body3.X, body3.Y, body3.Z, builtWidth, teamFlags: 0x08,
+            linkOwner: scene3.SecondPlayerUnit);
+        scene3.AddCellEventNode(0xAA, body3.X, body3.Y, body3.Z, builtWidth, teamFlags: 0x10,
+            linkOwner: scene3.PlayerUnit);
+
+        LevelScene.GroundMarkerCall[]? precedenceCalls = null;
+        for (int frame = 0; frame < 6 && precedenceCalls is null; frame++)
+        {
+            scene3.AdvanceSplitFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital, 0, AnalogPad.Digital);
+            var match = scene3.LastGroundMarkerCalls.Where(c => c.Column == 0xAA).ToArray();
+            if (match.Length > 0)
+                precedenceCalls = match;
+        }
+        Assert.NotNull(precedenceCalls);
+        Assert.Equal(3, precedenceCalls!.Length);
+        Assert.Equal(new[] { 0u, p1Word, p2Word }, precedenceCalls.Select(c => c.SourceWord).ToArray());
+    }
 }

@@ -246,7 +246,8 @@ existing SPU mixer (`src/FutureCop.Audio`), and pace the frames off that same au
 relying on the host `StopwatchMovieClock` (`tools/FcMainMenu/Program.cs:27-39`; the fallback was removed
 by task 286, see the Status block at the top).
 The transport must be the one `WveMoviePlayer` exposes so mission/attract `.wve` clips can reuse it
-without rework. Boot movie skipping (todo 288) and live rescaling (todo 287) are separate entries.
+without rework. Boot movie skipping (todo 288) and live rescaling (delivered and removed from the
+board in pkg 1226) were separate entries.
 
 ## Acceptance
 
@@ -271,5 +272,6 @@ without rework. Boot movie skipping (todo 288) and live rescaling (todo 287) are
   orchestrator's job and was not executed in this re-verification, so its status at this base is
   unverified here.
 - **Separate entries.** Boot movie skipping (todo 288) was delivered and its todo file deleted in
-  `2fc7d41` (2026-12-16); live rescaling (todo 287) remains a separate open entry
-  (`docs/todo/287-boot-movie-live-rescale-missing.md`).
+  `2fc7d41` (2026-12-16); live rescaling (todo 287) was delivered in pkg 1226 (`task/1226-287`,
+  commit `1aa812f`, pump drain decision covered by `BootMovieRescaleTests`; live X11 geometry and the
+  XRender composite remain a playtest item) and its todo file deleted in the same package.

@@ -32,6 +32,24 @@ public enum SpawnAtOwnerOutcome
 public readonly record struct SpawnedTableObject(byte Type, int Row, SpawnTableRecord Record, int Depth,
     PeriodicParticleEmitter? PeriodicEmitter = null, short NodeWidth = 0, Kind59GlowActor? GlowActor = null)
 {
+    /// <summary>
+    /// The object's <c>+0x34</c> block as gBuildNodePlacement resolved it (<c>gSpawnObjectFromTable.c:296,
+    /// 368-381</c>): nine basis words and the translation. A live object keeps its own copy.
+    /// </summary>
+    public int[]? Placement { get; init; } = null;
+
+    /// <summary>
+    /// <c>data-&gt;x/y/z</c> of <c>gSpawnObjectFromTable.c:297</c>: the world position the distance gate
+    /// measured and the object, its contact blast and its sound are placed at.
+    /// </summary>
+    public (int X, int Y, int Z) Position { get; init; } = default;
+
+    /// <summary>The kind-<c>0x5A</c> polygon fracture, when the record took that path.</summary>
+    public MeshFractureEntity? MeshFracture { get; init; } = null;
+
+    // The +0x34 block a child of this object copies under flags +0x32 bit 3 (gBuildNodePlacement.c:176-188).
+    internal int[]? LinkMatrix => GlowActor?.Matrix ?? PeriodicEmitter?.Matrix ?? MeshFracture?.Matrix ?? Placement;
+
     /// <summary>The object's <c>soundId11</c>, the definition's <c>+0x16</c> byte (gInitSpawnMotionState.c:94).</summary>
     public byte SoundId => SpawnCreationSound.SoundIdOf(Record.Payload);
 }
@@ -53,9 +71,11 @@ public readonly record struct SpawnedTableObject(byte Type, int Row, SpawnTableR
 /// <c>+0x32</c> flags carry 0x800, the child type is spawned recursively with the new object as link.
 /// </para>
 /// <para>
-/// Not modelled: the constructors' own pool failures, and the object's resolved world position of
-/// gBuildNodePlacement / gResolveNodeTransform (<c>:296-297</c>), which adds the definition's
-/// placement offset; the gate and the child use the request's position instead.
+/// The object's world position is resolved before the gate and reused for everything after it
+/// (<c>:296-313</c>). A caller that hands over the owner's <see cref="SpawnAnchorNode"/> gets the holder
+/// path of gBuildNodePlacement; otherwise the owner is known by position and basis only and its
+/// model's effect point stays out. Not modelled: the pool failures of the constructors other than
+/// kinds 0x59, 0x5A and 0x5E.
 /// </para>
 /// <para>
 /// A deferred cell with an owner whose id is set is parked by gQueueDeferredSpawnRequest
@@ -103,6 +123,19 @@ public sealed class SpawnTableFactory
 
     /// <summary>Kind-<c>0x59</c> glow actors created by <see cref="SpawnTypeAtOwner"/> since the last <see cref="DrainPendingGlowActors"/> call.</summary>
     public IReadOnlyList<Kind59GlowActor> PendingGlowActors => _pendingGlowActors;
+
+    /// <summary>
+    /// Optional listener for a kind-<c>0x5C</c> dome another table object spawned as its child, at once
+    /// (<c>gSpawnObjectFromTable.c:500</c>) or by its timer (<c>gUpdateSpawnNodeLifecycle.c:65</c>). A
+    /// requested dome is reported to its caller instead.
+    /// </summary>
+    public Action<SpawnedTableObject>? OnChildDomeSpawned { get; set; }
+
+    /// <summary>Optional listener notified whenever a kind-<c>0x5A</c> polygon fracture is created and initialized.</summary>
+    public Action<MeshFractureEntity>? OnMeshFractureSpawned { get; set; }
+
+    /// <summary>The fragment pool all kind-<c>0x5A</c> objects of the mission share.</summary>
+    public DebrisFragmentPool DebrisFragments { get; } = new();
 
     /// <summary>Drains all pending kind-<c>0x5E</c> emitters queued by <see cref="SpawnTypeAtOwner"/>.</summary>
     public PeriodicParticleEmitter[] DrainPendingPeriodicEmitters()
@@ -215,17 +248,19 @@ public sealed class SpawnTableFactory
     /// kind-<c>0x5E</c> emitter resolves its <c>+0x34</c> matrix through the no-holder path of
     /// <see cref="BuildNodePlacementBlock"/> (<c>gBuildNodePlacement.c:300-353</c>) instead of keeping
     /// the port's owner-synced approximation; null keeps the holder-path behavior, whose position
-    /// resolves through <c>gResolveModelEffectPoint</c> and is not ported.
+    /// resolves through <paramref name="anchorNode"/> when the caller has it.
     /// </param>
+    /// <param name="anchorNode">The call's anchor node with the owner's model instance as its holder.
+    /// It supplies the scale, and every object of the request keeps it.</param>
     public SpawnAtOwnerOutcome SpawnTypeAtOwner(byte column, int row, (int X, int Y, int Z) position,
         IReadOnlyList<(int X, int Z)> viewAnchors, List<SpawnedTableObject> created,
         (int X, int Y, int Z)? owner = null, int[]? ownerBlock = null, short? anchorScale = null,
-        PeriodicPlacementAnchor? placementAnchor = null)
+        PeriodicPlacementAnchor? placementAnchor = null, SpawnAnchorNode? anchorNode = null)
     {
         ArgumentNullException.ThrowIfNull(viewAnchors);
         ArgumentNullException.ThrowIfNull(created);
         if (Resolve(row, column) is null) return SpawnAtOwnerOutcome.NoRecord; // :81-83
-        short? effectiveScale = anchorScale ?? (owner is null ? (short)0x100 : null);
+        short? effectiveScale = anchorNode?.Scale ?? anchorScale ?? (owner is null ? (short)0x100 : null);
         if ((GetCellFlags(row, column) & 5) == 4)
         {
             // :84-92: no owner returns 0 (:85-87); an owner with an id parks the request (:88-90) and
@@ -234,12 +269,46 @@ public sealed class SpawnTableFactory
             // remarks), which is what Streamed reports.
             if (owner is not { } at || !InRange(at, viewAnchors)) return SpawnAtOwnerOutcome.Deferred;
             return SpawnObjectFromTable(column, row, at, viewAnchors, null, 0, created, hasOwner: true,
-                    ownerBlock, effectiveScale, placementAnchor)
+                    ownerBlock, effectiveScale, placementAnchor, anchorNode)
                 ? SpawnAtOwnerOutcome.Streamed : SpawnAtOwnerOutcome.Rejected;
         }
         return SpawnObjectFromTable(column, row, position, viewAnchors, null, 0, created,
-                hasOwner: owner is not null, ownerBlock, effectiveScale, placementAnchor)
+                hasOwner: owner is not null, ownerBlock, effectiveScale, placementAnchor, anchorNode)
             ? SpawnAtOwnerOutcome.Created : SpawnAtOwnerOutcome.Rejected;
+    }
+
+    /// <summary>
+    /// gUpdateSpawnNodeLifecycle.c:63-75 passes the existing anchor and current object directly to
+    /// gSpawnObjectFromTable, bypassing gSpawnTypeAtOwner's owner deferral.
+    /// </summary>
+    internal bool SpawnLifecycleChild(Kind59GlowActor actor, byte column,
+        IReadOnlyList<(int X, int Z)> viewAnchors, List<SpawnedTableObject> created)
+    {
+        if (actor.SpawnRecord is not { } record) return false;
+        int row = (actor.Flags10 >> 1) & 1;
+        var link = new SpawnedTableObject(actor.Column, row, record, 0, NodeWidth: unchecked((short)actor.Unk12), GlowActor: actor);
+        // object->unk1C is the anchor, not the drifting object: gBuildNodePlacement.c:264-337 reads
+        // the anchor's (or its holder's) transform and takes the link's only under flags bit 3 (:176-191).
+        var position = actor.HasOwner
+            ? (actor.OwnerBlock[9], actor.OwnerBlock[10], actor.OwnerBlock[11])
+            : actor.SpawnAnchorPosition;
+        return SpawnObjectFromTable(column, row, position, viewAnchors, link, 0, created,
+            actor.HasOwner, actor.HasOwner ? actor.OwnerBlock[..9] : actor.SpawnAnchorBasis,
+            actor.SpawnAnchorScale, actor.SpawnPlacementAnchor, actor.SpawnAnchorNode);
+    }
+
+    /// <summary>
+    /// The owner of <paramref name="node"/> left the entity list or had its <c>+0x08</c> word changed
+    /// (<c>gRetireEntity.c:59</c>, <c>gRetirePlayerUnit.c:102-103</c>), so the next gSyncAttachedNodes
+    /// (<c>gRunEntityWorldTick.c:76</c>) detaches the node. Whether it keeps a copy of the instance is the
+    /// node flag 4 that gCreateModelNode.c:238-248 derives from the requested cell.
+    /// </summary>
+    public void DetachAnchorOwner(SpawnAnchorNode node, byte column, int row)
+    {
+        ArgumentNullException.ThrowIfNull(node);
+        bool flag4 = Resolve(row, column) is { } record
+            && ((Flags32(record) & 0x40) != 0 || (GetCellFlags(row, column) & 4) != 0);
+        node.Detach(keepInstance: !flag4);
     }
 
     /// <summary>
@@ -512,10 +581,17 @@ public sealed class SpawnTableFactory
     private bool SpawnObjectFromTable(byte type, int row, (int X, int Y, int Z) position,
         IReadOnlyList<(int X, int Z)> viewAnchors, SpawnedTableObject? link, int depth,
         List<SpawnedTableObject> created, bool hasOwner, int[]? ownerBlock = null,
-        short? anchorScale = null, PeriodicPlacementAnchor? placementAnchor = null)
+        short? anchorScale = null, PeriodicPlacementAnchor? placementAnchor = null,
+        SpawnAnchorNode? anchorNode = null)
     {
         if (Resolve(row, type) is not { } source) return false; // :287-289
-        if (!DistanceGatePasses(GetCellFlags(row, type), position, viewAnchors)) return false; // :299-313
+        // :296-297: the placement comes first. The gate below measures it, and the object, its contact
+        // blast and its children's flag-8 copies all use this one block.
+        int[] placement = ResolvePlacement(source, link, position, hasOwner, ownerBlock, placementAnchor, anchorNode);
+        var resolved = ResolveNodePosition(Flags32(source), placement,
+            anchorNode is { } parentNode ? AnchorPosition(parentNode)
+                : placementAnchor is { } parentAnchor ? (parentAnchor.X, parentAnchor.Y, parentAnchor.Z) : position);
+        if (!DistanceGatePasses(GetCellFlags(row, type), resolved, viewAnchors)) return false; // :299-313
         // :315-345: kinds 0x57..0x5A and 0x5C..0x5E have constructors; 0x5B and anything else fail.
         if (source.Kind is not (0x57 or 0x58 or 0x59 or 0x5A or 0x5C or 0x5D or 0x5E)) return false;
         // :296 / :380: gBuildNodePlacement resolves work.half before construction and stores it in object->unk12.
@@ -523,8 +599,8 @@ public sealed class SpawnTableFactory
         PeriodicParticleEmitter? periodicEmitter = null;
         if (source.Kind == PeriodicParticleEmitter.KindByte)
         {
-            periodicEmitter = SpawnPeriodicEmitter(type, row, source, position, hasOwner, ownerBlock,
-                placementAnchor, link?.PeriodicEmitter?.Matrix ?? link?.GlowActor?.Matrix);
+            periodicEmitter = SpawnPeriodicEmitter(type, row, source, position, resolved, placement, hasOwner,
+                ownerBlock, placementAnchor, wholeBlock: placementAnchor is not null || CopiesLink(source, link));
             if (periodicEmitter is null) return false;
         }
         // gSpawnObjectFromTable.c:319-320,347-386: construct the kind-0x59 glow actor (including its
@@ -533,10 +609,32 @@ public sealed class SpawnTableFactory
         Kind59GlowActor? glowActor = null;
         if (source.Kind == Kind59GlowActor.SpawnKind)
         {
-            glowActor = SpawnKind59Actor(type, row, source, position, nodeWidth, hasOwner, ownerBlock);
+            glowActor = SpawnKind59Actor(type, row, source, position, resolved, placement, nodeWidth, hasOwner,
+                ownerBlock);
             if (glowActor is null) return false;
+            glowActor.SpawnFactory = this;
+            glowActor.SpawnRecord = source;
+            glowActor.SpawnAnchorPosition = position;
+            glowActor.SpawnAnchorBasis = ownerBlock;
+            glowActor.SpawnAnchorScale = anchorScale;
+            glowActor.SpawnPlacementAnchor = placementAnchor;
+            glowActor.SpawnAnchorNode = anchorNode;
         }
-        var spawned = new SpawnedTableObject(type, row, source, depth, periodicEmitter, nodeWidth, glowActor);
+        // gSpawnObjectFromTable.c:328-330,383-386: constructor and message 0 of kind 0x5A, which fails
+        // without a holder model (gSpawnMeshFractureDebris.c:247-253). It needs the anchor node; a
+        // caller without one keeps the record-only object.
+        MeshFractureEntity? meshFracture = null;
+        if (source.Kind == MeshFractureEntity.SpawnKind && anchorNode is { } holderNode
+            && MeshFractureEntity.IsPortedVariant(source, holderNode))
+        {
+            meshFracture = MeshFractureEntity.Create(source, holderNode, placement, Random, DebrisFragments,
+                ParticlePoolState, EmitterMemory?.IsLowDetail() == 1);
+            if (meshFracture is null) return false;
+        }
+        var spawned = new SpawnedTableObject(type, row, source, depth, periodicEmitter, nodeWidth, glowActor)
+        {
+            Placement = placement, Position = resolved, MeshFracture = meshFracture,
+        };
         // :411-417: the record's +0x2E is the strength of the radial contact blast the new object
         // runs at its own position and +0x30 its radius (gApplyRadialContactDamage, func_800410BC,
         // with D_8009F374 as the source record). A non-positive radius sends the object message 9
@@ -544,7 +642,7 @@ public sealed class SpawnTableFactory
         // table objects' func24 chain, which the port does not keep, so the message-9 branch has
         // no consumer here.
         if (_table.GetSpawnRecordCell(row, type) is { Unk2E: not 0 } cell && cell.Unk30 > 0)
-            OnRadialContact?.Invoke(position, cell.Unk2E, cell.Unk30);
+            OnRadialContact?.Invoke(resolved, cell.Unk2E, cell.Unk30);
         // :419-421 links the object, :424-478 plays its sound - before the child chain below.
         created.Add(spawned);
         if (periodicEmitter is not null)
@@ -557,10 +655,14 @@ public sealed class SpawnTableFactory
             _pendingGlowActors.Add(glowActor);
             OnGlowActorSpawned?.Invoke(glowActor);
         }
+        if (meshFracture is not null) OnMeshFractureSpawned?.Invoke(meshFracture);
+        if (link is not null && source.Kind == SpawnTableEntry.KindDomeMeshEffect)
+            OnChildDomeSpawned?.Invoke(spawned);
 
         // :486-499. The link test compares the link's own type and its unk06, which
         // gInitSpawnMotionState.c:93 copies from the definition's child byte +0x15.
-        if (link is { } parent && parent.Record.Column == type && parent.Record.ChildColumn == 0) return true;
+        if (link is { } parent && parent.Record.Column == type
+            && (parent.GlowActor?.Unk06 ?? parent.Record.ChildColumn) == 0) return true;
         if (I32(source.Payload, 0x24) != 0) return true;
         byte child = source.ChildColumn;
         if (child == 0) return true;
@@ -572,13 +674,139 @@ public sealed class SpawnTableFactory
         // the request keeps the same parent (<c>object->parent1C = parent</c>, :353-356), so the
         // child chain shares the owner block and the anchor.
         SpawnObjectFromTable(child, row, position, viewAnchors, spawned, depth + 1, created, hasOwner,
-            ownerBlock, anchorScale, placementAnchor);
+            ownerBlock, anchorScale, placementAnchor, anchorNode);
+        // :501-502: the C ignores the recursive result, so a rejected child is consumed as well.
+        // Without this gStepSpawnNodeTimers.c:72-89 would request the child again on the next frame.
+        if (glowActor is not null)
+        {
+            glowActor.Unk06 = 0;
+            glowActor.Flags0F |= 2;
+        }
+        if (periodicEmitter is not null)
+        {
+            periodicEmitter.Unk06 = 0;
+            periodicEmitter.Flags0F |= 2;
+        }
         return true;
     }
 
-    private PeriodicParticleEmitter? SpawnPeriodicEmitter(byte type, int row, SpawnTableRecord source,
+    // The holder's position, or the node's own once the holder is gone (gResolveNodeTransform.c:57-99).
+    private static (int X, int Y, int Z) AnchorPosition(SpawnAnchorNode node) =>
+        node.Holder is { } holder ? (holder.X, holder.Y, holder.Z) : (node.X, node.Y, node.Z);
+
+    // gBuildNodePlacement.c:176: x != 0 && (o->flags & 8).
+    private static bool CopiesLink(SpawnTableRecord source, SpawnedTableObject? link) =>
+        (Flags32(source) & 8) != 0 && link?.LinkMatrix is { Length: >= 12 };
+
+    /// <summary>
+    /// The position gResolveNodeTransform (<c>gResolveNodeTransform.c:51-101</c>) hands back: the block's
+    /// own translation, plus the parent's under flags bit 0x100. The C rotates that translation by
+    /// the parent into its scratch block first but then overwrites the result with the unrotated sum
+    /// (<c>:60-72,81-93</c>).
+    /// </summary>
+    private static (int X, int Y, int Z) ResolveNodePosition(ushort flags, int[] placement,
+        (int X, int Y, int Z) parent) =>
+        (flags & 0x100) != 0
+            ? (unchecked(placement[9] + parent.X), unchecked(placement[10] + parent.Y),
+                unchecked(placement[11] + parent.Z))
+            : (placement[9], placement[10], placement[11]);
+
+    /// <summary>
+    /// The placement block of one spawn: <c>gBuildNodePlacement.c:176-191</c> for a flag-8 child of
+    /// <paramref name="link"/>, <c>:264-309</c> with a holder instance, <c>:310-354</c> without one.
+    /// </summary>
+    /// <remarks>
+    /// A request whose owner is known only by position and basis takes the holder path with an effect
+    /// point of (0, 0, 0). Its rot_b basis (<c>:90-123</c>) stays out as before - the consumers of
+    /// those kinds do not read it - so the negative-angle draws of ten bank-0 dome records and two
+    /// bank-0 emitter records are not made there.
+    /// </remarks>
+    private int[] ResolvePlacement(SpawnTableRecord source, SpawnedTableObject? link,
         (int X, int Y, int Z) position, bool hasOwner, int[]? ownerBlock,
-        PeriodicPlacementAnchor? placementAnchor, int[]? linkMatrix)
+        PeriodicPlacementAnchor? placementAnchor, SpawnAnchorNode? anchorNode)
+    {
+        if (CopiesLink(source, link)) return link!.Value.LinkMatrix![..12];                    // :176-191
+        var def = PlacementDefinition(source);
+        if (anchorNode is { } node)
+            return node.Holder is { } holder
+                ? BuildHolderPlacementBlock(def, holder.Basis, (holder.X, holder.Y, holder.Z),
+                    holder.EffectPoint(def.Unk1E), Random)
+                : BuildNodePlacementBlock(def, node.Basis, (node.X, node.Y, node.Z), Random);
+        if (placementAnchor is { } anchor)
+            return BuildNodePlacementBlock(def, anchor.Basis, (anchor.X, anchor.Y, anchor.Z), Random);
+
+        var block = new int[12];
+        int[] basis = ownerBlock is { Length: >= 9 } ? ownerBlock : IdentityBasis;
+        // :311-313: without a holder, flags bit 0 skips the record's offset.
+        if (hasOwner || (def.Flags32 & 1) == 0) BuildPlacementOffset(def, Random, block, 9);
+        bool parentRelative = (def.Flags32 & 0x100) != 0;
+        if (!parentRelative)
+        {
+            if (hasOwner && (def.Flags32 & 4) != 0)
+                (block[9], block[10], block[11]) = ScriptRender.ComposeTranslation(block[9], block[10], block[11],
+                    new Gte.Mat(basis, 0, 0, 0));
+            block[9] = unchecked(block[9] + position.X);
+            block[10] = unchecked(block[10] + position.Y);
+            block[11] = unchecked(block[11] + position.Z);
+        }
+        bool copiesBasis = (def.Flags32 & 4) != 0 ? !(hasOwner && parentRelative) : parentRelative && !hasOwner;
+        Array.Copy(copiesBasis ? basis : IdentityBasis, block, 9);
+        return block;
+    }
+
+    /// <summary>
+    /// The holder path of gBuildNodePlacement (<c>gBuildNodePlacement.c:264-309</c> and the
+    /// <c>LDefault</c> basis of <c>:360-373</c>): the holder's effect point plus the record's offset,
+    /// rotated by the holder under flags bit 2, translated by it unless bit 0x100 keeps the block local.
+    /// </summary>
+    private static int[] BuildHolderPlacementBlock(PeriodicEmitterDefinition def, int[] holderBasis,
+        (int X, int Y, int Z) holderPosition, (int X, int Y, int Z) effectPoint, Func<uint> random)
+    {
+        var block = new int[12];
+        BuildPlacementOffset(def, random, block, 9);                                           // :278-282
+        block[9] = unchecked(block[9] + effectPoint.X);                                        // :277
+        block[10] = unchecked(block[10] + effectPoint.Y);
+        block[11] = unchecked(block[11] + effectPoint.Z);
+        var rotation = new int[9];
+        if ((def.Flags32 & 0x104) == 4)                                                        // :283-305
+        {
+            var parent = new Gte.Mat(holderBasis, 0, 0, 0);
+            var (x, y, z) = ScriptRender.ComposeTranslation(block[9], block[10], block[11], parent);
+            block[9] = unchecked(x + holderPosition.X);
+            block[10] = unchecked(y + holderPosition.Y);
+            block[11] = unchecked(z + holderPosition.Z);
+            Array.Copy(BuildPlacementRotation(def, random, rotation)
+                ? ScriptRender.Compose(new Gte.Mat(rotation, 0, 0, 0), parent).W : holderBasis, block, 9);
+            return block;
+        }
+        if ((def.Flags32 & 0x100) == 0)                                                        // :306-309
+        {
+            block[9] = unchecked(block[9] + holderPosition.X);
+            block[10] = unchecked(block[10] + holderPosition.Y);
+            block[11] = unchecked(block[11] + holderPosition.Z);
+        }
+        Array.Copy(BuildPlacementRotation(def, random, rotation) ? rotation : IdentityBasis, block, 9); // :360-373
+        return block;
+    }
+
+    // The gBuildNodePlacement fields of a definition of any kind; FromPayload covers kind 0x5E only.
+    private static PeriodicEmitterDefinition PlacementDefinition(SpawnTableRecord source)
+    {
+        byte[] p = source.Payload;
+        return new PeriodicEmitterDefinition
+        {
+            Kind = source.Kind,
+            Unk18 = S16(p, 0x18), Unk1A = S16(p, 0x1A), Unk1C = S16(p, 0x1C),
+            Unk1E = p.Length > 0x1E ? unchecked((sbyte)p[0x1E]) : (sbyte)0,
+            Flags32 = Flags32(source),
+            Unk3C = S16(p, 0x3C), Unk3E = S16(p, 0x3E),
+            Unk48 = unchecked((ushort)S16(p, 0x48)), Unk4A = unchecked((ushort)S16(p, 0x4A)),
+        };
+    }
+
+    private PeriodicParticleEmitter? SpawnPeriodicEmitter(byte type, int row, SpawnTableRecord source,
+        (int X, int Y, int Z) position, (int X, int Y, int Z) resolved, int[] placement, bool hasOwner,
+        int[]? ownerBlock, PeriodicPlacementAnchor? placementAnchor, bool wholeBlock)
     {
         var def = PeriodicEmitterDefinition.FromPayload(source.Payload);
         if (def is null) return null;
@@ -598,22 +826,24 @@ public sealed class SpawnTableFactory
         emitter.Flags10 = ApplySpawnTypeFlags(emitter.Flags10, GetCellFlags(row, type),
             Resolve(row, type) is not null);
         if (row == 1) emitter.Flags10 |= 2;
-        emitter.WorldPosition = position;
-        if (placementAnchor is { } anchor)
+        // A parent-relative emitter (flags 0x100, shipped once: M4A1 bank 0 column 0x61) keeps the port's
+        // owner-synced form, whose draw places the nodes at the owner block itself; its record offset
+        // stays out there with and without an owner. Only the gate above measures it.
+        var at = (def.Flags32 & 0x100) != 0 ? position : resolved;
+        emitter.WorldPosition = at;
+        if (wholeBlock)
         {
             // gSpawnObjectFromTable.c:368-381: the twelve-word block gBuildNodePlacement resolved into
             // work.matrix is copied over the object's +0x34 matrix before message 0 runs; message 0
             // then writes the object position +0x28..+0x30 from the anchor (gHandlePeriodicEffect.c:72-79).
-            emitter.PlacementAnchor = anchor;
-            int[] block = BuildNodePlacementBlock(def, anchor.Basis, (anchor.X, anchor.Y, anchor.Z),
-                Random, linkMatrix);
-            Array.Copy(block, emitter.Matrix, 12);
+            if (placementAnchor is { } anchor) emitter.PlacementAnchor = anchor;
+            Array.Copy(placement, emitter.Matrix, 12);
         }
         else
         {
-            emitter.Matrix[9] = position.X;
-            emitter.Matrix[10] = position.Y;
-            emitter.Matrix[11] = position.Z;
+            emitter.Matrix[9] = at.X;
+            emitter.Matrix[10] = at.Y;
+            emitter.Matrix[11] = at.Z;
         }
         emitter.Random = Random;
         emitter.HasOwner = hasOwner;
@@ -642,7 +872,8 @@ public sealed class SpawnTableFactory
     }
 
     private Kind59GlowActor? SpawnKind59Actor(byte type, int row, SpawnTableRecord source,
-        (int X, int Y, int Z) position, short nodeWidth, bool hasOwner, int[]? ownerBlock)
+        (int X, int Y, int Z) position, (int X, int Y, int Z) resolved, int[] placement, short nodeWidth,
+        bool hasOwner, int[]? ownerBlock)
     {
         var actor = new Kind59GlowActor(source, Random);
         actor.Row = row;
@@ -657,30 +888,22 @@ public sealed class SpawnTableFactory
         if (hasOwner && ownerBlock is { Length: >= 9 } basis)
         {
             actor.UpdateOwnerBlock(basis, position.X, position.Y, position.Z);
-            // gBuildNodePlacement.c:285-298,326-341: when parent-relative bit 0x100 is clear and
-            // rotate-by-parent bit 4 is set, the placement basis copies the owner's 3x3 basis.
-            if ((actor.Flags1A & 0x100) == 0 && (actor.Flags1A & 4) != 0)
-                Array.Copy(basis, actor.Matrix, 9);
         }
         else if (hasOwner)
         {
             actor.UpdateOwnerPosition(position.X, position.Y, position.Z);
         }
 
-        // gBuildNodePlacement.c:295-325 / gResolveNodeTransform.c:57-71: parent-relative nodes
-        // keep local offset in Matrix[9..11] (added to OwnerBlock[9..11] at draw time); world-space
-        // nodes store their spawn position in Matrix[9..11].
-        if (hasOwner && (actor.Flags1A & 0x100) != 0)
+        // gSpawnObjectFromTable.c:368-381: the resolved block, before message 0 reads it.
+        // gResolveNodeTransform.c:57-71: parent-relative nodes keep their local offset in
+        // Matrix[9..11] (added to OwnerBlock[9..11] at draw time); the port keeps no live parent
+        // for an ownerless request, so those store the resolved position.
+        Array.Copy(placement, actor.Matrix, 12);
+        if (!hasOwner)
         {
-            actor.Matrix[9] = 0;
-            actor.Matrix[10] = 0;
-            actor.Matrix[11] = 0;
-        }
-        else
-        {
-            actor.Matrix[9] = position.X;
-            actor.Matrix[10] = position.Y;
-            actor.Matrix[11] = position.Z;
+            actor.Matrix[9] = resolved.X;
+            actor.Matrix[10] = resolved.Y;
+            actor.Matrix[11] = resolved.Z;
         }
 
         // gSpawnObjectFromTable.c:383-386: message 0 (gHandleActor59Msg); teardown on failure.

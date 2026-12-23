@@ -41,6 +41,55 @@ public class FrontEndTextTests
         Assert.Throws<InvalidDataException>(() => FrontEndText.Parse(data));
     }
 
+    // gLookupTextString.c:4-12,65-89 reads u16 offsets from the entries base;
+    // gSetupTitleScreenPlayerNames.c:52-68 resolves IDs 0xC8 (200) and 0xD2 (210) into the title
+    // player name slots, falling back to "Play 1"/"Play 2" when missing.
+    [Fact]
+    public void ParsesUnsignedOffsetsAcross0x8000BoundaryIntoTitlePlayerNames()
+    {
+        const int entriesBase = 4;
+        const ushort id1 = 200; // 0xC8
+        const ushort id2 = 210; // 0xD2
+        const ushort offset1 = 0x7FFC; // 32764
+        const ushort offset2 = 0x8000; // 32768
+        byte[] first = Encoding.ASCII.GetBytes("RED\0");
+        byte[] second = Encoding.ASCII.GetBytes("BLUE\0");
+
+        var payload = new byte[entriesBase + offset2 + second.Length];
+        BinaryPrimitives.WriteUInt16LittleEndian(payload.AsSpan(0), 1);
+        BinaryPrimitives.WriteUInt16LittleEndian(payload.AsSpan(2), 2);
+        BinaryPrimitives.WriteUInt16LittleEndian(payload.AsSpan(4), id1);
+        BinaryPrimitives.WriteUInt16LittleEndian(payload.AsSpan(6), offset1);
+        BinaryPrimitives.WriteUInt16LittleEndian(payload.AsSpan(8), id2);
+        BinaryPrimitives.WriteUInt16LittleEndian(payload.AsSpan(10), offset2);
+        first.CopyTo(payload, entriesBase + offset1);
+        second.CopyTo(payload, entriesBase + offset2);
+
+        var table = FrontEndText.Parse(payload);
+        Assert.Equal("RED", table.Lookup(id1));
+        Assert.Equal("BLUE", table.Lookup(id2));
+        Assert.Null(table.Lookup(205));
+
+        var frontEnd = new PrecinctAssaultFrontEnd();
+        Assert.Equal(PrecinctAssaultFrontEnd.DefaultPlayer1Name, frontEnd.PlayerName(0));
+        Assert.Equal(PrecinctAssaultFrontEnd.DefaultPlayer2Name, frontEnd.PlayerName(1));
+
+        frontEnd.SetupTitleScreenPlayerNames(table.Lookup);
+        Assert.Equal("RED", frontEnd.PlayerName(0));
+        Assert.Equal("BLUE", frontEnd.PlayerName(1));
+        Assert.NotEqual(PrecinctAssaultFrontEnd.DefaultPlayer1Name, frontEnd.PlayerName(0));
+        Assert.NotEqual(PrecinctAssaultFrontEnd.DefaultPlayer2Name, frontEnd.PlayerName(1));
+
+        // Truly invalid offsets (into the entry table or past the payload end) stay rejected.
+        var insideEntries = (byte[])payload.Clone();
+        BinaryPrimitives.WriteUInt16LittleEndian(insideEntries.AsSpan(10), 4);
+        Assert.Throws<InvalidDataException>(() => FrontEndText.Parse(insideEntries));
+
+        var pastPayloadEnd = (byte[])payload.Clone();
+        BinaryPrimitives.WriteUInt16LittleEndian(pastPayloadEnd.AsSpan(10), (ushort)(offset2 + second.Length));
+        Assert.Throws<InvalidDataException>(() => FrontEndText.Parse(pastPayloadEnd));
+    }
+
     // gInitNameEntryAlphabet.c:34-35 installs the 64 bytes at D_8009B3EC; SLUS_007.39 holds
     // "A-Z a-z 0-9 _ space" there, in that order.
     [Fact]

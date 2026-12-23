@@ -1,4 +1,4 @@
-Status: OPEN — pkg 1225 delivered (pkg/1225; task/1225-260b); the Open items below stay open.
+Status: OPEN — pkg 1226 delivered (pkg/1226; task/1226-260: dome lobe arc colour drain and the per-world-tick frame-delta clock (task/1226-260b, 5afcc85)); the Open items below stay open.
 
 ## Problem
 

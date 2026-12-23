@@ -124,6 +124,12 @@ public sealed record RibbonBeam(RibbonParams Params, IReadOnlyList<(int X, int Y
     internal (short X, short Y, short Z)[]? Velocities { get; set; }
 
     /// <summary>
+    /// The 0x800 active flag gTickBeamNodeList.c:66-73 sets on a node's first list pass so
+    /// subsequent passes step it with gStepBeamNode (gTickBeamNodeList.c:64-66).
+    /// </summary>
+    internal bool Activated { get; set; }
+
+    /// <summary>
     /// The 0x1000 retire flag gStepBeamNode.c:139-142 raises once no entry timer still runs;
     /// gTickBeamNodeList.c:58-63 unlinks the node on the next pass.
     /// </summary>
@@ -173,6 +179,12 @@ public sealed record ChainArcBeam(RibbonParams Params, IReadOnlyList<(int X, int
     /// node +0x14 (arg10) is non-zero; gStepBeamNode.c:132-136 integrates the interior vertices.
     /// </summary>
     internal (short X, short Y, short Z)[]? Velocities { get; set; }
+
+    /// <summary>
+    /// The 0x800 active flag gTickBeamNodeList.c:66-73 sets on a node's first list pass so
+    /// subsequent passes step it with gStepBeamNode (gTickBeamNodeList.c:64-66).
+    /// </summary>
+    internal bool Activated { get; set; }
 
     /// <summary>
     /// The 0x1000 retire flag gStepBeamNode.c:139-142 raises once no entry timer still runs;
@@ -415,7 +427,8 @@ public static class BeamGeometry
     {
         ArgumentNullException.ThrowIfNull(draw);
         var p = ArmedLobeParams;
-        return new RibbonBeam(p, TessellateStrip(p.Segments, p.Arg9, p.Arg10, start, end, draw));
+        var rings = TessellateStrip(p.Segments, p.Arg9, p.Arg10, start, end, draw, out var velocities);
+        return new RibbonBeam(p, rings) { Velocities = velocities };
     }
 
     /// <summary>The fixed parameter set of the armed-lobe gCreateRibbonBeam call (gUpdateDomeFieldEffect.c:372-374).</summary>
@@ -932,6 +945,70 @@ public sealed record DomePatchMesh(
 }
 
 /// <summary>
+/// The 0x4C-byte anchor node <c>e-&gt;unk1C</c> (<c>struct Unk3D680</c> / <c>struct Unk8006D52_1C</c>)
+/// built by <c>gCreateModelNode</c> (<c>gCreateModelNode.c:163-254</c>), stored on the spawned
+/// effect by <c>gSpawnObjectFromTable.c:352</c> (<c>object-&gt;parent1C = parent</c>), synced by
+/// <c>gSyncAttachedNodes</c> (<c>gSyncAttachedNodes.c:118-171</c>), and read by
+/// <c>gDrawGroundMarker.c:121-127</c> when the node's <c>+0x10</c> team bits are clear.
+/// </summary>
+internal sealed class MarkerAnchorLink
+{
+    internal MarkerAnchorLink(LiveEntity? owner)
+    {
+        if (owner is not null)
+        {
+            // gCreateModelNode.c:174-180: source != 0 stores source at +0x04, caches source->unk08
+            // at +0x08 (or -1 when zero), and clears +0x38 to 0.
+            Owner = owner;
+            int word08 = EntityWord08(owner);
+            OwnerWord08 = word08 == 0 ? -1 : word08;
+            Unk38 = 0;
+        }
+        else
+        {
+            // gCreateModelNode.c:185-212: source == 0 writes a 3x3 basis into +0x04..+0x24 and
+            // sets +0x38 = 1.
+            Unk38 = 1;
+        }
+    }
+
+    /// <summary>Anchor <c>+0x04</c>: the linked source entity while <see cref="Unk38"/> is 0 (<c>gCreateModelNode.c:175</c>).</summary>
+    internal LiveEntity? Owner { get; }
+
+    /// <summary>Anchor <c>+0x08</c>: cached <c>source-&gt;unk08</c> (<c>-1</c> when zero, <c>gCreateModelNode.c:176-179</c>).</summary>
+    internal int OwnerWord08 { get; }
+
+    /// <summary>
+    /// Anchor <c>+0x38</c>: <c>0</c> while attached to <see cref="Owner"/>, <c>1</c> when spawned
+    /// without a source (<c>gCreateModelNode.c:212</c>) or detached by <c>gSyncAttachedNodes</c>
+    /// (<c>gSyncAttachedNodes.c:170</c>).
+    /// </summary>
+    internal byte Unk38 { get; set; }
+
+    /// <summary>
+    /// <c>gSyncAttachedNodes.c:118-171</c> (run by <c>gRunEntityWorldTick.c:79</c> before
+    /// <c>gTickEffectNodes</c>): while <c>unk38 == 0</c>, compares <c>owner-&gt;unk08</c> against
+    /// the cached <c>+0x08</c> and detaches the anchor with <c>unk38 = 1</c> once they diverge.
+    /// </summary>
+    internal void Sync()
+    {
+        if (Unk38 != 0 || Owner is null) return;
+        if (EntityWord08(Owner) != OwnerWord08)
+            Unk38 = 1;
+    }
+
+    /// <summary>
+    /// Retail entity <c>+0x08</c> word: <see cref="LiveEntity.RuntimeId"/> with bit <c>0x800000</c>
+    /// set while a player unit is retired (<c>gRetirePlayerUnit.c:102</c>, cleared by
+    /// <c>gRespawnPlayerEntity.c:127</c>).
+    /// </summary>
+    internal static int EntityWord08(LiveEntity entity) =>
+        entity is PlayerUnit player && player.Dead
+            ? entity.RuntimeId | 0x800000
+            : entity.RuntimeId;
+}
+
+/// <summary>
 /// Live kind-0x5C state initialized by gSpawnDomeMeshEffect and stepped by gTickEffectNodes
 /// (<c>func_8006D770</c>, the second list pass of gRunSceneListPasses over <c>D_800A1070[2]</c>).
 /// </summary>
@@ -947,13 +1024,14 @@ internal sealed class DomeMuzzleEffect
     private short _previousWidth;
 
     internal DomeMuzzleEffect(SpawnTableRecord record, DomePatchMesh? mesh, int x, int y, int z,
-        short? nodeWidth = null, byte teamFlags = 0)
+        short? nodeWidth = null, byte teamFlags = 0, MarkerAnchorLink? link = null)
     {
         Mesh = mesh;
         (X, Y, Z) = (x, y, z);
         Row = record.Row;
         Column = record.Column;
         TeamFlags = teamFlags;
+        Link = link;
         var p = record.Payload;
         short S16(int offset) => BinaryPrimitives.ReadInt16LittleEndian(p.AsSpan(offset));
         _growth = S16(0x34);
@@ -993,6 +1071,14 @@ internal sealed class DomeMuzzleEffect
     /// reads to select the flat branch's source record. Zero for every other kind-0x5C node.
     /// </summary>
     internal byte TeamFlags { get; }
+
+    /// <summary>
+    /// The node's <c>+0x1C</c> anchor link (<c>e-&gt;unk1C</c>, <c>gSpawnObjectFromTable.c:352</c>):
+    /// when <see cref="TeamFlags"/> has bits <c>0x08</c> and <c>0x10</c> clear and this anchor's
+    /// <c>+0x38</c> is 0, <c>gDrawGroundMarker.c:121-125</c> selects its <c>+0x04</c> owner entity
+    /// as the flat-branch source record.
+    /// </summary>
+    internal MarkerAnchorLink? Link { get; }
 
     /// <summary>Spawn-table bank of the source record, the row the installed cell word is read from.</summary>
     internal int Row { get; }
@@ -1219,6 +1305,7 @@ public sealed class ParticleLight
     /// Particle-emitter lights do not use this request.
     /// </summary>
     public LightRequest? ObjectLightRequest { get; internal set; }
+    internal LightObjectEffect? ObjectLight { get; set; }
     /// <summary>
     /// Todo 323: the D_8009F780 grid node this kind-0x5D light materialized through
     /// gSpawnDynamicLightEffect/gSpawnDynamicLightNode (MapLightGrid.SpawnFromRequest), linked

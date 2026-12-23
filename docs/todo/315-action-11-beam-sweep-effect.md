@@ -1,4 +1,4 @@
-Status: OPEN — pkg 1225 delivered (pkg/1225; task/1225-315); the Open items below stay open.
+Status: OPEN — pkg 1226 delivered (pkg/1226; task/1226-315: ground-marker link-colour fallback); the Open items below stay open.
 
 ## Problem
 
@@ -108,11 +108,14 @@ action-0x0F message-9 chain (weapon-pass item 5).
 
 - Kai's visual/gameplay check of the rendered flag-4 untextured `POLY_G4` beam-sweep ribbon on
   screen remains before board closure.
-- `gDrawGroundMarker`'s tilted cone branch (:95-107) stays unported (it needs the node basis the
-  port does not keep); it selects no team source, so no team-bit work remains there. The flat
-  branch's link-colour fallback (`e->unk1C->unk04` when the link exists and its +0x38 is 0,
-  :121-127) is likewise unported because the port's node keeps no link; every shipped
-  weapon-spawned marker node is now either team-tagged (carried) or takes the 0 source.
+- `gDrawGroundMarker`'s tilted cone branch (:95-107) stays unported (it needs the node `+0x98` bit
+  `0x400` copied from record `+0x52` by `gSpawnDomeMeshEffect.c:130`, and none of the 604
+  reassembled kind-0x5C records is flagged); it selects no team source, so no team-bit work remains
+  there. The flat branch's link-colour fallback (`e->unk1C->unk04` when the link exists and its
+  `+0x38` is 0, :121-127) was delivered in pkg 1226 (`task/1226-315`, commit `c1482b4`): the marker
+  node now carries a `MarkerAnchorLink` from the action-0x0F spawn path and draw-time selection falls
+  back to the anchor owner when the team bits are clear, pinned by
+  `BeamSweepEffectTests.GroundMarkerLinkColourFallbackFollowsAnchorStateAndYieldsToTeamBits`.
 - Fidelity question for the lead (deliberately not changed here): the disc's player spawn record
   (tACT+8) carries +0x00 = the plain actor id (12/16 in PA/CONFT.MIS, verified in the disc bytes)
   and `gInitEntityBase.c:119` copies it to the entity's +0x14, while the spawners OR 0x8000

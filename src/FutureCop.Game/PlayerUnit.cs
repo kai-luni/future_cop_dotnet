@@ -126,6 +126,12 @@ public sealed class PlayerUnit : LiveEntity
     public int WorldY { get; set; }
     public int WorldZ { get; set; }
 
+    /// <summary>
+    /// The player's live locomotion entity words: gTickOnFootPhysics.c:910-914 and
+    /// gTickHoverPhysics.c:496-501 write +0x78 and +0x84 in the body updated by the frame.
+    /// </summary>
+    public FutureCop.Game.Mech.MechBody? MotionBody { get; set; }
+
     /// <summary>info+0xA2: the charge word the gauge display consumes (func_80058210:104-114).</summary>
     public int GaugeCharge { get; set; }
 

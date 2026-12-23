@@ -521,19 +521,21 @@ sealed class MenuWindow : IDisposable
     /// Drains the resize and expose events of the blocking boot playback, so the next presented movie
     /// frame is composited at the window's current size (the menu loop's Pump has not run yet). Only
     /// ConfigureNotify (22) and Expose (12) are consumed: any other event stays queued for
-    /// <see cref="TakeSkipKeyPress"/> and Pump, which keeps the skip-key path untouched.
+    /// <see cref="TakeSkipKeyPress"/> and Pump, which keeps the skip-key path untouched. The kind
+    /// filter is <see cref="ResizePump"/>; the X11 calls stay here.
     /// </summary>
     private void PumpResize()
     {
+        var pump = new ResizePump();
         while (XPending(display) > 0)
         {
             XPeekEvent(display, nextEvent);
-            switch (BitConverter.ToInt32(nextEvent))
-            {
-                case 12: _needsRedraw = true; break;
-                case 22: _needsRedraw = true; _sizeDirty = true; break;
-                default: return;
-            }
+            int kind = BitConverter.ToInt32(nextEvent);
+            if (!pump.Next(kind))
+                return;
+            _needsRedraw = true;
+            if (kind == ResizePump.ConfigureNotify)
+                _sizeDirty = true;
             XNextEvent(display, nextEvent);
         }
     }

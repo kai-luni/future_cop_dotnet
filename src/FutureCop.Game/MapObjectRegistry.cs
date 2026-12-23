@@ -805,6 +805,16 @@ public sealed class PlacedProp : IRegisteredMapObject, IGroundSurface, ISceneRen
         // bit 0x80 selects the 0x01000000 form.
         ObjectFlags = record.Flags & 0xFFBFFFFFu;
         if ((ObjectFlags & 0x80) != 0) ObjectFlags |= 0x01000000u;
+        // gInitEntityBase also copies the words the base-damage arm reads and writes
+        // (8002AA1C.c:79-134): unk19 = max(src+0x1F, 15) -> obj+0x19 (:122-126), src+0x20 ->
+        // obj+0x20 (:127) and health u16 +0x18 -> obj+0x1C (:130); the request header's first
+        // script word is obj+0x94 (:108), kept as the raw RPNS offset (MissionEntities). The
+        // occupancy spawn can rewrite obj+0x20 afterwards (func_8003FA34 -> func_800402DC); the
+        // port does not model that rewrite for placed props.
+        Flags19 = (byte)Math.Max(record.U8(0x1F), 15);
+        SlotIndex = (byte)record.U8(0x20);
+        Health = unchecked((short)record.Health);
+        DamageScript = record.Scripts.Count > 0 ? record.Scripts[0] : 0;
         (Row, Column) = (X >> 17, Z >> 17);
         // Message 2 transforms the frame-zero vertex into obj+0x5C. The ground query
         // reads obj+0x6E (instance +0x46, gInitModelInstance's unk06), not the radius at +0x68.
@@ -865,28 +875,126 @@ public sealed class PlacedProp : IRegisteredMapObject, IGroundSurface, ISceneRen
     public uint ObjectFlags { get; set; }
     /// <summary>Registry hook invoked on message 5 to drop the ground entry and the live slot.</summary>
     internal Action<PlacedProp>? Remove { get; set; }
+    /// <summary>obj+0x19: max(record +0x1F, 15) at spawn (8002A5F4.c:122-126). The damage arm packs
+    /// the hit kind into bits 3.. on message 14 (8002AA1C.c:106-108) and clears them on message 11
+    /// (:111).</summary>
+    public byte Flags19 { get; set; }
+    /// <summary>obj+0x1C (s16): health, the record's u16 +0x18 at spawn (8002A5F4.c:130); the damage
+    /// arm subtracts the hit amount with 16-bit wrap (8002AA1C.c:102-103).</summary>
+    public short Health { get; set; }
+    /// <summary>obj+0x20: the record's +0x20 byte at spawn (8002A5F4.c:127), the table index the
+    /// quartile-change guard reads (8002AA1C.c:123). The occupancy spawn can rewrite the byte
+    /// (func_8003FA34 -> func_800402DC); the port does not model that rewrite for placed props.</summary>
+    public byte SlotIndex { get; set; }
+    /// <summary>obj+0x8C: who dealt the lethal hit (8002AA1C.c:114-121). gInitEntityBase leaves the
+    /// word unwritten (8002A5F4.c); the port starts it at 0, like <see cref="LiveEntity.SourceUnitWord"/>.</summary>
+    public uint SourceUnitWord { get; set; }
+    /// <summary>obj+0x94: the damage script, the request header's first script word kept as the raw
+    /// RPNS offset (8002A5F4.c:108); 0 runs no script (8002AA1C.c:128-129).</summary>
+    public int DamageScript { get; }
+    /// <summary>Hook for the gFlagQuartileChange call of the damage arm (func_8003BA50,
+    /// 8002AA1C.c:123-124), with the old health. Null in production: no producer reaches a placed
+    /// prop's damage arm.</summary>
+    internal Action<PlacedProp, int>? QuartileChange { get; set; }
+    /// <summary>Hook for the gInterpretEntityScript call of the damage arm (func_80069D68,
+    /// 8002AA1C.c:128-129): (prop, script, dead, source). Null in production for the same reason.</summary>
+    internal Action<PlacedProp, int, int, int>? RunDamageScript { get; set; }
 
     /// <summary>
     /// Retail message dispatch (gHandlePlacedPropMsg.c:71-106): message 1 answers 0xA4 (:77-78);
     /// message 2 is the spawn arm the loader already ran through the constructor (:79-89);
     /// message 5 removes the ground key entry before the base handler (:91-94,
-    /// gRemoveGroundKeyEntry, 80063194.c:47-61); message 6 returns 0 (:94-95); the remaining
-    /// messages forward to gEntityBaseHandler (:96-105), which the port answers with 0 for these
-    /// static props (no damage, script or draw state reaches them).
+    /// gRemoveGroundKeyEntry, 80063194.c:47-61); message 6 returns 0 (:94-95); messages 11 and 14
+    /// forward to gEntityBaseHandler (:96-105), which routes them to gApplyEntityBaseDamage
+    /// (8002AD58.c:98-100 -> 8002AA1C.c:79-134, <see cref="ApplyBaseDamage"/>); the remaining
+    /// messages forward to gEntityBaseHandler, which the port answers with 0 for these static
+    /// props. Message 10 is not a damage message: the base handler answers 1 for it
+    /// (8002AD58.c:103-105, asm 0x8002AE20), a return value this dispatch does not model.
     /// </summary>
-    // Retail routes messages 11 and 14 to gApplyEntityBaseDamage (8002AD58.c:98-100), which answers
-    // 0 without touching health, flags, the source word or the damage script when obj+0x24 carries
-    // 0x80 (8002AA1C.c:87-89). Every shipped type-12 record carries that bit (census: 22 records
-    // across CW - M2C 13, OV 3, M1A1 2, M3B 2, LAX1 1, M3A 1, pinned by
-    // PlacedPropEntityDrawTests.ShippedType12Records_CarryTheIgnoreHitsBit), so answering 0 is exactly
-    // what the C does for them. A placed prop of a record without the bit still needs the damage arms
-    // and its membership in D_800A8F90 (docs/todo/253 ground-object residual sites, `## Open`).
-    public int OnMessage(int message, int arg2, int arg3) => message switch
+    public int OnMessage(int message, int arg2, int arg3) => OnMessage(message, (object?)null);
+
+    /// <summary>
+    /// The payload-carrying dispatch. Retail hands the hit record over as the handler's arg2 word
+    /// (gBroadcastEntityMessage.c: entity->update(message, entity, arg2, arg3); the message-11 pair
+    /// pass passes the colliding entity, 800620D8.c:99-100), which the int broadcast interface
+    /// cannot carry, so this overload takes the port's shared payload vocabulary -
+    /// <see cref="DirectHit"/> for message 14 and the colliding <see cref="LiveEntity"/> for
+    /// message 11, the same payloads <see cref="EntityLifecycle.ApplyBaseDamage"/> reads
+    /// (8002AA1C.c:91-96). The interface overload delivers the damage messages with a null
+    /// payload, which the arm answers 0 without writes.
+    /// </summary>
+    public int OnMessage(int message, object? hit) => message switch
     {
         1 => 0xA4,
         5 => RemoveGround(),
+        11 or 14 => ApplyBaseDamage(message, hit),
         _ => 0,
     };
+
+    /// <summary>
+    /// gApplyEntityBaseDamage (8002AA1C.c:79-134). Message 14 (0xE) reads the <see cref="DirectHit"/>
+    /// record - source word +0x00, damage s16 +0x04, kind u8 +0x06, attacker +0x08 (:91-93);
+    /// message 11 reads the colliding entity laid over the same hit layout - contact damage s16
+    /// +0x1A, source u16 +0x14 (the record id), id word +0x08 (:95-96, 800620D8.c:99-100). The
+    /// obj+0x24 0x80 bit ignores the hit before any write (:87-89): every shipped type-12 record
+    /// carries it (22 records across CW - M2C 13, OV 3, M1A1 2, M3B 2, LAX1 1, M3A 1, pinned by
+    /// PlacedPropEntityDrawTests.ShippedType12Records_CarryTheIgnoreHitsBit), so the shipped props
+    /// keep that early return. The arm itself is witnessed on synthetic flag-clear records only
+    /// (PlacedPropBaseDamageTests) - no shipped record reaches it.
+    /// </summary>
+    private int ApplyBaseDamage(int message, object? hit)
+    {
+        if ((ObjectFlags & 0x80u) != 0) return 0;                                  // :87-89
+        int amount;
+        uint source;
+        var direct = hit as DirectHit;
+        var other = hit as LiveEntity;
+        if (message == 0xE)
+        {
+            if (direct is null) return 0;
+            amount = direct.Damage;                                                 // :92
+            source = direct.SourceWord;                                             // :93
+        }
+        else
+        {
+            if (other is null) return 0;
+            amount = other.Word1A;                                                  // :95
+            source = (uint)(other.RecordId & 0xFFFF);                               // :96
+        }
+        source &= 0x7FFFu;                                                          // :98
+        if (amount <= 0) return 0;                                                  // :100
+        ObjectFlags |= 0x02000000u;                                                 // :101
+        int oldHealth = Health;                                                     // :102
+        Health = unchecked((short)(Health - amount));                               // :103
+        if (message == 0xE)
+        {
+            int kind = direct!.Kind;                                                // :106
+            if (kind >= 2) Flags19 = (byte)(Flags19 | ((kind << 3) & 0x7F0));       // :107-108
+        }
+        else
+        {
+            Flags19 &= 0xF;                                                         // :111
+        }
+        if (Health < 0)                                                             // :114
+        {
+            if (message == 0xE)
+            {
+                if (direct!.Attacker is { } attacker)                               // :116
+                    SourceUnitWord = (uint)attacker.RuntimeId | 0x40000000u;        // :117
+            }
+            else
+            {
+                SourceUnitWord = (uint)other!.RuntimeId;                            // :120
+            }
+        }
+        else if (SlotIndex != 0 && (ObjectFlags & 0x40000u) == 0)                   // :123
+        {
+            QuartileChange?.Invoke(this, oldHealth);                                // :124
+        }
+        if (DamageScript != 0)                                                      // :128
+            RunDamageScript?.Invoke(this, DamageScript, Health < 0 ? 1 : 0, (int)source); // :129
+        return 0;
+    }
 
     private int RemoveGround()
     {
