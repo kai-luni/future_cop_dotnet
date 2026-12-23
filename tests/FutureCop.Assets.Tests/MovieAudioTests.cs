@@ -36,6 +36,24 @@ public class MovieAudioTests
         public void EnableClock() => Enables[^1]++;
     }
 
+    /// <summary>
+    /// Observes the transport without decoding: captures the ordinary and split pushes
+    /// separately so a test can assert which retail push routine the demux chose and run
+    /// the real <see cref="MovieAudioChunk.Unpack"/> on the delivered bytes.
+    /// </summary>
+    private sealed class ObservingAudioClock : IMovieAudioClock
+    {
+        public readonly List<byte[]> Ordinary = new(), Split = new();
+        private uint now;
+        public uint Read() => now;
+        public void Wait() => now += 1024;
+        public void Reset() => now = 0;
+        public void PushAudio(ReadOnlyMemory<byte> chunk) => Ordinary.Add(chunk.ToArray());
+        public void PushSplitAudio(ReadOnlyMemory<byte> chunk) => Split.Add(chunk.ToArray());
+        public void StartAudio() { }
+        public void EnableClock() { }
+    }
+
     private sealed class FrameSink : IMovieFrameSink
     {
         public void Begin(MovieDrawRequest draw) { }
@@ -82,6 +100,53 @@ public class MovieAudioTests
         Assert.Equal(1, result.AudioChunks);
         Assert.Equal(new[] { 1 }, clock.Counts);
         Assert.True(clock.NonzeroSamples[0] > 0);
+    }
+
+    [Fact]
+    public void Ad20AudioOnlyMovieSplitsStereoPayloadAsPositiveControl() =>
+        AssertStereoAudioOnlyMovie("ad20");
+
+    [Fact]
+    public void Ad21AudioOnlyMoviePushesOrdinaryOnceAndUnpacksMaskedStereoBlocks() =>
+        AssertStereoAudioOnlyMovie("ad21");
+
+    /// <summary>
+    /// Task 1226-333: gMovieAudioChunkPush (func_80086FE4, gMovieAudioChunkPush.c:51-68)
+    /// masks the tag's last byte - (bsw &amp; 0xFFFFFF00) == 0x61643200 - so ad21 splits
+    /// stereo exactly like ad20; the PS1 harness exercises that mask with the synthetic
+    /// "ad2X" tag (tests/host/leaf_formats_harness.c:264-266), which must not become a
+    /// demux tag. The demux still routes ad21 to the ordinary producer, never the split
+    /// one (gMovieStreamDemux.c:158-169). A scratch QEMU replay of the original producer
+    /// with both cursors zero observed write cursor 16 and channel byte 2 values 0x71
+    /// (left) and 0x24 (right) for this exact 48-byte ad21 chunk.
+    /// </summary>
+    private static void AssertStereoAudioOnlyMovie(string tag)
+    {
+        byte[] left = new byte[16];
+        left[0] = 12;
+        left[2] = 0x71;
+        byte[] right = new byte[16];
+        right[0] = 12;
+        right[2] = 0x24;
+        // 48-byte chunk: 16-byte header (tag, big-endian size, zero extension) plus the
+        // two zero-filled 16-byte ADPCM blocks above.
+        byte[] stream = Chunk(tag, 16, left.Concat(right).ToArray());
+        Assert.Equal(48, stream.Length);
+
+        var clock = new ObservingAudioClock();
+        var result = WveMoviePlayer.FromBytes(stream).Play(clock, _ => { });
+
+        Assert.Equal(WveDemuxResult.Complete, result.Result);
+        Assert.Equal(0, result.FramesPresented);
+        Assert.Equal(0, result.VideoChunks);
+        Assert.Equal(1, result.AudioChunks);
+        byte[] delivered = Assert.Single(clock.Ordinary);
+        Assert.Empty(clock.Split);
+        Assert.Equal(stream, delivered);
+
+        var unpacked = MovieAudioChunk.Unpack(delivered);
+        Assert.Equal(left, unpacked.Left);
+        Assert.Equal(right, unpacked.Right);
     }
 
     [RetailFact]
