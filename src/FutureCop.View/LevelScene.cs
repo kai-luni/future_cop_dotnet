@@ -260,9 +260,8 @@ public sealed partial class LevelScene
     /// player entity's (<c>gRunGameFrameLoop.c:152-158</c> against <c>:160-163</c>) and the eye keeps
     /// only its boom around that position (<c>gComputeCameraEye.c:117-124</c>). The port reads the
     /// global on those paths and supplies the type-80 heading, state and position to the chase
-    /// camera (<c>gUpdateChaseCamera.c:275-282</c>). Other retail consumers remain unwired: the
-    /// scene pass centres on it (<c>gRunViewScenePasses.c:80-84</c>) and the entity cull measures
-    /// against it (<c>gCullActiveEntitiesSplit.c:86-88</c>).
+    /// camera (<c>gUpdateChaseCamera.c:275-282</c>). LevelSceneCameraOverride.cs lists every retail
+    /// reader with its port counterpart.
     /// </summary>
     public LiveEntity? CameraOverrideFocus { get; private set; }
 
@@ -271,8 +270,8 @@ public sealed partial class LevelScene
     /// <paramref name="self"/> to the global unless its anim flags carry <c>0x40</c>
     /// (<c>gHandleCameraOverrideMsg.c:104</c>), message 6 re-runs the same take or releases the global
     /// when the object owns it and the <c>0x40</c> bit is set (<c>:120-127</c>), message 5 clears it
-    /// when it still points at <paramref name="self"/> (<c>:130</c>). The anim-flags word
-    /// (<c>obj+0xE0</c>) is an argument because the port has no anim-flag field.
+    /// when it still points at <paramref name="self"/> (<c>:130</c>). The flag word
+    /// (<c>obj+0xDC</c>, the object's rail flags) is <see cref="SpawnedCsacUnit.CameraRailFlags"/>.
     /// </summary>
     /// <remarks>
     /// The handler is the type-80 object class (<c>EntityTypeDispatch.ResolveHandler</c>). The retail
@@ -301,6 +300,7 @@ public sealed partial class LevelScene
                 {
                     CameraOverrideFocus = self;
                 }
+                AdvanceFocusWalk(self);
                 break;
             case 5:
                 if (ReferenceEquals(CameraOverrideFocus, self)) CameraOverrideFocus = null;
@@ -1115,6 +1115,7 @@ public sealed partial class LevelScene
             AnimationClips = id => _modelsById.TryGetValue(id, out var m) ? m.AnimationClips : null,
             ResolveModel = ModelById,
             CameraFocusMessage = SetCameraOverrideFocus,
+            FindRailTarget = FindRailTarget,
             // gInitType11Entity.c:163-169 calls gGetGroundHeight(&pos, &out, 0, 0): a3 = 0 skips
             // the dynamic-object search, so the probe is the bare terrain query of func_80066F78
             // (MechGround.Probe without an object queue). It refines the type-11 spawn height and
@@ -2052,12 +2053,18 @@ public sealed partial class LevelScene
         if (steps > 0 && (_walker is null || _walkerWorld is null))
             throw new InvalidOperationException("Attach a walker first");
 
+        // gPrepareAndSubmitFrame.c:161-164: the views of a focus entity the load left behind.
+        if (_frameIndex == 0) PlaceFocusViews();
+        // gStepGameplayFrameTime.c:89-95 may override gFrameDelta; gFrameTime (:71) never is.
+        int clockDelta = dt;
+        (dt, steps) = ApplyFocusFrameDelta(dt, steps);
+
         // gRunGameFrameLoop.c:128 (@par Confirmed flow :51): D_8009FA50 increments once at round
         // start, before func_8002703C (tile/texture animations) and the session frame.
         IncrementSceneFrameCounter();
 
         // gStepGameplayFrameTime.c:67-110: the frame clock D_8009FAA4 steps here, once for the frame.
-        _mapLightGrid?.StepFrameTime(dt);
+        _mapLightGrid?.StepFrameTime(clockDelta);
         // gStepGameplayFrameTime.c:112, before the session frame (todo 246).
         StepMapTileAnimations(dt);
         // 8002703C.c:110-114: gStepAnimations(gFrameDelta) runs in the frame-time step, before the
@@ -2089,9 +2096,10 @@ public sealed partial class LevelScene
                 walker.X, walker.Y, walker.Z, _playerTeam);
         }
         // :180 gBroadcastEntityMessage(6, gFrameDelta, 0), including the type-37 Sky Captain tick.
+        BeginFocusWalk();
         int message6 = BroadcastMessage6(dt);
         // :181 gUpdateMapZoneTriggers (80031DE8.c) with the pad clock of the frame.
-        RunMapZoneTriggers(dt);
+        RunMapZoneTriggers(dt, clockDelta);
         _weapons?.AdvanceKind15(dt);
         _weapons?.UpdateDomeAmmo(dt);
         // One dome block per owner (gInitEffectPools.c:47 keys D_800A22F0 by the weapon state block),
@@ -2120,7 +2128,7 @@ public sealed partial class LevelScene
         // countdown advance so a stream that advance's stream service starts this frame receives its
         // first chunk pass on the next frame, exactly as when the service still ran at the frame close.
         _portrait?.ServiceChunks();
-        AdvanceMatchResults(dt);
+        AdvanceMatchResults(dt, clockDelta);
         // Frame close (gUpdateFrameCloseHud.c:45 with ScreenState 4): the pending session sound
         // (word 60 / D_8009FACC) plays once and is cleared - this is where the post-capture
         // script's accept beep lands, since the pad call sites already consumed their own fires.
@@ -2330,7 +2338,7 @@ public sealed partial class LevelScene
     /// <summary>gCullActiveEntitiesSolo (:178) for the entity list D_8009FA40 and the placed elevators.</summary>
     private void CullActiveSolo()
     {
-        int x = _walker?.X ?? MechWorld.X, z = _walker?.Z ?? MechWorld.Z;
+        var (x, z) = CullCentre();                                                     // :92-99
         _entities?.CullActive(x, z);
         ObjectRegistry.CullActiveElevators(x, z);
     }
@@ -2338,14 +2346,14 @@ public sealed partial class LevelScene
     /// <summary>
     /// gCullActiveEntitiesSplit (<c>func_8004E248</c>, <c>gRunSessionFrame.c:226</c>) for the entity
     /// list and the placed elevators: the distance to the first player, or the smaller one to the
-    /// second player when that exceeds 0x21FFF. The focus override <c>D_8009F9A0</c> that
-    /// <c>gCullActiveEntitiesSplit.c:86-88</c> reads here is modelled (<see cref="CameraOverrideFocus"/>)
-    /// but only consumed by the listener records and the eye, so the cull keeps both player positions.
+    /// second player when that exceeds 0x21FFF. The focus entity <c>D_8009F9A0</c> replaces both
+    /// positions (<c>gCullActiveEntitiesSplit.c:86-91</c>).
     /// </summary>
     private void CullActiveSplit()
     {
-        int x = _walker?.X ?? MechWorld.X, z = _walker?.Z ?? MechWorld.Z;
-        (int X, int Z)? second = _secondPlayer is { } body ? (body.X, body.Z) : null;
+        var (x, z) = CullCentre();
+        (int X, int Z)? second = CameraOverrideFocus is not null ? (x, z)
+            : _secondPlayer is { } body ? (body.X, body.Z) : null;
         _entities?.CullActive(x, z, second);
         ObjectRegistry.CullActiveElevators(x, z, second);
     }
@@ -2473,7 +2481,8 @@ public sealed partial class LevelScene
     /// gUpdateMapZoneTriggers (:181) with the pad clock, the pad command-slot walk and the score sync
     /// of the frame. The Cfun timers run later, in <see cref="RunScriptTimers"/> (:211).
     /// </summary>
-    private void RunMapZoneTriggers(int dt) => AdvancePurchasePads(dt, dispatchCommands: false, tickScriptTimers: false);
+    private void RunMapZoneTriggers(int dt, int clockDelta) =>
+        AdvancePurchasePads(dt, dispatchCommands: false, tickScriptTimers: false, clockDelta);
 
     /// <summary>
     /// func_80026D9C (gRunSoloSessionFrame.c:211, gRunSessionFrame.c:319): the scratchpad wrapper of
@@ -2523,10 +2532,11 @@ public sealed partial class LevelScene
         if (_entities is { } world) DeliverShotContacts(world);
     }
 
-    private void AdvancePurchasePads(int dt, bool dispatchCommands, bool tickScriptTimers = true)
+    private void AdvancePurchasePads(int dt, bool dispatchCommands, bool tickScriptTimers = true,
+        int? clockDelta = null)
     {
         if (_purchasePads is not { } pads || _objectives is not { } objectives) return;
-        _purchaseFrameTime = unchecked(_purchaseFrameTime + dt);
+        _purchaseFrameTime = unchecked(_purchaseFrameTime + (clockDelta ?? dt)); // gFrameTime, not gFrameDelta
         // Refresh D_8009FA58 player targets before syncing D_800A8F90 (retail spawns players into
         // D_8009FA40 with flag 8 in 800579D4.c:207, so gCullActiveEntitiesSolo/Split always place
         // them in D_800A8F90 for 80031DE8.c:119-144).
@@ -3310,6 +3320,7 @@ public sealed partial class LevelScene
             PlayerCount = _secondPlayer is null ? globals.PlayerCount : Math.Max(2, globals.PlayerCount),
             TargetLockTexpageWord = _hudTargetLockTexpageWord,
             Font = _hudFont,
+            Hidden = InGameHudHidden,
         };
     }
 
@@ -3978,7 +3989,12 @@ public sealed partial class LevelScene
         int frameDelta = soloFrameDelta ?? legacyDelta;
         _walkerWorld.FrameDelta = frameDelta;                                  // D_8009F9FC
         // AdvanceFrame steps the frame clock ahead of its passes; without it this tick is the frame.
-        if (soloFrameDelta is null) _mapLightGrid?.StepFrameTime(legacyDelta);
+        if (soloFrameDelta is null)
+        {
+            _mapLightGrid?.StepFrameTime(legacyDelta);
+            BeginFocusWalk(); // the legacy driver has no message-6 walk ahead of the player
+        }
+        PublishPlayerFocus(0);
         // In retail there is one word: state + 0x30 carries the translated buttons, the walker
         // integrate reads it, and :260-266 masks it in place before :288 gWeaponSlotInput reads the
         // masked result. HeldPadWord is that word for the trigger; the flags argument is the same
@@ -4203,7 +4219,7 @@ public sealed partial class LevelScene
             ChaseCamera.Step(padWord, ActiveMapZones, _walker.X, _walker.Z, PlayerCollisionRadius,
                 frozen: _walker.Frozen != 0);
             ChaseCamera.StepTransform(_walker.X, _walker.Y, _walker.Z, p1AimPoint, _walker.Angle,
-                frameDelta, Map, _walker.Progress, _walker.Lock, _sessionMode, ResupplyPresetLock(0), ActiveChaseFocus);
+                frameDelta, Map, _walker.Progress, _walker.Lock, _sessionMode, ResupplyPresetLock(0), _playerFocus[0].Chase);
             // gUpdateChaseCamera decays the shake charge by the same elapsed the player update got
             // (800569EC.c:535-540); gApplyPlayerHealthDamage raised it earlier in this frame (:130).
             // That elapsed is the frame delta (gRunSoloSessionFrame.c:180/gRunSessionFrame.c:228
@@ -4221,7 +4237,7 @@ public sealed partial class LevelScene
                 frozen: secondPlayer.Frozen != 0);
             SecondChaseCamera.StepTransform(secondPlayer.X, secondPlayer.Y, secondPlayer.Z,
                 secondAimPoint, secondPlayer.Angle, frameDelta, Map,
-                secondPlayer.Progress, secondPlayer.Lock, _sessionMode, ResupplyPresetLock(1), ActiveChaseFocus);
+                secondPlayer.Progress, secondPlayer.Lock, _sessionMode, ResupplyPresetLock(1), _playerFocus[1].Chase);
             if (!SecondChaseCamera.UsedPresetCut)
                 SecondChaseCamera.DecayShake(frameDelta);
         }
@@ -4293,6 +4309,7 @@ public sealed partial class LevelScene
         AnalogPad pad, int frameDelta)
     {
         _walkerWorld!.Pads[1] = pad;
+        PublishPlayerFocus(1);
         // gUpdatePlayerEntity.c:209: clear P2's control +0x2FC every frame, independent of the
         // dead/respawn poll gate.
         _secondWeapons?.ResetBeamControlPart();
@@ -6682,6 +6699,7 @@ public sealed partial class LevelScene
         if (_glowActors.Count == 0) return 0;
         var pass = Pass;
         var origin = pass.Origin;
+        var centre = SceneCentre(pass);                                                // gRunViewScenePasses.c:80-84
         int triangles = 0;
         for (int i = 0; i < _glowActors.Count; i++)
         {
@@ -6689,8 +6707,8 @@ public sealed partial class LevelScene
             if ((node.Flags0F & 8) != 0) continue; // gDrawGlowNodeList.c:105-107
             var (tx, ty, tz) = node.ResolveWorldPosition(); // :109-113
             short size = unchecked((short)node.Unk12);
-            if (MechMath.VectorLength3D(unchecked(tx - origin.X), unchecked(ty - origin.Y),
-                    unchecked(tz - origin.Z)) - (size << 4) > SpawnTableFactory.PlayerRange)
+            if (MechMath.VectorLength3D(unchecked(tx - centre.X), unchecked(ty - centre.Y),
+                    unchecked(tz - centre.Z)) - (size << 4) > SpawnTableFactory.PlayerRange)
                 continue; // :115-120
 
             int lx = (tx - origin.X) >> 4;

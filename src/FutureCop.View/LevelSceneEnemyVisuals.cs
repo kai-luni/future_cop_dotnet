@@ -354,7 +354,10 @@ public sealed partial class LevelScene
             int[] basis = effect.Mesh is { } m && (m.Flags & 8) != 0 && effect.Rotation is { } rotation
                 ? rotation.W : IdentityRotation;
             var local = new Gte.Mat(basis, x << 4, y << 4, z << 4);
-            if (reach < 0 || (long)x * x + (long)y * y + (long)z * z > (long)(reach >> 4) * (reach >> 4))
+            // gDrawAttachedModelList.c:89-94 and gDrawFlatRing.c:137 measure from the argument of the pass.
+            var centre = SceneCentre(Pass);
+            long dx = (effect.X - centre.X) >> 4, dy = (effect.Y - centre.Y) >> 4, dz = (effect.Z - centre.Z) >> 4;
+            if (reach < 0 || dx * dx + dy * dy + dz * dz > (long)(reach >> 4) * (reach >> 4))
                 continue;
             var matrix = Gte.Load(ScriptRender.Compose(local, view));
             prims += effect.Mesh is { } mesh

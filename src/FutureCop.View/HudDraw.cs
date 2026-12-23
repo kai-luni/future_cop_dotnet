@@ -167,6 +167,12 @@ public sealed record HudGlobals
     /// </summary>
     public HudFont? Font { get; init; }
 
+    /// <summary>
+    /// <c>gRunSoloSessionFrame.c:196-199</c>: the camera-override object behind <c>D_8009F9A0</c> has its
+    /// byte +0x11F set, so the solo frame does not call <c>gDrawInGameHud</c>.
+    /// </summary>
+    public bool Hidden { get; init; }
+
     /// <summary>Bit 0x80 of the frame stamp, the blink phase the retail HUD keys on.</summary>
     public bool Blink => (FrameTime & 0x80) != 0;
 }
@@ -217,7 +223,7 @@ public static class HudDraw
         ArgumentNullException.ThrowIfNull(globals);
 
         // Gate: the HUD of a match is only drawn in screen state 4.
-        if (globals.ScreenState != 4) return;
+        if (globals.ScreenState != 4 || globals.Hidden) return;
 
         device.Marker();
         if (game.RadarFrame?.TargetLock is { } target)

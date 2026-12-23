@@ -248,9 +248,9 @@ public sealed partial class LevelScene
     /// runs on every exit path, exactly as the C harness records it
     /// (tests/host/leaf_entity_r8_harness.c:1042, test_80027D9C).
     /// </summary>
-    private void AdvanceMatchResults(int dt)
+    private void AdvanceMatchResults(int dt, int clockDelta)
     {
-        AdvanceGameplayScreenCountdown(dt);
+        AdvanceGameplayScreenCountdown(dt, clockDelta);
         // gAdvanceGameplayScreenCountdown.c:93-94 (asm 0x80027E48): gLoadQueuedAssets (func_80024EC8)
         // runs unconditionally on every exit path of the countdown advance. The port models
         // func_80024EC8 at mission load only - it has no runtime asset queue - so the tail is
@@ -281,7 +281,7 @@ public sealed partial class LevelScene
     /// decrement (:66-76) and the expiry arms (:78-90) - the -1 store, the split-mode track stops and
     /// the 0xD versus 0xB screen-state transition.
     /// </summary>
-    private void AdvanceGameplayScreenCountdown(int dt)
+    private void AdvanceGameplayScreenCountdown(int dt, int clockDelta)
     {
         if (WasSuspended) return;                    // :56-58
         if (ObjectRegistry.ScreenState != MapObjectRegistry.ScreenStateImmediatePlay) return; // :60-62
@@ -292,7 +292,7 @@ public sealed partial class LevelScene
         // also carries the port's gUpdatePortraitStream deadline check, which retail runs ungated
         // from gUpdateSoundVoiceAssignments (func_800462D0 -> func_8002A26C, asm 0x80046374); the
         // consolidation is unobservable on the ported frame path, where the gates never block.
-        ServiceScriptEvents(dt);
+        ServiceScriptEvents(clockDelta); // gFrameTickCounter is no gFrameDelta sum
 
         // The port's results subset stays scoped to the Sky Captain match, as before this transfer:
         // the countdown word and the results latch exist only there (todo 312).

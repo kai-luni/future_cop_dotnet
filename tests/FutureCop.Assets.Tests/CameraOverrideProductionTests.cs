@@ -19,8 +19,20 @@ public sealed class CameraOverrideProductionTests
         byte[] source = template.Source.ToArray();
         Array.Resize(ref source, Math.Max(source.Length, 0x54));
         source[4] = 80;
-        source[0x4A] = 2; // gHandleCameraOverrideMsg.c:85-88: +0x11E, selects camera state 1.
+        // gHandleCameraOverrideMsg.c:25,87: record +0x3A (lbu 0x3A at 0x80039CD0) -> +0x11E, camera state 1.
+        source[0x3A] = 2;
+        source.AsSpan(0x24, 0x14).Clear();
+        (source[0x38], source[0x39], source[0x3B]) = (0, 0, 0);
         var body = scene.Walker!;
+        // The form change starts before the override: gUpdatePlayerFormAndMotion.c:179 refuses it while a
+        // focus is set, but one in progress keeps info->mode and with it the preset selection.
+        scene.HeldPadWord = MechPlayer.FormChord;
+        scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, MechPlayer.FormChord, AnalogPad.Digital);
+        scene.HeldPadWord = 0;
+        Assert.NotEqual(0, body.Lock);
+        Assert.InRange(scene.ChaseCamera.SelectedPreset, 9, 16);
+        Assert.True(scene.ChaseCamera.UsedPresetCut);
+        Assert.Equal(0, scene.ChaseCamera.Zoom);
         var record = new EntityRecord(template.Id, 80, body.X + 0x30000, body.Y + 0x1000,
             body.Z - 0x20000, 0, template.Health, template.Team, EntityContainer.Csac,
             template.HeaderOffset, template.ChunkOffset, source, template.Scripts,
@@ -32,10 +44,10 @@ public sealed class CameraOverrideProductionTests
         Assert.Same(focus, scene.CameraOverrideFocus);
         scene.ChaseCamera.AddShake(0x80);
         int shake = scene.ChaseCamera.Shake;
-        scene.HeldPadWord = MechPlayer.FormChord;
-        scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, MechPlayer.FormChord, AnalogPad.Digital);
+        scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital);
         Assert.NotEqual(0, body.Lock);
         Assert.InRange(scene.ChaseCamera.SelectedPreset, 9, 16); // info->selected is retained.
+        Assert.False(scene.ChaseCamera.UsedPresetCut);
         Assert.Equal(RetailClock.TicksPerFrame, scene.ChaseCamera.Zoom); // focus state 2 -> preset state 1.
         Assert.Equal(shake - RetailClock.TicksPerFrame, scene.ChaseCamera.Shake); // no preset goto done.
         Assert.Equal((focus.X, focus.Z), (scene.ActiveSoundListener.X, scene.ActiveSoundListener.Z));
@@ -56,7 +68,8 @@ public sealed class CameraOverrideProductionTests
             r.Container == EntityContainer.Cact && r.Type == 26 && r.Id == 80);
         byte[] mission = File.ReadAllBytes(original);
         mission[record.ChunkOffset + 8 + 4] = 80;
-        mission[record.ChunkOffset + 8 + 0x4A] = 2;
+        mission.AsSpan(record.ChunkOffset + 8 + 0x24, 0x18).Clear();
+        mission[record.ChunkOffset + 8 + 0x3A] = 2; // gHandleCameraOverrideMsg.c:25,87
         string path = Path.Combine(Path.GetTempPath(), $"camera-override-{Guid.NewGuid():N}.MIS");
         try
         {
@@ -85,7 +98,10 @@ public sealed class CameraOverrideProductionTests
         byte[] source = template.Source.ToArray();
         Array.Resize(ref source, Math.Max(source.Length, 0x54));
         source[4] = 80;
-        source[0x4A] = 1;
+        source.AsSpan(0x24, 0x18).Clear();
+        source[0x27] = 2;    // ((0x200 << 8) / 300) >> 4 = 27 a tick: the ten-cell route outlasts the test
+        source[0x2D] = 0x40;
+        source[0x3A] = 1;    // gHandleCameraOverrideMsg.c:25,87
         var body = scene.Walker!;
         const int pathId = 0x7FFF;
         int x = body.X & ~255, z = body.Z & ~255;
@@ -103,18 +119,33 @@ public sealed class CameraOverrideProductionTests
         var focus = Assert.IsType<SpawnedCsacUnit>(spawner.TrySpawn(slot, 1));
         Assert.Same(focus, scene.CameraOverrideFocus);
         Assert.True(scene.PurchasePads!.SendEntityCommand(focus, 0x73, 2));
+        var seen = (focus.X, focus.Y, focus.Z);
         scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital);
         // gApplyCameraOverrideOpcode73.c:47-60 writes +0x11E and compacts the slot;
-        // gUpdateChaseCamera.c:279-282 selects state 1, whose flag grows zoom.
+        // gUpdateChaseCamera.c:279-282 selects state 1, whose flag grows zoom. The camera update is
+        // part of the player's message 6 (gHandlePlayerEntityMsg.c:94-95), and a spawned unit stands
+        // behind the player in the table (gBroadcastEntityMessage.c:47-53): this frame's camera still
+        // has the state and the position from before the walk, the next one follows them.
         Assert.Equal(2, focus.CameraState);
         Assert.Equal(0, scene.PurchasePads.QueuedCommandCount(focus));
-        Assert.Equal(RetailClock.TicksPerFrame, scene.ChaseCamera.Zoom);
-        Assert.Equal(FocusEyeFromC(scene.ChaseCamera, focus), scene.ChaseCamera.UnshakenEye);
+        Assert.Equal(0, scene.ChaseCamera.Zoom);
+        Assert.Equal(FocusEyeFromC(scene.ChaseCamera, seen), scene.ChaseCamera.UnshakenEye);
+        for (int frame = 1; frame <= 8; frame++)
+        {
+            seen = (focus.X, focus.Y, focus.Z);
+            scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital);
+            Assert.Equal(frame * RetailClock.TicksPerFrame, scene.ChaseCamera.Zoom);
+            Assert.Equal(FocusEyeFromC(scene.ChaseCamera, seen), scene.ChaseCamera.UnshakenEye);
+        }
+        Assert.NotEqual(seen, (focus.X, focus.Y, focus.Z)); // the rail did move the object meanwhile
     }
+
+    private static (int X, int Y, int Z) FocusEyeFromC(ChaseCameraState camera, SpawnedCsacUnit focus) =>
+        FocusEyeFromC(camera, (focus.X, focus.Y, focus.Z));
 
     // Independent transcription of the focus arm of gComputeCameraEye.c:117-182,
     // then the camera-axis zoom addition of gUpdateChaseCamera.c:511-514.
-    private static (int X, int Y, int Z) FocusEyeFromC(ChaseCameraState camera, SpawnedCsacUnit focus)
+    private static (int X, int Y, int Z) FocusEyeFromC(ChaseCameraState camera, (int X, int Y, int Z) focus)
     {
         static int Mul(int a, int b) => unchecked((int)(((long)a * b) >> 16));
         static int MulUnsigned(uint a, uint b) => unchecked((int)(((ulong)a * b) >> 16));
