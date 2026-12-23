@@ -151,7 +151,8 @@ public sealed partial class LevelScene
     /// <summary>
     /// One func_8006D520 call of the last tick: the node and the words of the flat branch it asked
     /// for (gDrawGroundMarker.c:131-134), plus the source word the branch selected for the blast
-    /// (:115-129) - the tagged player's +0x14 word, or 0 when no team bit is set.
+    /// (:115-129) - the tagged player's +0x14 word, the linked anchor's +0x04 owner word while
+    /// anchor +0x38 == 0, or 0 otherwise.
     /// </summary>
     internal readonly record struct GroundMarkerCall(int Row, byte Column, int Strength, int Radius,
         int DeadZone, uint SourceWord);
@@ -198,6 +199,11 @@ public sealed partial class LevelScene
             // in the frame runs, so :144 fires on the exact retail frame phase.
             if (_domeMuzzleEffects.Count > 0)
             {
+                // gRunEntityWorldTick.c:79 runs gSyncAttachedNodes (gSyncAttachedNodes.c:118-171)
+                // before gRunSceneListPassesOnScratch -> gTickEffectNodes (:101), detaching any
+                // anchor whose linked owner's +0x08 word diverged by setting anchor +0x38 = 1.
+                foreach (var effect in _domeMuzzleEffects)
+                    effect.Link?.Sync();
                 int frame = unchecked((int)SpawnFactory.ParticlePoolState.FrameCounter);
                 _domeMuzzleEffects.RemoveAll(effect => !effect.Advance(dt, frame, DrawGroundMarker));
             }
@@ -226,14 +232,19 @@ public sealed partial class LevelScene
     /// gSpawnObjectFromTable.c:386-388 copies into the object. The tick of the frame runs before the
     /// fire, so the node is first stepped in the next frame. <paramref name="teamFlags"/> is the
     /// node's +0x10 team byte: the impact spawns carry the bits gSpawnBeamContactImpact.c:102-125
-    /// tagged, every other spawn passes 0.
+    /// tagged, every other spawn passes 0. <paramref name="linkOwner"/> is the owner entity passed to
+    /// gSpawnTypeAtOwner (<c>gWriteCellEventValue.c:58</c> -&gt; <c>gCreateModelNode.c:174-180</c>
+    /// with anchor <c>+0x38 = 0</c>, or <c>null</c> for <c>gSpawnTypeAtOwner(0, ...)</c> with anchor
+    /// <c>+0x38 = 1</c> at <c>gCreateModelNode.c:185-212</c>), stored at marker <c>+0x1C</c> by
+    /// <c>gSpawnObjectFromTable.c:352</c>.
     /// </summary>
-    private void AddCellEventNode(byte column, int x, int y, int z, short nodeWidth, byte teamFlags)
+    internal void AddCellEventNode(byte column, int x, int y, int z, short nodeWidth, byte teamFlags,
+        LiveEntity? linkOwner = null)
     {
         var record = ResolveEffectRecord(1, column);
         if (record is not { Kind: SpawnTableEntry.KindDomeMeshEffect, Payload.Length: >= 0x54 }) return;
         _domeMuzzleEffects.Add(new DomeMuzzleEffect(record, DomeMeshOf(record), x, y, z, nodeWidth,
-            teamFlags));
+            teamFlags, new MarkerAnchorLink(linkOwner)));
     }
 
     private DomePatchMesh? DomeMeshOf(SpawnTableRecord record)
@@ -254,16 +265,17 @@ public sealed partial class LevelScene
     /// flat branch's inner dead zone <c>+0x9A &lt;&lt; 4</c> (:131-134), banded mode 2 under bit 0x40.
     /// Colour: the flat branch (:108-129) passes the blast's source record selected by the node's
     /// +0x10 flags byte - bit 0x08 answers D_8009FA58[0] (player 1), bit 0x10 D_8009FA58[1]
-    /// (player 2, the D_8009FA5C slot), else the link's +0x04 when the link exists and its +0x38
-    /// is 0, else 0 (:115-129). func_800410BC then reads the record's +0x14 as the message word and
-    /// passes the record itself as the message source (gApplyRadialContactDamage.c:177-183). The
-    /// beam-impact spawns carry the team bits gSpawnBeamContactImpact.c:102-125 tagged after the
-    /// spawn, so an installed row-1 cell scan alone never shows them; the port's node keeps no
-    /// link (e->unk1C), so an untagged node - and a tag whose player slot is empty, where retail's
-    /// global reads null - stays 0/null. The word follows the port's player +0x14 convention
-    /// (LevelWeapons.OwnerSourceWord, pinned by the message-0x0E and D_8009F374 rows of
-    /// BeamSweepEffectTests). The tilted cone branch (:95-107) selects no team source and is not
-    /// ported; see the todo's <c>## Open</c>.
+    /// (player 2, the D_8009FA5C slot), else <c>e-&gt;unk1C-&gt;unk04</c> when the anchor link exists
+    /// and its <c>+0x38</c> byte is 0, else 0 (:115-129). func_800410BC then reads the record's +0x14
+    /// as the message word and passes the record itself as the message source
+    /// (gApplyRadialContactDamage.c:177-183). Action-0x0F spawns pass the firing owner through
+    /// gWriteCellEventValue.c:58 -&gt; gCreateModelNode.c:174-180 (+0x38 = 0) -&gt;
+    /// gSpawnObjectFromTable.c:352 (+0x1C), while beam-impact spawns tag team bits
+    /// (gSpawnBeamContactImpact.c:102-125) on a source-less anchor (+0x38 = 1). A player's +0x14 word
+    /// follows the port's standing convention (LevelWeapons.OwnerSourceWord, pinned by the
+    /// message-0x0E and D_8009F374 rows of BeamSweepEffectTests). The tilted cone branch (:95-107) is
+    /// shipped-unreachable (0 of 604 reassembled kind-0x5C records carry +0x52 bit 0x400) and stays
+    /// unported.
     /// </summary>
     private void DrawGroundMarker(DomeMuzzleEffect effect)
     {
@@ -272,25 +284,28 @@ public sealed partial class LevelScene
             : effect.Size + effect.Thickness) << 4;
         // :133: the dead zone is +0x9A, the width the previous marker call left, not the live one.
         int deadZone = effect.PreviousWidth << 4;
-        // :115-129, flat branch only: the +0x10 team bits select the source record.
+        // gDrawGroundMarker.c:115-129, flat branch only: +0x10 team bits select P1/P2 first;
+        // otherwise a live anchor link (e->unk1C != 0 && e->unk1C->unk38 == 0) supplies e->unk1C->unk04,
+        // else 0 (:121-127).
         uint sourceWord = 0;
         LiveEntity? source = null;
         if ((effect.Flags & 0x400) == 0)
         {
-            PlayerUnit? unit = (effect.TeamFlags & 0x08) != 0 ? _playerUnit
-                : (effect.TeamFlags & 0x10) != 0 ? _secondPlayerUnit
-                : null;
-            if (unit is not null)
-            {
-                source = unit;
-                sourceWord = unchecked((uint)unit.RecordId) | 0x8000u;
-            }
+            if ((effect.TeamFlags & 0x08) != 0)
+                source = _playerUnit;
+            else if ((effect.TeamFlags & 0x10) != 0)
+                source = _secondPlayerUnit;
+            else if (effect.Link is { Unk38: 0, Owner: { } linkOwner })
+                source = linkOwner;
+
+            if (source is not null)
+                sourceWord = MarkerSourceWord(source);
         }
         LastGroundMarkerCalls.Add(new GroundMarkerCall(effect.Row, effect.Column, effect.Strength,
             radius, deadZone, sourceWord));
-        // :95: bit 0x400 selects the tilted gApplyConeContactDamage branch, which needs the node
-        // basis the port does not keep; gDrawGroundMarker.c:108-135 is the branch of every
-        // weapon-spawned cell (their +0x52 bit 0x400 is clear).
+        // :95: bit 0x400 selects the tilted gApplyConeContactDamage branch, shipped-unreachable
+        // (0 of 604 reassembled kind-0x5C records carry +0x52 bit 0x400); gDrawGroundMarker.c:108-135
+        // is the branch of every shipped kind-0x5C cell.
         if ((effect.Flags & 0x400) != 0) return;
         if (Entities is not { } world) return;
         int mode = (effect.Flags & 0x40) != 0 ? 2 : 0;
@@ -298,6 +313,14 @@ public sealed partial class LevelScene
             new[] { effect.X, effect.Y, effect.Z }, effect.Strength, radius, sourceWord, source,
             deadZone, (byte)mode);
     }
+
+    // gApplyRadialContactDamage.c:177-180 reads arg3->unk14 as the message word. Player +0x14
+    // follows the port's standing OwnerSourceWord convention (RecordId | 0x8000); other entities
+    // carry their plain +0x14 RecordId (gInitEntityBase.c:119).
+    private static uint MarkerSourceWord(LiveEntity source) =>
+        source is PlayerUnit player
+            ? unchecked((uint)player.RecordId) | 0x8000u
+            : unchecked((uint)(ushort)source.RecordId);
 
     private int DrawEnemyMuzzleMarkers(Gte.Mat view)
     {
