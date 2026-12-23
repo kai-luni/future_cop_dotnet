@@ -58,6 +58,31 @@ public sealed class Kind5DLightTests
         Assert.Empty(scene.MapCellNodePackets);
     }
 
+    [Fact]
+    public void DrainAndStepColourMatchCBranches()
+    {
+        // gInitObjectLightColorSteps.c:45-53 + gDrainObjectLightColor.c:37-64 (flags66 & 0x100):
+        // total=R, first=G, second=B drained in priority B -> G -> R; R==0 stops early.
+        var drainPayload = new byte[0x58];
+        drainPayload[0x04] = LightObjectEffect.SpawnKind;
+        drainPayload[0x41] = 10; // R
+        drainPayload[0x42] = 6;  // G
+        drainPayload[0x43] = 4;  // B
+        drainPayload[0x48] = 0x10; drainPayload[0x49] = 0x00; // count94 = 16 -> ((20 << 12) / 16) = 5120
+        drainPayload[0x56] = 0x10; drainPayload[0x57] = 0x01; // flags66 = 0x110 (0x100 | 0x10)
+        var drain = new LightObjectEffect(new SpawnTableRecord(LightObjectEffect.SpawnKind, 0, 0, 0, drainPayload));
+        Assert.Equal(((short)5120, (short)5120, (short)5120), drain.ColourSteps);
+        // dt=1 -> x = 5120 >> 8 = 20: drains B(4) -> G(6) -> R(10) -> (0,0,0).
+        Assert.Equal(((byte)0, (byte)0, (byte)0), drain.StepColour(10, 6, 4, 1));
+        // Partial drain across B -> G boundary: B=2, G=6, R=10 with dt=1 (amount=20) would drain all;
+        // use smaller rate: count94=256 -> rate = (20<<12)/256 = 320, dt=5 -> x = 1600>>8 = 6.
+        drainPayload[0x48] = 0x00; drainPayload[0x49] = 0x01; // 256
+        var partial = new LightObjectEffect(new SpawnTableRecord(LightObjectEffect.SpawnKind, 0, 0, 0, drainPayload));
+        Assert.Equal(((byte)10, (byte)4, (byte)0), partial.StepColour(10, 6, 4, 5));
+        // R==0 early return leaves G/B untouched (gDrainObjectLightColor.c:39-41).
+        Assert.Equal(((byte)0, (byte)6, (byte)4), partial.StepColour(0, 6, 4, 5));
+    }
+
     private static IEnumerable<MapLightNode> Chain(MapLightNode? node)
     {
         for (; node is not null; node = node.Next) yield return node;
