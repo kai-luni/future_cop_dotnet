@@ -293,16 +293,18 @@ public sealed class GpuLevelSessionTests
         Assert.True(oldSession.Draw());
         oldSession.Key(TvKeyState.Down, "Up", 0);
         Assert.Equal(TvKeyAction.Present, oldSession.Key(TvKeyState.Down, "XF86Back", 0));
-        Assert.Equal(MenuScreen.Loadout, tv.Flow.Screen);
+        // Leaving the mission re-runs gSetupFrontEndMenus.c:276 -> gResumeFrontEndForReturnMode,
+        // whose modes 1/2 end in gRouteFrontEndModeMenu (gResumeFrontEndForReturnMode.c:82,109):
+        // the mode hub replaces the active panel, not the loadout.
+        Assert.Equal(MenuScreen.Hub, tv.Flow.Screen);
         Assert.Null(oldLevel.Sink);
         Assert.False(oldSession.Draw());
         Assert.False(oldSession.Tick());
 
-        game.Click("XF86Back");
-        Assert.Equal(MenuScreen.Hub, tv.Flow.Screen);
-        game.Click("Down");
-        game.Click("Return");
-        game.Click("Return");
+        game.Click("Return");   // arm the mission list on the routed hub (activation cleared the depth)
+        game.Click("Down");     // SLIM row
+        game.Click("Return");   // confirm, push the loadout
+        game.Click("Return");   // launch
         Assert.Equal(MenuScreen.Scene, tv.Flow.Screen);
         Assert.NotEqual(oldLevel.MissionPath, tv.Flow.Level!.MissionPath);
         Assert.Equal("SLIM.MIS", Path.GetFileName(tv.Flow.Level.MissionPath));
@@ -374,9 +376,11 @@ public sealed class GpuLevelSessionTests
             conftSession.Stop();
             conftSession.Terminate();
 
-            Click("XF86Back"); // Hub
+            // The back already routed to the mode hub (gResumeFrontEndForReturnMode.c:82,109);
+            // arm the list, step to the SLIM row and confirm into the loadout.
+            Click("Return");   // arm the mission list on the routed hub
             Click("Down");     // SLIM
-            Click("Return");   // Loadout
+            Click("Return");   // confirm, push the loadout
             Assert.Equal("slim", flow.FrontEnd.ModuleName);
             tv.RecordGraphicsFault();
             Assert.Equal(TvKeyAction.Present, tv.Key(TvKeyState.Down, "Return", 0));
@@ -441,7 +445,7 @@ public sealed class GpuLevelSessionTests
     }
 
     [RetailGpuFact]
-    public void TickEmissionFailureReturnsToLoadoutOnUiRecovery()
+    public void TickEmissionFailureReturnsToTheHubOnUiRecovery()
     {
         var game = new Game();
         var tv = Assert.IsType<TvLevelControl>(game.Control);
@@ -460,7 +464,9 @@ public sealed class GpuLevelSessionTests
         Assert.Equal(MenuScreen.Scene, tv.Flow.Screen);
         var fault = Assert.IsType<NullReferenceException>(session.ReturnToLoadoutAfterGraphicsFault());
         Assert.Contains("Ps1CommandStream.Add", fault.StackTrace);
-        Assert.Equal(MenuScreen.Loadout, tv.Flow.Screen);
+        // LeaveScene re-runs gSetupFrontEndMenus.c:276 -> gResumeFrontEndForReturnMode, whose modes
+        // 1/2 end in gRouteFrontEndModeMenu (gResumeFrontEndForReturnMode.c:82,109): the mode hub.
+        Assert.Equal(MenuScreen.Hub, tv.Flow.Screen);
         Assert.Null(tv.Flow.Level);
         Assert.Null(level.Sink);
         Assert.Null(session.ReturnToLoadoutAfterGraphicsFault());
@@ -475,7 +481,7 @@ public sealed class GpuLevelSessionTests
     [InlineData(FrameFailure.ManagedDraw, "Draw callback failed.")]
     [InlineData(FrameFailure.BufferUpload, "0x0502 during glBufferSubData")]
     [InlineData(FrameFailure.DrawError, "0x0502 during frame draw")]
-    public async Task FailedFrameIsNotSubmittedAndTheUiReturnsToLoadout(FrameFailure failure, string diagnostic)
+    public async Task FailedFrameIsNotSubmittedAndTheUiReturnsToTheHub(FrameFailure failure, string diagnostic)
     {
         var game = new Game();
         if (game.Control is not { } tv) return;
@@ -524,7 +530,8 @@ public sealed class GpuLevelSessionTests
         var fault = Assert.IsType<InvalidOperationException>(session.ReturnToLoadoutAfterGraphicsFault());
         Assert.Contains(diagnostic, fault.Message);
         Assert.Equal(uiThread, Assert.Single(leavingThreads));
-        Assert.Equal(MenuScreen.Loadout, tv.Flow.Screen);
+        // LeaveScene routes through gResumeFrontEndForReturnMode.c:82,109 to the mode hub.
+        Assert.Equal(MenuScreen.Hub, tv.Flow.Screen);
         Assert.Null(tv.Flow.Level);
         Assert.Null(level.Sink);
         Assert.Null(session.ReturnToLoadoutAfterGraphicsFault());
@@ -533,7 +540,7 @@ public sealed class GpuLevelSessionTests
     }
 
     [Fact]
-    public async Task InitializationFailureReturnsToLoadoutOnlyWhenProcessedByTheUi()
+    public async Task InitializationFailureReturnsToTheHubOnlyWhenProcessedByTheUi()
     {
         var game = new Game();
         if (game.Control is not { } tv) return;
@@ -556,7 +563,8 @@ public sealed class GpuLevelSessionTests
         var failure = Assert.IsType<InvalidOperationException>(session.ReturnToLoadoutAfterGraphicsFault());
         Assert.Contains("0x0502", failure.Message);
         Assert.Equal(uiThread, Assert.Single(leavingThreads));
-        Assert.Equal(MenuScreen.Loadout, tv.Flow.Screen);
+        // LeaveScene routes through gResumeFrontEndForReturnMode.c:82,109 to the mode hub.
+        Assert.Equal(MenuScreen.Hub, tv.Flow.Screen);
         Assert.Null(tv.Flow.Level);
         Assert.Null(level.Sink);
         Assert.Null(session.ReturnToLoadoutAfterGraphicsFault());
@@ -564,7 +572,9 @@ public sealed class GpuLevelSessionTests
         session.Terminate();
         Assert.Single(gl.DeletedBuffers);
 
-        game.Click("Return");
+        game.Click("Return");   // arm the mission list on the routed hub
+        game.Click("Return");   // confirm the zone, push the loadout
+        game.Click("Return");   // launch
         Assert.Equal(MenuScreen.Scene, tv.Flow.Screen);
         var next = new GpuLevelSession(tv);
         Assert.True(next.Initialize(() => new FakeGpuApi()));

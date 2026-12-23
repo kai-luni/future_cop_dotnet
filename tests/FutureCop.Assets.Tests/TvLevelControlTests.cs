@@ -169,7 +169,7 @@ public class TvLevelControlTests
     }
 
     [Fact]
-    public void BackWhileHoldingReturnsToTheLoadoutAndReentryStartsAtRest()
+    public void BackWhileHoldingReturnsToTheHubAndReentryStartsAtRest()
     {
         string? fe = FrontEndPath();
         if (fe == null) return;
@@ -180,12 +180,14 @@ public class TvLevelControlTests
         Run(tv, clock, 30);
         Assert.NotEqual((start.X, start.Z), (tv.Flow.Level.MechWorld.X, tv.Flow.Level.MechWorld.Z));
         Assert.Equal(TvKeyAction.Present, Press(tv, "XF86Back"));
-        Assert.Equal(MenuScreen.Loadout, tv.Flow.Screen);
+        Assert.Equal(MenuScreen.Hub, tv.Flow.Screen);
         Assert.Null(tv.Flow.Level);
         Release(tv, "XF86Back");
         Release(tv, "Up");                                      // late KeyUp from the menu
-        Assert.Equal(MenuScreen.Loadout, tv.Flow.Screen);
-        Run(tv, clock, 300);                                    // ten seconds in the loadout
+        Assert.Equal(MenuScreen.Hub, tv.Flow.Screen);
+        Run(tv, clock, 300);                                    // ten seconds in the hub
+        Click(tv, "Return");                                    // open list
+        Click(tv, "Return");                                    // confirm zone, push loadout
         Assert.Equal(TvKeyAction.Present, Press(tv, "Return"));
         Assert.Equal(MenuScreen.Scene, tv.Flow.Screen);
         Release(tv, "Return");
@@ -446,8 +448,8 @@ public class TvLevelControlTests
 
         Assert.Equal(TvKeyAction.Present, Press(tv, "XF86Back"));
         Release(tv, "XF86Back");
-        Assert.Equal(TvKeyAction.Present, Press(tv, "XF86Back"));
-        Release(tv, "XF86Back");
+        Assert.Equal(MenuScreen.Hub, tv.Flow.Screen);
+        Click(tv, "Return"); // open list after mode routing clears the depth
         Click(tv, "Down");
         Click(tv, "Return");
         Assert.Equal("slim", tv.Flow.FrontEnd.ModuleName);

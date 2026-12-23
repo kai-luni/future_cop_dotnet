@@ -13,14 +13,16 @@ public sealed class MainMenu
         new("VICTORY PARADES", 146, false),
         new("LOAD GAME", 176, true),
     };
-    private static readonly MenuNavigation.Item[] Navigation = MenuEntries.Select(e => new MenuNavigation.Item(e.Enabled, 0)).ToArray();
-    public IReadOnlyList<Entry> Entries => MenuEntries;
+    private readonly Entry[] _entries = (Entry[])MenuEntries.Clone();
+    public IReadOnlyList<Entry> Entries => _entries;
+    internal void Enable(int index) => _entries[index] = _entries[index] with { Enabled = true };
     public int SelectedIndex { get; private set; }
 
     public void Move(int direction)
     {
         if (direction == 0) return;
         int step = Math.Sign(direction);
-        SelectedIndex = MenuNavigation.Select(Navigation, SelectedIndex + step, step, 0, SelectedIndex);
+        var navigation = _entries.Select(e => new MenuNavigation.Item(e.Enabled, 0)).ToArray();
+        SelectedIndex = MenuNavigation.Select(navigation, SelectedIndex + step, step, 0, SelectedIndex);
     }
 }
