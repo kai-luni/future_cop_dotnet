@@ -344,8 +344,9 @@ public sealed class PortraitPlayback
     /// queued block is the last of its set while a playback runs, clears <see cref="Playing"/> and
     /// repositions the read to <c>state-&gt;c + state-&gt;b</c> (<c>:152-155</c>). No shipped stream
     /// read range contains a <c>VAGM</c> block (census of the nine Crime War missions, todo 167) - the
-    /// <c>VAGM</c> blocks live in the region only the post-completion repositioned read reaches, which
-    /// is not ported - so this arm is unreachable from shipped data for now.
+    /// <c>VAGM</c> blocks live in the region only the post-completion repositioned read reaches; the start
+    /// now writes that position (<c>gStartVagmAudioStream.c:69</c>, through the mixer) but no ported read
+    /// walks from it - so this arm is unreachable from shipped data for now.
     /// </summary>
     private void VagmArm(CanmPortraitBank.ModuleStreamChunk chunk)
     {
@@ -358,20 +359,23 @@ public sealed class PortraitPlayback
     }
 
     /// <summary>
-    /// <c>func_8002A16C</c> <c>gStartVagmAudioStream</c> (<c>gStartVagmAudioStream.c:46-71</c>): the
-    /// sound-side state (call gate, prime count, volume guard) lives in <see cref="Mixer"/>; the reader
-    /// words of <c>D_800A0B70</c> live here and are updated when the start arms - <c>unk0C = -1</c>
-    /// (:67), which disables the read callback's <c>RVWS</c> stop, <c>unk20 = 0</c> (:68) and
+    /// <c>func_8002A16C</c> <c>gStartVagmAudioStream</c> (<c>gStartVagmAudioStream.c:46-71</c>): the start
+    /// itself is ported whole in <see cref="Mixer"/> (<see cref="SoundMixer.StartVagmAudioStream"/>, including
+    /// the reader-word writes of :67-69); this production call passes the live reader words the C function
+    /// reads - <c>unk44</c>, <c>unk20</c>, <c>unk4C</c> and <c>unk48</c> - and, when the start arms, applies
+    /// the writes the mixer recorded back to the live words of <c>D_800A0B70</c> held here:
+    /// <c>unk0C = -1</c> (:67), which disables the read callback's <c>RVWS</c> stop
+    /// (<c>gCompleteModuleBufferRead.c:94</c>), <c>unk20 = 0</c> (:68) and
     /// <c>unk08 = unk4C + unk48 + gVagmNextChunkIndex * 0x6000</c> (:69).
     /// </summary>
     private void StartVagmAudioStream(int arg0)
     {
-        if (Mixer?.StartVagmAudioStream(arg0, StreamArmed, ReadStopped, (_ring.Flags & 0x40) != 0) != true)
+        if (Mixer?.StartVagmAudioStream(arg0, StreamArmed, ReadStopped, (_ring.Flags & 0x40) != 0,
+                CanmPortraitBank.ModuleStreamBase(_mission), VagmBaseOffset) != true)
             return;
-        ActiveStreamId = -1;                                         // :67
-        ReadStopped = false;                                         // :68
-        ReadPosition = CanmPortraitBank.ModuleStreamBase(_mission) + VagmBaseOffset
-            + Mixer.VagmNextChunkIndex * CanmPortraitBank.ModuleBlockSize; // :69
+        ActiveStreamId = Mixer.VagmStartActiveStreamId;              // :67
+        ReadStopped = Mixer.VagmStartReadStopped;                    // :68
+        ReadPosition = Mixer.VagmStartReadPosition;                  // :69
     }
 
     /// <summary>
