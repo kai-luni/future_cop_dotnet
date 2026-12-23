@@ -505,7 +505,8 @@ public sealed class WeaponPickups
 
     /// <summary>
     /// func_8006BE90 (gRefillWeaponSlotAmmo): raise one slot's ammunition counter toward its scaled
-    /// maximum.
+    /// maximum. The counter is the s16 at +0x84, so the added sum is stored as a halfword before
+    /// the signed clamp comparison reads it back.
     /// </summary>
     /// <param name="slots">The control block.</param>
     /// <param name="slot">Slot index; its id is +0x90[slot], the counter +0x84[slot].</param>
@@ -520,7 +521,20 @@ public sealed class WeaponPickups
         if (!Registry.ContainsKey(slots.SlotIds[slot])) return true;
         int max = AmmoLimit(slots, slot);
         if (slots.Ammo[slot] >= max) return true;
-        slots.Ammo[slot] = step >= 0 ? Math.Min(max, slots.Ammo[slot] + step) : max;
+        if (step >= 0)
+        {
+            // gRefillWeaponSlotAmmo.c:52-55 stores the sum to the s16 counter at +0x84 BEFORE the
+            // signed comparison, so the halfword store truncates and the reload sign-extends: a sum
+            // past 32767 wraps negative and escapes the clamp (scratch QEMU on the unchanged C:
+            // 30 + 32738 stores -32768 and returns 0). Clamping the full-width sum loses that.
+            short stored = unchecked((short)(slots.Ammo[slot] + step));
+            slots.Ammo[slot] = stored;
+            if (stored > max) slots.Ammo[slot] = max;
+        }
+        else
+        {
+            slots.Ammo[slot] = max;
+        }
         return false;
     }
 

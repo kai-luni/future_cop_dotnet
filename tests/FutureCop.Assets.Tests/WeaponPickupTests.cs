@@ -120,6 +120,20 @@ public class WeaponPickupTests
         return (data, WeaponCatalog.BuildRegistry(data, new[] { 23, 24, 25, 57 }));
     }
 
+    /// <summary>
+    /// The leaf_century_b_harness.c:706-728 target of the scratch QEMU rows: one registry record,
+    /// id 3, whose +0x08 ammunition word is 100, on a zero +0xC1 byte with session state 0, so
+    /// gGetScaledWeaponReserveLimit.c:53-68 returns the word unscaled.
+    /// </summary>
+    private static (WeaponPickups Field, PlayerResupplyState Player, WeaponSlots Slots) CenturyBTarget()
+    {
+        var (data, registry) = Archive(Definition(3, 0x44, 23, ammoMax: 100, reserveMax: 40, cycle: 9));
+        var field = new WeaponPickups(registry, 0, data);
+        var player = new PlayerResupplyState();
+        player.Slots.SlotIds[0] = 3;
+        return (field, player, player.Slots);
+    }
+
     // ---- func_8006BE90 / func_8006BDFC ------------------------------------------------------
 
     [Fact]
@@ -186,6 +200,70 @@ public class WeaponPickupTests
         field.RefillReserve(slots, 1);
         Assert.Equal(42, slots.Cycles[1]);
         Assert.Equal(15, slots.Reserve[1]);    // the counter is recomputed regardless
+    }
+
+    [Fact]
+    public void AmmoRefillStoresTheHalfwordSumBeforeTheSignedClamp()
+    {
+        var (field, _, slots) = CenturyBTarget();
+        Assert.Equal(100, field.AmmoLimit(slots, 0));    // tgt + 0x08 of id 3, unscaled
+
+        // Scratch QEMU on the unchanged C (gRefillWeaponSlotAmmo.c:44-61), start 30, slot 0, ID 3,
+        // max 100, both selectors zero: 30 + 32737 = 32767 still fits the s16 store at +0x84, then
+        // the signed reload (32767 > 100) clamps to max. The leaf returns 0 either way.
+        slots.Ammo[0] = 30;
+        Assert.False(field.RefillAmmo(slots, 0, 32737));
+        Assert.Equal(100, slots.Ammo[0]);
+
+        // 30 + 32738 = 32768 truncates to -32768 on the halfword store BEFORE the comparison, so
+        // the signed reload never exceeds max and the negative counter survives the clamp.
+        slots.Ammo[0] = 30;
+        Assert.False(field.RefillAmmo(slots, 0, 32738));
+        Assert.Equal(-32768, slots.Ammo[0]);
+
+        // Controls: a full counter still reports true, a negative step still jumps to max.
+        slots.Ammo[0] = 100;
+        Assert.True(field.RefillAmmo(slots, 0, 1));
+        Assert.Equal(100, slots.Ammo[0]);
+        slots.Ammo[0] = 30;
+        Assert.False(field.RefillAmmo(slots, 0, -1));
+        Assert.Equal(100, slots.Ammo[0]);
+    }
+
+    [Fact]
+    public void ApplyCarriesTheHalfwordOverflowIntoTheSlotCounter()
+    {
+        var (field, player, slots) = CenturyBTarget();
+        Assert.Equal(100, field.AmmoLimit(slots, 0));
+        slots.Ammo[0] = 30;
+        slots.Ammo[1] = 11;
+        slots.Ammo[2] = 22;
+        slots.Reserve[0] = 5;
+        slots.Reserve[1] = 6;
+        slots.Reserve[2] = 7;
+        var ctx = new ResupplyContext(player, new PlayerResupplyState?[] { player }, CoOpSharing.Solo, 5);
+        int accumulator = 0;
+
+        // Payload 0x01000001: instant, the ammo bit of slot 0 only (func_8002FC90:184-193), the
+        // target in ctx.Players, no sharing. The step is the amount word; Apply discards the leaf
+        // return, so the payout outcome is checked separately from the stored counter.
+        var clamped = field.Apply(ctx, player, 0x01000001, 32737, ref accumulator, 1);
+        Assert.True(clamped.Paid);
+        Assert.Equal(1, clamped.Slots);
+        Assert.Equal(100, slots.Ammo[0]);
+
+        slots.Ammo[0] = 30;
+        var overflow = field.Apply(ctx, player, 0x01000001, 32738, ref accumulator, 1);
+        Assert.True(overflow.Paid);
+        Assert.Equal(1, overflow.Slots);
+        Assert.Equal(-32768, slots.Ammo[0]);
+
+        // One touched slot: the neighbouring ammo counters and every reserve counter are untouched.
+        Assert.Equal(11, slots.Ammo[1]);
+        Assert.Equal(22, slots.Ammo[2]);
+        Assert.Equal(5, slots.Reserve[0]);
+        Assert.Equal(6, slots.Reserve[1]);
+        Assert.Equal(7, slots.Reserve[2]);
     }
 
     // ---- func_8002FC90 ---------------------------------------------------------------------
