@@ -1,4 +1,4 @@
-Status: OPEN — delivered in package 1224 (pkg/1224; task/1224-127b); the Open items below stay open.
+Status: OPEN — pkg 1225 delivered (pkg/1225; task/1225-127); the Open items below stay open.
 
 ## Problem
 
@@ -327,17 +327,17 @@ Captain by its later stored-`F84` paragraph and the C rescale cited above.
   `dotnet test tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj -m:1` and
   `dotnet test tests/FutureCop.Gpu.Tests/FutureCop.Gpu.Tests.csproj -m:1` with retail required
   on its exact combined head; the visible result belongs to Kai's playtest.
-- Residuals found while porting the 2P lock (base `194dfe7`, see the last Status), not part of
-  this todo's three residuals and not changed:
-  - `LevelScene.ConfigureWeapons` still sets `weapons.OwnerTeam = _playerTeam` for P2's block too;
-    the kind-15 proximity test it feeds (`gStepProjectileMotion.c:170-176,182`) reads the owner's
-    own +0x18, so P2's kind-15 shots carry player 1's team. Same pattern as the lock-team fix.
+- Residuals found while porting the 2P lock (base `194dfe7`, see the Status blocks). The
+  `ConfigureWeapons` owner-team residual is closed at base `b0779b5` (Status 2026-12-21,
+  task/1225-127); what remains:
   - Not verified whether a player projectile contact reaches the other `PlayerUnit`: the contact
     pass offers `world.Active` (runtime id > 0) plus `ExtraHitTargets`, and the player units are
     in neither list. The new drop-arm row asserts the pursuit state and heading only.
   - `LevelWeapons.TargetMotion` answers zeros for a `PlayerUnit` lock, so an action-2 shot locked on
     the other player aims down the plain lock line; the player's `+0x78`/`+0x84` words are not
-    modelled for that read.
+    modelled for that read. Re-checked at base `b0779b5`: the only player-adjacent writer found in
+    the C is `gSetActorMode.c:97` (`obj->unk78 = obj->unk100`, a mode-2 exit copy of
+    `+0x100..+0x108` that never writes `+0x84`), so the arm stays unported.
   - The player's runtime id comes from the shared counter (`gSpawnQueuedEntity.c:57`) but is taken
     after the port's load-time spawns, whose order already differs from the retail archive walk,
     so its absolute value is not the retail one (only positivity, uniqueness and "older than any
@@ -496,3 +496,64 @@ The three residuals of the previous rounds landed in one commit on `task/1224-12
   asks for the counter id. No other file outside the list was touched; no other test file's pins moved.
 - Still open: Kai's `tools/FcMainMenu` playtest, the full retail suite on the exact delivery head,
   and the residuals listed in Open.
+
+## Status (2026-12-21, base b0779b5, task/1225-127)
+
+The first 2P-lock residual of Open (P2's weapon block carrying player 1's team and source word)
+landed in one commit on `task/1225-127` (base `b0779b5`). This is filtered code evidence, not a
+playtest and not a full-suite result.
+
+- P2's own team and source words. `LevelScene.ConfigureWeapons` (`LevelScene.cs:732-760`) now
+  takes the firing player's own actor id and team byte instead of writing player 1's into both
+  blocks: the P1 call (`:711-712`) passes `Actor.Id` / `_playerTeam` (values unchanged), the P2
+  call (`:792-793`) passes `_secondPlayerId` and
+  `_secondPlayerUnit?.Team ?? ResolvePlayerTeam(_secondPlayerId)` - the same derivation
+  `AcquireSecondPlayerLock` already used. `weapons.BeamSourceWord` (`:753`) is
+  `actorId | 0x8000` and `weapons.OwnerTeam` (`:760`) is that player's own team. C evidence,
+  verified in the checkout: both spawners take both words from the firing entity `ent` itself -
+  `gSpawnDirectShot.c:73` (`args.flags = ent->unk14 | 0x8000`), `:76` (`args.unk1C = ent->unk18`),
+  `:104` (`args.unk38 = ent`); `gSpawnStaticProjectile.c:114`, `:119`, `:137`
+  (`args.unk44 = (u32)ent`). The projectile keeps `ent` as its owner (`gProjectileInit.c:226`
+  `self->unkC8 = data->unk38`; `gInitKind15Projectile.c:131` `dest->unkC8 = p->unk44`), and the
+  kind-15 proximity test reads the owner's own team byte (`gStepProjectileMotion.c:171-175`,
+  `s1 = owner->unk18`) and skips same-team candidates (`:182`).
+- Stale expectation reconciled from the C. `SecondPlayerWeaponBlockIsWiredToTheSameLevelServices`
+  used to pin `second.BeamSourceWord == scene.Actor.Id | 0x8000` - player 1's source word inside
+  P2's block, i.e. the bug itself. It now asserts P2's own words (`SecondPlayerWeaponTests.cs:397-399`:
+  `SecondActor.Id | 0x8000`, `SecondPlayerUnit.Team == second.OwnerTeam`, plus the P1 contrast
+  `PlayerUnit.Team == Weapons.OwnerTeam`). No assertion was weakened; the moved expectation
+  follows `gSpawnDirectShot.c:73,76` and `gSpawnStaticProjectile.c:114,119`.
+- New production-path regression. `SecondPlayerKind15ProximitySkipsItsOwnTeamAndHitsTheOpposingOne`
+  (`SecondPlayerWeaponTests.cs:419-446`) fires P2's static lob (registry id `0x22`, action `5`,
+  `gWeaponFireDispatch.c:256-258`) through the production split frame (`AdvanceSplitFrame` with
+  P2's own pad word `WeaponInput.PrimaryMask` firing P2's own block) and walks the kind-15
+  proximity test of `gStepProjectileMotion.c:168-207` against two fixture candidates placed
+  0x4E20 below the launch point (inside the combined radius of `:190-195`, outside the
+  region-pass pair test, as in `Kind15ProximityTests`). The own-team row (candidate team = P2's
+  team 2) asserts the flight is identical to a no-candidate probe flight - the `:182` skip; the
+  opposing row (team = P1's team 1) asserts the `:196-203` contact lands on the first motion
+  frame (the flight deviates from the probe at position 1) and that the retirement blast reaches
+  the candidate (health < 500). Only the candidates are fixtures; the shot, the frame and the
+  proximity walk are production.
+- Optional `TargetMotion` arm NOT taken. The C does not evidently define a player walker's
+  `+0x78`/`+0x84` lead words: the only player-adjacent writer found is `gSetActorMode.c:97`
+  (`obj->unk78 = obj->unk100`, a mode-2 exit copy of `+0x100..+0x108` that never writes `+0x84`).
+  `LevelWeapons.TargetMotion` stays untouched and the residual stays in Open.
+- Build: `dotnet build tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj -m:1
+  --no-incremental -v q` exit 0, 0 errors, 27 warnings (base 27). Filtered retail run
+  (`SecondPlayerWeaponTests|RocketSlotHitTests|SplitScreenViewTests`, `-m:1`, unpiped, rc
+  captured): 0 failed / 48 passed / 0 skipped, exit 0 (base `b0779b5`: 0/47/0; +1 new row).
+  Digest check: `LevelSceneRasterGoldenTests` 0 failed / 49 passed / 0 skipped, exit 0 - no
+  golden digest moved. The full retail suite was not run (filtered-only per package rules).
+  (`dotnet test` needs the csproj path; there is no solution at the repo root.)
+- Mutation witness: restoring the old assignment (`weapons.OwnerTeam = _playerTeam;` at
+  `LevelScene.cs:760`) with a `--no-incremental` rebuild produced 2 failed / 46 passed /
+  0 skipped, exit 1 - exactly the new row (the own-team candidate took the `:196-203` contact:
+  flight position 1 expected the free-fall y 8341, actual 7805, the `-0x8000` velocity write of
+  `:197`) and `SecondPlayerWeaponBlockIsWiredToTheSameLevelServices` (expected team 2, actual 1).
+  `LevelScene.cs` sha256 before = after restore
+  `5eaf0fa0cf49bea18dbc26952652cff120fca22e2e38aa77a2c12033f01359c1`, mutant
+  `435e16775578daf64e546099afa099f7453c3be2bc6e21de6a61f32d1a1eb581`; forced rebuild after the
+  byte-identical restore, green 0/48/0, exit 0.
+- Still open: Kai's `tools/FcMainMenu` playtest, the full retail suite on the exact delivery
+  head, and the residuals listed in Open.

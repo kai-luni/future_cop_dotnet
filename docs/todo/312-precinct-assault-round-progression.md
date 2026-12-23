@@ -1,4 +1,4 @@
-Status: OPEN — delivered in package 1224 (pkg/1224; task/1224-312, task/1224-pins2b); the Open items below stay open.
+Status: OPEN — pkg 1225 delivered (pkg/1225; task/1225-312); the Open items below stay open.
 
 ## Problem
 
@@ -215,10 +215,17 @@ with the same filter.
 
 ## Open
 
-- Screen-state routing (Verification limits above): the port leaves the results panel
-  on the confirm/back key and treats that as finish state 9; the exact retail writer of
-  screen state 9 is still not traced. (Unchanged by task/1224-312; the confirm path
-  stays as ported.)
+- Screen-state routing: settled negative for the main executable (asm census in the
+  `## Status (2026-12-21, base 66313b18f12501835207e6d3e6cbfebdc4ce93ff, task/1225-312)`
+  block below) - no writer of screen state 9 exists among the 11 retail writers of
+  `D_8009FA00`, and the results-panel confirm writes 5 or 14; the confirm path stays as
+  ported. Newly recorded and unresolved: the retail finish-module jump table wires the
+  `unk40`/`unk44` compare arm to current states 11/12, not 9 (current state 9 maps to
+  `unk10 = 4`), which contradicts the C reconstruction the port's routing comment cites;
+  which current state the retail results panel actually runs under, and whether the
+  compare arm is reachable from the results confirm, still needs a trace of
+  `gRunGameFrameLoop` (func_80028618) / `gRunScreenModule` (func_800287F4) and possibly
+  the .MIS overlay code (not disassembled). Lead-owned.
 - Lead-owned: full retail Assets/Gpu suites and asset-free CI on the delivery SHA, and
   Kai's playtest (win a CONFT round, confirm the next round loads - its results read "Round 02" - with a
   stronger Captain; lose one and land in the front end).
@@ -363,3 +370,77 @@ gate refuses the out-of-cone walker, no muzzle ray observed). Restored byte-iden
 
 The `## Open` items above (screen-state routing; lead-owned full retail Assets/Gpu suites and Kai's
 playtest) still remain; this task touched no production code and closed no board item.
+(Superseded by the task/1225-312 Status block below, which rewrote `## Open`.)
+
+## Status (2026-12-21, base 66313b18f12501835207e6d3e6cbfebdc4ce93ff, task/1225-312)
+
+Asm census of the retail screen-state word: **settled negative, docs-only** (one commit on
+`task/1225-312`; no production or test file touched - src/ and tests/ stay byte-identical;
+the confirm path stays as ported).
+
+- **Target word.** `gScreenState` = `D_8009FA00` = 0x8009FA00 (C externs; confirmed in
+  `config/us/matching_units.json`). In `asm/us/main.s` it is addressed both symbolically
+  (`%hi/%lo(D_8009FA00)`) and gp-relative as `0x7EC($gp)`: `$gp` = 0x8009F214, installed
+  once in `entrypoint` @ 0x8009659C-0x800965A0 and never changed. Cross-validation:
+  `D_8009FA70` = `0x85C($gp)` appears in both addressing forms in different functions.
+  Faithfulness check: all 146,927 instruction words commented in main.s match the retail
+  `SLUS_007.39` disc image byte-for-byte (little-endian normalized), and the jump table
+  bytes below were read directly from the disc.
+- **Census: 11 writers, stored values {1, 2, 4, 5, 6, 10, 11, 13, 14} - no writer of 9.**
+
+  | main.s line | vaddr | writer (C counterpart) | stored value |
+  |---|---|---|---|
+  | 25293 | 0x80024E5C | func_80024E3C (gStartModuleByName, gStartModuleByName.c:55) | 1 |
+  | 25584 | 0x80025254 | func_80024EC8 (gLoadQueuedAssets "Cctr" case, gLoadQueuedAssets.c:175-186) | 2 if node+0x1C==0, else 4 |
+  | 26286 | 0x80025C08 | func_80025B7C (gFinishScreenModule reset arm, gFinishScreenModule.c:102) | 10 |
+  | 26814 | 0x8002636C | func_800260B8 (gDrawOptionsSubPanel, gDrawOptionsSubPanel.c:228) | 5 |
+  | 27703 | 0x80026F98 | func_80026F68 (gTickPlayerTransitionFade, gTickPlayerTransitionFade.c:43) | 6 |
+  | 27824 | 0x80027140 | func_8002703C (gStepGameplayFrameTime, gStepGameplayFrameTime.c:102) | 5 |
+  | 28737 | 0x80027E44 | func_80027D9C (gAdvanceGameplayScreenCountdown, .c:88-90) | 13 if session+0x5C==1, else 11 |
+  | 29281 | 0x800285E0 | func_80028164 (gDrawPlayerResultsScreen, .c:194/:198) - the results-panel confirm | 5 or 14 (0xE) |
+  | 94217 | 0x80060C00 | func_80060A0C (gApplyPlayerCheatCode, .c:120) | 11 (0xB) |
+  | 121515 | 0x80078D74 | func_80078C88 (gStartNextAttractDemo, .c:92) | 5 |
+  | 127787 | 0x8007E5B4 | func_8007E3EC (gFinalizeMissionLoadout, .c:90) | 5 |
+
+- **No indirect/pointer stores.** Every store writes an immediate (each value traced
+  through all branch predecessors including delay slots; no jump table targets any store
+  instruction). No address materialization of 0x8009FA00 exists anywhere in main.s: no
+  `lui`+`addiu/ori` with the symbol or with raw constants, no `addiu reg,$gp,0x7EC`, no
+  `.word` pointer in data; the session block is heap-allocated (`gInitRuntime` @
+  0x80076EDC-0x80076EF4, `func_8001E240(0xF4,3)`), so no pointer store can alias the
+  word. The C writer set (grep `gScreenState =`) matches the asm 1:1 - same 11 writers,
+  same values, none writes 9.
+- **Verdict: settled negative.** The shipped main executable never writes screen state 9;
+  the results-panel confirm (func_80028164) writes 5 or 14. Per the task brief the
+  confirm path stays as ported; no state-9 writer was invented.
+- **Corollary recorded while tracing (not acted on).** The retail finish-module jump
+  table `jtbl_80010DDC` @ 0x80010DDC (10 entries, bytes verified against the disc) wires
+  the `unk40`/`unk44` compare arm @ 0x80025C68-0x80025C90 to current states **11 and 12**
+  (table indices 6/7); current state **9** (index 4) targets 0x80025C94, i.e.
+  `session->unk10 = 4`. Full retail table (current `D_8009FA00` -> `unk10` written):
+  5->3, 6->2, 7->0 (after the state-10 wait loop when `D_8009FA70`==0), 8/9/10/13->4,
+  11/12->0 if +0x40==+0x44 else 1, 14->2, out-of-range->4. This contradicts the C
+  reconstruction `gFinishScreenModule.c` (its label table claims 5,6->2; 7->3; 8->reset
+  arm; 9->compare; other->4) and therefore the "finish state 9" premise cited by
+  `MenuFlow.FinishResults` (MenuFlow.cs:1047-1054) - both func_80025B7C and func_80028164
+  are marked `nonmatching` in main.s, so the asm+disc bytes are ground truth here. Which
+  current state the retail results panel runs under, and whether the compare arm is
+  reachable from the results confirm, is **not** settled by this census (the frame loop
+  func_80028618 draws the results screen and runs the countdown func_80027D9C, which
+  writes 13/11; `gRunScreenModule` func_800287F4 then calls the finish module with
+  whatever state is current) - flagged in `## Open` for the lead; no production change
+  made (docs-only outcome class).
+- **Line pins re-verified at this base (none drifted):** `gFinishScreenModule.c:115-121`
+  (C `state_9` compare arm - accurate as a C citation; see the corollary for the retail
+  wiring), `gGameMain.c:274-278` (round-10 override; the todo's "274-276" cites the
+  condition, the `unk10 = 0` assignment is :277) and `:280-298` (pending-state copy +
+  switch), `gDrawPlayerResultsScreen.c:111-117` (comparison flag + 1P increment), asm
+  func_80028164 @ 0x800281A8-0x800281C0 (loads +0x40/+0x44, xors - verified).
+- **Filtered runs (unpiped, `-m:1`, retail env, on the delivery tree):** 
+  `SoloResultsRoundTests` 0 failed / 4 passed / 0 skipped, rc 0; 
+  `PrecinctAssaultMatchEndTests` 0/2/0, rc 0; `TvMenuFocusTests` (Gpu project) 0/6/0,
+  rc 0. No mutation witness (no code change); no digest moved.
+- **Scope caveat:** the census covers the main executable (asm/us/main.s = SLUS_007.39
+  text, 0x80010000-0x8009F800). Mission/front-end overlay code inside the .MIS archives
+  was not disassembled (unverified) - a state-9 writer there cannot be excluded by this
+  census.

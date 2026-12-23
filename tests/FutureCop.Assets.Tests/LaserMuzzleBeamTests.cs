@@ -87,8 +87,9 @@ public sealed class LaserMuzzleBeamTests
         Assert.Equal(-1, request.Scale);
         Assert.Equal((spawn.X, spawn.Y, spawn.Z), request.Position);
 
-        // The request materializes as a D_8009F784 node (data coverage: the port has no
-        // map-lighting renderer, so no pixels come from it).
+        // The request materializes as a D_8009F784 node (its map-light draw through
+        // gDrawCellWindowObjects/gDrawMapCellNode is pinned by MapLightGridTests and
+        // MapCellNodeDrawTests).
         Assert.Contains(weapons.LightObjectNodes, n =>
             n.X == spawn.X && n.Y == spawn.Y && n.Z == spawn.Z
             && n.Red == 0x7F && n.Green == 0x20 && n.Blue == 0x20
@@ -179,13 +180,19 @@ public sealed class LaserMuzzleBeamTests
     }
 
     /// <summary>
-    /// Unretired spawn kinds whose retail draw path is still unported keep their stand-in
-    /// <c>DrawWeaponEffectMarkers</c> debug cross: CONFT weapon id 0x13 fires row-1 column 0x6E,
-    /// an untextured flag-4 kind-0x57 emitter whose <c>WeaponRibbonEmitter</c> is intentionally
-    /// skipped (<c>LevelWeapons.cs</c>), so its 3-line debug cross stays visible.
+    /// Flag-4 kind-0x57 secondaries build their <see cref="WeaponRibbonEmitter"/> on the production
+    /// spawn path and draw the retail untextured ribbon instead of the stand-in
+    /// <c>DrawWeaponEffectMarkers</c> cross. CONFT weapon id 0x13 (slot 1, action 0x02) fires row-1
+    /// column 0x6E, an untextured flag-4 kind-0x57 emitter (record +0x56 bit 2, copied to object
+    /// +0x8E by gCreateEmitterObject.c:190-207). Retail creates the emitter with no flag gate
+    /// (gSpawnObjectFromTable.c:331 -> func_800762B0), and gDrawRibbonList takes the untextured path
+    /// for +0x8E bit 2 (gDrawRibbonList.c:318-334, 396-472): per segment one DR_TPAGE 0xE10006A0
+    /// word then two semi-transparent POLY_G4 (0x3A) half-ribbons - exactly two quads in
+    /// <see cref="LevelScene.WeaponEffectLines"/> per drawn segment, while the three-line debug
+    /// cross stays retired (its skip is <c>effect.RibbonEmitter is not null</c>).
     /// </summary>
     [ConftFact]
-    public void UnretiredFlag4Kind57SecondaryStillDrawsItsDebugCross()
+    public void Flag4Kind57SecondaryDrawsUntexturedRibbonAndRetiresItsDebugCross()
     {
         var (scene, weapons) = FiringScene();
         weapons.Equip(new byte[] { 0x00, 0x13, 0x20 });
@@ -199,11 +206,20 @@ public sealed class LaserMuzzleBeamTests
         Assert.NotEqual(0, EmitterEffectParams.FromRecord(rec)!.Flags & 4);
 
         weapons.Slots.Timers[1] = 0;
-        scene.AdvanceSoloFrame(5, 1, 0x00400000, AnalogPad.Digital);
+        scene.AdvanceSoloFrame(5, 1, 0x00400000, AnalogPad.Digital); // Cross fires slot 1
         var spawn = Assert.Single(weapons.EffectSpawns, e => e.Column == 0x6E);
         Assert.Equal(SpawnTableEntry.KindEmitter, spawn.Kind);
-        Assert.Null(spawn.RibbonEmitter);
+        var emitter = Assert.IsType<WeaponRibbonEmitter>(spawn.RibbonEmitter);
+        Assert.NotEqual(0, emitter.Flags & 4); // flag-4 record: untextured POLY_G4 draw
         Assert.Null(spawn.GlowActor);
+        // gWeaponFireDispatch.c:287-297: the secondary is an owner spawn on the shot it just created.
+        Assert.Same(Assert.Single(weapons.Shots), spawn.AnchorShot);
+
+        // The shot flies and the gRunPolygonPass.c:198-305 distance rule (record limit word 39)
+        // grows the particle chain past the seeded node.
+        for (int i = 0; i < 4; i++)
+            scene.AdvanceSoloFrame(5, 1, 0, AnalogPad.Digital);
+        Assert.True(emitter.Particles.Count >= 2, $"ribbon chain never grew: {emitter.Particles.Count}");
 
         int bestLines = 0, bestDiff = 0;
         var savedSpawns = weapons.EffectSpawns.ToArray();
@@ -212,15 +228,18 @@ public sealed class LaserMuzzleBeamTests
             var cam = new LevelCamera(yaw, 20.0, 0x600);
             scene.Render(cam);
             bestLines = Math.Max(bestLines, scene.WeaponEffectLines);
-            byte[] withCross = (byte[])scene.Rgb.Clone();
+            byte[] withRibbon = (byte[])scene.Rgb.Clone();
 
             weapons.EffectSpawns.Clear();
             scene.Render(cam);
-            bestDiff = Math.Max(bestDiff, ChangedPixels(withCross, scene.Rgb));
+            bestDiff = Math.Max(bestDiff, ChangedPixels(withRibbon, scene.Rgb));
             weapons.EffectSpawns.AddRange(savedSpawns);
         }
-        Assert.Equal(3, bestLines);
-        Assert.True(bestDiff > 0, "unretired flag-4 kind-0x57 cross changed no rendered pixels");
+        // Two POLY_G4 quads per drawn segment and no three-line cross: an even, positive count
+        // (a surviving cross would add exactly 3 lines and make the total odd).
+        Assert.True(bestLines > 0, "flag-4 untextured ribbon never projected on-screen");
+        Assert.Equal(0, bestLines % 2);
+        Assert.True(bestDiff > 0, "flag-4 untextured ribbon changed no rendered pixels");
     }
 
     /// <summary>

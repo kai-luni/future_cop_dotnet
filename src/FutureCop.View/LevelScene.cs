@@ -708,7 +708,8 @@ public sealed partial class LevelScene
             AttachSecondPlayerResupply();
         }
         EnableObjectives();
-        ConfigureWeapons(weapons, _playerAim, () => AcquirePlayerLock(automatic: false));
+        ConfigureWeapons(weapons, _playerAim, () => AcquirePlayerLock(automatic: false),
+            Actor.Id, _playerTeam);
         AttachSecondPlayerWeapons();
         BindInitialPickupsToCsacSpawner();
     }
@@ -719,12 +720,52 @@ public sealed partial class LevelScene
     /// <c>control + 0x6C</c> (gAcquirePlayerLockOnTarget.c:62), which gWeaponFireDispatch reads as the
     /// aim point of the shot (gWeaponFireDispatch.c:143-151) and gWeaponSlotUpdate tests for the
     /// lead solution (gWeaponSlotUpdate.c:197-202) - so the aim of a shot follows the firing player's
-    /// own block, never the other player's.
+    /// own block, never the other player's. The same holds for the source word and the cached owner
+    /// team byte below: both spawners take them from the firing entity itself
+    /// (gSpawnDirectShot.c:73,76, gSpawnStaticProjectile.c:114,119).
     /// </summary>
     /// <param name="weapons">The block to wire.</param>
     /// <param name="aim">That player's lock/aim state (<see cref="PlayerAim"/>).</param>
     /// <param name="cycleTarget">The lock cycle of a fire press edge (gWeaponSlotInput.c:68-70).</param>
-    private void ConfigureWeapons(LevelWeapons weapons, PlayerAim aim, Action cycleTarget)
+    /// <param name="actorId">The firing player's own actor record id (obj+0x14).</param>
+    /// <param name="team">The firing player's own team byte (obj+0x18).</param>
+    private MapLightGrid? _mapLightGrid;
+    private readonly List<uint[]> _mapCellNodePackets = new();
+
+    /// <summary>
+    /// The packets gDrawMapCellNode emitted in the last render pass (gDrawCellWindowObjects.c:84-91),
+    /// in emission order: one 0x34-byte POLY_GT4/POLY_FT4 slot per drawn map-light node (todo 323).
+    /// </summary>
+    public IReadOnlyList<uint[]> MapCellNodePackets => _mapCellNodePackets;
+
+    /// <summary>
+    /// Diagnostic switch: when true the render pass skips the map-cell layer. Production never sets
+    /// it; the draw test renders one control frame with it to isolate the layer's pixels.
+    /// </summary>
+    internal bool MapCellNodesDisabledForTests { get; set; }
+
+    /// <summary>
+    /// D_8009F77C, built from the level's Cpyr atlas by gLoadTextureChunksToVram and
+    /// gBuildSpriteDescTable, which also put the atlas CLUT rows and pixels into <see cref="Vram"/>.
+    /// Null for an archive without a Cpyr record.
+    /// </summary>
+    public SpriteDescriptorTable? SpriteDescriptors => _spriteDescriptors;
+    private readonly SpriteDescriptorTable? _spriteDescriptors;
+
+    /// <summary>
+    /// Todo 323: the scene's D_8009F780 grid, sized from the GRDB map header like func_80063DC8's
+    /// gAllocLightGrid call (header word +0x04 - 1 columns, word +0x08 - 1 rows,
+    /// asm/us/main.s 0x80063FB8-0x80063FC8; CONFT: 13 x 15).
+    /// </summary>
+    private MapLightGrid CreateMapLightGrid()
+    {
+        var grid = new MapLightGrid();
+        grid.Allocate(Map.Header.Width - 1, Map.Header.Height - 1);
+        return grid;
+    }
+
+    private void ConfigureWeapons(LevelWeapons weapons, PlayerAim aim, Action cycleTarget,
+        int actorId, int team)
     {
         // gBeamPartUpdate (func_8006B23C) traces the segment against the level map every frame
         // (:346) and delivers its callback into the entity table (:196-201). Both wirings are the
@@ -740,12 +781,23 @@ public sealed partial class LevelScene
         weapons.LockedPartVertex = LockedPartVertexOf;
         weapons.BeamGroundMap = Map;
         weapons.BeamHitWorld = _entities;
-        // cb.unk00 = self->unk14: the scene passes the player actor id ORed with 0x8000, the same
-        // source word the projectile contacts carry (ApplyBaseDamage strips it with 0x7FFF).
-        weapons.BeamSourceWord = unchecked((uint)Actor.Id) | 0x8000;
+        // Todo 323: one D_8009F780 map-light grid per level, allocated from the GRDB header the
+        // way func_80063DC8 calls gAllocLightGrid (the header words +0x04/+0x08 each minus one,
+        // asm/us/main.s 0x80063FB8-0x80063FC8) and shared by both players' weapon blocks, like
+        // retail's single global grid.
+        weapons.MapLightGrid = _mapLightGrid ??= CreateMapLightGrid();
+        // cb.unk00 = self->unk14: the scene passes the firing player's own actor id ORed with
+        // 0x8000 - both spawners write args.flags = ent->unk14 | 0x8000 with ent the firing
+        // entity (gSpawnDirectShot.c:73, gSpawnStaticProjectile.c:114) - the same source word the
+        // projectile contacts carry (ApplyBaseDamage strips it with 0x7FFF).
+        weapons.BeamSourceWord = unchecked((uint)actorId) | 0x8000;
         // The cached owner's team byte the kind-15 proximity test skips
-        // (gStepProjectileMotion.c:170-176,182). The player's own record carries it (obj+0x18).
-        weapons.OwnerTeam = _playerTeam;
+        // (gStepProjectileMotion.c:170-176,182): the firing entity's own +0x18, which both
+        // spawners copy into the shot (gSpawnDirectShot.c:76, gSpawnStaticProjectile.c:119,
+        // args.unk1C = ent->unk18) and the projectile keeps as its owner
+        // (gSpawnStaticProjectile.c:137 -> gInitKind15Projectile.c:131, dest->unkC8 = p->unk44).
+        // Each player's block therefore carries that player's own team, not player 1's.
+        weapons.OwnerTeam = team;
         // The Captain lives outside the port's entity list, but retail finds it in the collision grid
         // and delivers projectile pairs through message 11 (gTestEntityPairCollision.c:96-99).
         if (_skyCaptain?.Target is { } captain && !weapons.ExtraHitTargets.Contains(captain))
@@ -777,7 +829,8 @@ public sealed partial class LevelScene
     {
         if (!_fireEnabled || _secondPlayer is null) return;
         if (SecondWeapons is not { } second) return;
-        ConfigureWeapons(second, _secondPlayerAim, () => AcquireSecondPlayerLock(automatic: false));
+        ConfigureWeapons(second, _secondPlayerAim, () => AcquireSecondPlayerLock(automatic: false),
+            _secondPlayerId, _secondPlayerUnit?.Team ?? ResolvePlayerTeam(_secondPlayerId));
     }
 
     private ObjectiveField? _objectives;
@@ -4562,6 +4615,10 @@ public sealed partial class LevelScene
         // ends up on top in rows 0x101..0x11B (gLoadCbmpTexture.c:137-139, gReloadDefaultFontBank.c:45-48).
         _hudFont = HudFont.FromMisFile(misPath);
         _hudFont?.Upload(_textures.Vram);
+        // The Cpyr sprite atlas (func_80024EC8 -> gLoadTextureChunksToVram -> gBuildSpriteDescTable):
+        // CLUT rows at (0x140.., 0x1E0..) and the 4-bit pixel block at (0x140, 0), regions no Cbmp
+        // page or font bank touches, plus the D_8009F77C records gDrawMapCellNode reads.
+        _spriteDescriptors = SpriteDescriptorTable.Load(_file.Bytes, _textures.Vram);
         _textureAnimations = new TextureAnimationSet(_file.Models);
         // D_800A8EA4 = gTexpageBaseTable[9] = the packed word of Cbmp slot 9 (80063C5C.c:144).
         var hudPage = _textures.Resources.FirstOrDefault(r => r.Id == HudTexpageResourceId);
@@ -5174,6 +5231,32 @@ public sealed partial class LevelScene
         DrawnSections = drawn;
         TilePackets = packetsTotal;
 
+        // Layer 2 of the environment pass (gDrawViewLayers.c:69-70, todo 323): gDrawCellWindowObjects
+        // walks the D_8009F780 map-light grid over the same 5x5 window and mask words, with the same
+        // camera translation and the rotation gGteLoadRotation reloads (zero translation), and
+        // gDrawMapCellNode emits one packet per visible node into the same depth-tagged pool as the
+        // terrain layer.
+        _mapCellNodePackets.Clear();
+        if (_mapLightGrid is { } lightGrid && !MapCellNodesDisabledForTests)
+        {
+            Span<int> windowMasks = stackalloc int[25];
+            for (int k = 0; k < 25; k++)
+                windowMasks[k] = window[k].Mask;
+            var cellView = new MapCellView(eye.Item1, eye.Item2, eye.Item3, rotation, Focal, pass.Ofx, Ofy,
+                pass.PlayerCount, lightGrid.FrameTime);
+            MapCellNodeDraw.DrawCellWindowObjects(lightGrid, originZ, originX, windowMasks, cellView,
+                _spriteDescriptors, _mapCellNodePackets);
+            foreach (var packet in _mapCellNodePackets)
+            {
+                _drawQueue.Add(new DrawItem
+                {
+                    Key = (int)(packet[0] & 0xFFFFFF) << 8 >> 8,
+                    Order = drawOrder++,
+                    Packet = packet,
+                });
+            }
+        }
+
         // Static scene nodes of the deferred-scene branch (Cact type 0x60): the node lives in the
         // (x >> 17, z >> 17) bucket of the rotated 3DBB bound centre (gSpawnSceneNode.c:360-431) and
         // gDrawCellWindowModels.c:141-146 only draws buckets inside the current 5x5 cell window whose
@@ -5579,10 +5662,32 @@ public sealed partial class LevelScene
                 // gSetModelFrame(instance, o->unk12C) picks the tracked frame (800382B4.c:282-283);
                 // frame n is vertex mega-block n + 1 of the 3DBB record.
                 int frame = Math.Max(0, (int)(unit.Animation?.Frame ?? 0));
-                if (!_modelsById.TryGetValue(unit.ModelId, out var model)
-                    || !model.Vertices.TryGetValue(model.IsScripted ? 1 : frame + 1, out var verts) || verts.Count == 0) continue;
-                var matrix = UnitMatrix(unit, view);
-                spawnedUnits += QueueModel(model, verts, frame, matrix, 0xFF, ref drawOrder, unit.ModelUvOffset);
+                if (_modelsById.TryGetValue(unit.ModelId, out var model)
+                    && model.Vertices.TryGetValue(model.IsScripted ? 1 : frame + 1, out var verts) && verts.Count > 0)
+                {
+                    var matrix = UnitMatrix(unit, view);
+                    spawnedUnits += QueueModel(model, verts, frame, matrix, 0xFF, ref drawOrder, unit.ModelUvOffset);
+                }
+                // The type-28 parent pass of gHandleType28Entity.c:76-88 (message 3): after the
+                // parent, every present child is drawn in slot order through gEntityBaseHandler at
+                // its own part transform - the kind-0x15 child's own message-3 arm returns 0
+                // without drawing (gHandleMountedPartMsg.c:76-78). The parent's flags & 0x20 gate
+                // (:77) skips the children with the parent, and gEntityBaseHandler.c:83-87 gates
+                // each child's submission on the child's own flags & 0x20.
+                if (unit.EntityType == BuildOrderSpawner.HeavyTankEntityType && (unit.Flags & 0x20) == 0)
+                {
+                    foreach (var childEntity in unit.Children)
+                    {
+                        if (childEntity is not MountedCarrierChildEntity child || child.RuntimeId == 0 ||
+                            (child.Flags & 0x20) != 0 || child.Part.Model is not { } childModel) continue;
+                        var part = child.Part;
+                        int partFrame = Math.Max(0, part.Frame);
+                        if (childModel.Vertices.TryGetValue(childModel.IsScripted ? 1 : partFrame + 1, out var partVerts) && partVerts.Count > 0)
+                            spawnedUnits += QueueModel(childModel, partVerts, partFrame,
+                                PlacedMatrix(part.Position.X, part.Position.Y, part.Position.Z, view, part.Basis),
+                                0xFF, ref drawOrder, (ushort)(child.Uv92 | (child.Uv93 << 8)));
+                    }
+                }
             }
         }
         SpawnedUnitPrimitives = spawnedUnits;
@@ -6257,10 +6362,13 @@ public sealed partial class LevelScene
             switch (prim)
             {
                 case RibbonBeam ribbon:
-                    quads += QueueRibbon(ribbon.Params, ribbon.Rings, view, ref drawOrder);
+                    // DrawParams carries the drained entry colour of the node
+                    // (gStepBeamEntryTimers.c:69-92) as the base the gradient is computed from;
+                    // at creation it equals the node colour, so the first frame is unchanged.
+                    quads += QueueRibbon(ribbon.DrawParams, ribbon.Rings, view, ref drawOrder);
                     break;
                 case ChainArcBeam arc:
-                    quads += QueueRibbon(arc.Params, arc.Rings, view, ref drawOrder);
+                    quads += QueueRibbon(arc.DrawParams, arc.Rings, view, ref drawOrder);
                     break;
                 case TracerBeam tracer:
                     quads += QueueTracer(tracer, view, ref drawOrder);
@@ -6568,12 +6676,16 @@ public sealed partial class LevelScene
     /// - kind 0x5C (bucket 2, gDrawAttachedModelList): skipped (drawn via <see cref="AddCellEventNode"/>);
     /// - kind 0x5D (bucket 0, gCreateLightObject / func_80040E60): skipped when <see cref="WeaponEffectSpawn.LightObject"/>
     ///   is built; gRunViewScenePasses never draws bucket 0 at all (retail's visual is the D_8009F784
-    ///   dynamic map light updated by gUpdateObjectLights, gRunSceneListPasses.c:47, whose map-light
-    ///   renderer is still unported so <see cref="LevelWeapons.LightObjectNodes"/> is data coverage);
+    ///   dynamic map light updated by gUpdateObjectLights, gRunSceneListPasses.c:47; todo 323 ports
+    ///   the grid and update into <see cref="LevelWeapons.MapLightGrid"/> and draws it in the
+    ///   environment pass through gDrawCellWindowObjects/gDrawMapCellNode, see
+    ///   <see cref="MapCellNodeDraw"/> and <see cref="MapCellNodePackets"/>);
     /// - kind 0x59 (bucket 1, gDrawGlowNodeList / func_80070158): skipped when <see cref="WeaponEffectSpawn.GlowActor"/>
     ///   is built (drawn by <see cref="QueueGlowNodes"/> in <c>gRunViewScenePasses.c:93</c> order);
-    /// - kind 0x5A (bucket 4, gDrawDebrisFragments) and untextured flag-4 kind-0x57 emitters keep
-    ///   their stand-in crosses until their draw paths are ported.
+    /// - kind 0x5A (bucket 4, gDrawDebrisFragments) keeps its stand-in cross until its draw path is
+    ///   ported; untextured flag-4 kind-0x57 emitters draw their retail POLY_G4 ribbon through
+    ///   <see cref="QueueWeaponRibbonEmitters"/> (gDrawRibbonList.c:318-334, 396-472) and are skipped
+    ///   here like every emitter with a built <see cref="WeaponEffectSpawn.RibbonEmitter"/>.
     /// </summary>
     private int DrawWeaponEffectMarkers(Gte.Mat view)
     {

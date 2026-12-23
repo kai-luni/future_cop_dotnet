@@ -98,6 +98,110 @@ public sealed class BeamRibbonTracerTests
     }
 
     /// <summary>
+    /// The temporal fade and auto-retire of a stored 0x0B ribbon node, driven through the
+    /// production firing and advance entries (<see cref="LevelWeapons.TryFireSlot"/> and
+    /// <see cref="LevelWeapons.AdvanceBeams"/>). gBuildRibbonBeamStrip.c:184-186 copies the node
+    /// colour into the entry bytes +0x0C/+0x0D/+0x0E at build time; every list pass after the
+    /// activation pass drains them by the node's gradient steps scaled by the frame delta
+    /// (gStepBeamNode.c:118-120 into gStepBeamEntryTimers.c:69-92), and gDrawBeamNode.c:300-360
+    /// draws the drained bytes - so the ribbon visibly fades instead of keeping its creation
+    /// colour for a fixed tail. Once no channel still reports activity the step raises 0x1000
+    /// (gStepBeamNode.c:139-142) and the next pass unlinks the node (gTickBeamNodeList.c:58-63),
+    /// which retires the beam: the fixed <see cref="Beam.LifeFrames"/> tail no longer applies to
+    /// a 0x0B shot.
+    /// </summary>
+    [ConftFact]
+    public void ShippedRibbonFadesByTheGradientStepEachListPassAndRetiresWhenDrained()
+    {
+        var (scene, weapons, parts) = Level();
+        weapons.Equip(new byte[] { 0x03, 0x03, 0x03 });
+        weapons.Slots.Ammo[0] = 3;
+        weapons.Slots.Timers[0] = 0;
+        Assert.Equal(1, weapons.TryFireSlot(scene.Walker!, parts, 0));
+        var beam = Assert.Single(weapons.Beams);
+        Assert.Equal(0x0B, beam.Definition.Action);
+
+        // The shipped column 0x32 record: colour 0x60 per channel, divisor 0x198, so the gradient
+        // step is (0x60 << 12) / 0x198 = 963 (gCreateRibbonBeam.c:142-152) and one pass at the
+        // 5-tick frame delta drains (963 * 5) >> 8 = 18 per channel (gStepBeamNode.c:118-120).
+        var s1 = weapons.RibbonParameters(beam.Definition)!;
+        Assert.Equal(963, s1.GradientStep(s1.R));
+        const int drain = (963 * RetailClock.TicksPerFrame) >> 8;
+        Assert.Equal(18, drain);
+
+        // The activation pass (gTickBeamNodeList.c:66-73) does not step the new node, so the drawn
+        // base colour runs 96, 78, 60, 42, 24, 6, 0 over seven passes - past Beam.LifeFrames, which
+        // no longer cuts a 0x0B beam off.
+        RibbonBeam? stored = null;
+        foreach (int colour in new[] { 96, 78, 60, 42, 24, 6, 0 })
+        {
+            weapons.AdvanceBeams();
+            var ribbon = Assert.IsType<RibbonBeam>(Assert.Single(weapons.BeamPrimitives));
+            Assert.Equal(((byte)colour, (byte)colour, (byte)colour), ribbon.EntryColour);
+            Assert.Equal((byte)colour, ribbon.DrawParams.R);
+            if (stored is null) stored = ribbon;
+            else Assert.Same(stored, ribbon);
+        }
+        Assert.True(beam.Age > Beam.LifeFrames, "the drained life must outlive the fixed tail");
+
+        // The pass that drained the last channel raised 0x1000; the next pass unlinks the node
+        // before the draw (gTickBeamNodeList.c:58-63) and the beam retires with it.
+        weapons.AdvanceBeams();
+        Assert.Empty(weapons.BeamPrimitives);
+        Assert.Empty(weapons.Beams);
+    }
+
+    /// <summary>
+    /// The interior-vertex drift of a stored 0x0B ribbon node, driven through the production firing
+    /// and advance entries. When node +0x14 (arg10) is non-zero, gBuildRibbonBeamStrip.c:377-384
+    /// fills the entry's s16 side buffer with <c>((wobble &gt;&gt; 4) * arg10) &gt;&gt; 12</c> per interior
+    /// vertex, and every list pass after the activation pass integrates the interior vertices
+    /// j = 1..count-1 from it by <c>(vel * dt) &gt;&gt; 3</c> (gStepBeamNode.c:130-136). The two end
+    /// vertices are never stepped, so the strip keeps its creation endpoints while its interior
+    /// drifts - the per-frame geometry rebuild of the todo-84 model.
+    /// </summary>
+    [ConftFact]
+    public void ShippedRibbonInteriorVerticesDriftByTheirSideBufferWhileTheEndsStayPut()
+    {
+        var (scene, weapons, parts) = Level();
+        weapons.Equip(new byte[] { 0x03, 0x03, 0x03 });
+        weapons.Slots.Ammo[0] = 3;
+        weapons.Slots.Timers[0] = 0;
+        Assert.Equal(1, weapons.TryFireSlot(scene.Walker!, parts, 0));
+        var beam = Assert.Single(weapons.Beams);
+        Assert.Equal(0x0B, beam.Definition.Action);
+        var created = beam.Rings!.ToArray();
+
+        // The activation pass emits the creation strip unchanged (gTickBeamNodeList.c:66-73).
+        weapons.AdvanceBeams();
+        var ribbon = Assert.IsType<RibbonBeam>(Assert.Single(weapons.BeamPrimitives));
+        Assert.Equal(created, ribbon.Rings);
+        Assert.NotEqual(0, ribbon.Params.Arg10);        // the side buffer exists only for arg10 != 0
+        Assert.NotNull(ribbon.Velocities);
+        var velocities = ribbon.Velocities!;
+        Assert.Equal(created.Length, velocities.Length);
+
+        // The first step pass drains and drifts (gStepBeamNode.c:128-137): each interior vertex
+        // moves by exactly (vel * 5) >> 3 per component, the ends not at all.
+        weapons.AdvanceBeams();
+        var after = ribbon.Rings.ToArray();
+        Assert.Equal(created[0], after[0]);
+        Assert.Equal(created[^1], after[^1]);
+        bool anyVelocity = false, anyDrift = false;
+        for (int j = 1; j < after.Length - 1; j++)
+        {
+            int dx = (velocities[j].X * RetailClock.TicksPerFrame) >> 3;
+            int dy = (velocities[j].Y * RetailClock.TicksPerFrame) >> 3;
+            int dz = (velocities[j].Z * RetailClock.TicksPerFrame) >> 3;
+            Assert.Equal((created[j].X + dx, created[j].Y + dy, created[j].Z + dz), after[j]);
+            anyVelocity |= velocities[j].X != 0 || velocities[j].Y != 0 || velocities[j].Z != 0;
+            anyDrift |= dx != 0 || dy != 0 || dz != 0;
+        }
+        Assert.True(anyVelocity, "the shipped strip's side buffer must carry a non-zero velocity");
+        Assert.True(anyDrift, "the drift must actually move an interior vertex this pass");
+    }
+
+    /// <summary>
     /// gBeamPartUpdate.c:409-416: a 0x0C beam emits one tracer - first half (flag clear) scale 0x200,
     /// flags 0x30000 + (rand &amp; 0x1F000), green core D_8009F384; second half scale 0x300, flags
     /// 0x60000 | (rand &amp; 0x1F000), red core D_8009F380. The muzzle effect is s3->unk1B (:268).
@@ -419,9 +523,14 @@ public sealed class BeamRibbonTracerTests
 
         // No frame of the beam's life draws another shared value, and every frame still emits the
         // stored arc ahead of the stored ribbon (gCreateRibbonBeam.c:190-191,
-        // gDrawBeamNodeList.c:47-57).
+        // gDrawBeamNodeList.c:47-57). The life is no longer the fixed Beam.LifeFrames tail: the
+        // list pass drains the entry colour by (963 * 5) >> 8 = 18 per pass from 0x60
+        // (gStepBeamEntryTimers.c:69-92 with the gradient step of gCreateRibbonBeam.c:142-152), so
+        // the activation pass and six steps emit 96, 78, 60, 42, 24, 6, 0; the pass that reads 0
+        // raises 0x1000 (gStepBeamNode.c:139-142) and the next pass unlinks both nodes
+        // (gTickBeamNodeList.c:58-63), which retires the beam.
         int atShot = draws;
-        for (int frame = 0; frame < Beam.LifeFrames; frame++)
+        for (int frame = 0; frame < 7; frame++)
         {
             weapons.AdvanceBeams();
             Assert.Equal(atShot, draws);
@@ -430,6 +539,8 @@ public sealed class BeamRibbonTracerTests
             Assert.Same(arc, Assert.IsType<ChainArcBeam>(weapons.BeamPrimitives[0]));
             Assert.Equal(beam.Rings, Assert.IsType<RibbonBeam>(weapons.BeamPrimitives[1]).Rings);
         }
+        weapons.AdvanceBeams();
+        Assert.Empty(weapons.BeamPrimitives);
         Assert.Empty(weapons.Beams);
     }
 

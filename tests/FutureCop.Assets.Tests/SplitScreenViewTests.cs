@@ -8,7 +8,7 @@ using Xunit;
 namespace FutureCop.Assets.Tests;
 
 /// <summary>
-/// Todo 156: the two-player frame draws player 2's view next to player 1's. gRunSessionFrame.c
+/// The two-player frame draws player 2's view next to player 1's. gRunSessionFrame.c
 /// selects each player's view record and runs its region pass and HUD per sub-screen (:236-313);
 /// with gPlayerCount 2 the projection is re-centred to OFX 0x50 (gRunScreenModule.c:80) and every
 /// clip helper uses the 0xA0 width, and sub-screen 1 is drawn with the draw offset +0xA0 into the
@@ -409,7 +409,7 @@ public sealed class SplitScreenViewTests
     }
 
     /// <summary>
-    /// T5: pin the solo frame with both live and legacy yaw. The digests were recorded on base 96656df (before todo 156)
+    /// T5: pin the solo frame with both live and legacy yaw. The digests were recorded on base 96656df (before the second-player view delivery)
     /// from the same menu session, frame and host call, and re-pinned for todo 246: the level now
     /// draws every func_80019668 value from one primary stream, so the Sky Captain's patrol draws
     /// follow the load and map-zone draws. A per-draw probe of these 30 frames puts every draw in its

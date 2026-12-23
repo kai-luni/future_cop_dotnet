@@ -1,4 +1,49 @@
-Status: OPEN — delivered in package 1224 (pkg/1224; task/1224-275); the Open items below stay open.
+Status: OPEN — pkg 1225 delivered (pkg/1225; task/1225-275); the Open items below stay open.
+
+## Status (2026-12-21, base b0779b5ad6e2a8275ba3c07bfaad3d35d57106ce, task/1225-275)
+
+**Documented deviation, not a production fix.** On countdown expiry with session +0x5C = 1,
+retail selects state 0xD (`gAdvanceGameplayScreenCountdown.c:60-90`). The state-0xD loop calls a
+solo or split session frame before `gDrawPlayerResultsScreen` (`func_80028164`) and
+`gSubmitRenderFrame(1)` (`gRunGameFrameLoop.c:126-134,170-193`). The unsuspended session updates
+the world; each view runs a region/HUD pass or its map alternative and submits it
+(`gRunSoloSessionFrame.c:168-206`; `gRunSessionFrame.c:216-231,236-275,283-313`). The results
+routine then emits four blended tiles and text, not a front-end picture or full-screen flat fill
+(`gDrawPlayerResultsScreen.c:136-139,164-176`, `gEmitTranslucentTileRect.c:44-52`,
+`gEmitSolidTileRect.c:60-69`). Thus the normal region path supplies gameplay imagery behind the
+results. The C does **not** establish a single frozen game frame: the update/render paths continue
+in state 0xD. World mode-0 submission does not set a flip barrier; mode-1 results submission sets
+it (`gEndSubScreenFrame.c:47-52`, `gSubmitRenderFrame.c:121-125,360-365`), and the callback flips
+when that barrier is set and draw sync completes (`gFrameCallback.c:61-65`,
+`gFlipDisplayLayer.c:39-42`), with paired draw areas (`gInitDoubleBufferedGpuEnvs.c:53-60`). No
+retail capture was performed, so exact visible pixels, blend and display timing remain unverified.
+
+Traced the actual host seam rather than assuming a missing descriptor could carry that frame:
+`MenuFlow.Advance` stops accepting scene updates once the result latches (`MenuFlow.cs:1534-1537,
+1644-1650`); `Program.cs:128-149` checks the new screen before drawing and routes Results only to
+`PanelBackdropPresentation.Draw`. That seam passes a `FrontEndBackdrop?` resolved by a front-end
+archive index (`MenuFlow.cs:26-38,1167-1187`); Results has no descriptor, and
+`Program.cs:565-581,760-771` replaces the target with the flat fill before text. Even retaining
+`scenePixels` is not enough: the expiry advance changes screen before `DrawScene` on that iteration,
+and the seam carries neither the actual gameplay frame nor the retail blended tiles. The existing
+headless presentation tests (`PanelBackdropPresentationTests.cs:11-71`) exercise setup and missing
+archive, not a results framebuffer. A production-path end-of-match test exists in
+`PrecinctAssaultMatchEndTests.cs:17-86,108-121`, but its staged unit and bitmap panel do not observe
+this X11 draw. No synthetic frame or unproved pixel golden was introduced. On Tizen the host closes
+the GL game view and renders a flat bitmap (`tools/FcMainMenu.Tizen/Program.cs:201-205,232-273`,
+`BitmapPanel.cs:121-132`); no device claim is made.
+
+Re-pinned the current Implementation launcher/flow references and corrected the compositor field
+spelling in Evidence. Historical Status blocks retain their original historical line citations.
+Forced Assets test build (`dotnet build tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj
+-m:1 --no-incremental -v q`) exited 0, 27 warnings, 0 errors. With `FC_REQUIRE_RETAIL=1`,
+`FC_RETAIL_DISC=$PWD/build/disc/files` and `FUTURECOP_SLUS=$PWD/build/disc/files/SLUS_007.39`,
+the separate `dotnet test ... --no-build -m:1 --filter FullyQualifiedName~<class>` filters returned
+Failed/Passed/Skipped and rc: `PanelBackdropPresentationTests` 0/2/0 rc 0, `MenuFlowTests` 0/76/0
+rc 0, `FrontEndBackdropPictureTests` 0/13/0 rc 0, `X11MenuPanelTests` 0/4/0 rc 0, and the
+additional `FrontEndBackdropPanelMappingTests` 0/18/0 rc 0 and `PrecinctAssaultMatchEndTests`
+0/2/0 rc 0. These tests ran on base `b0779b5` before this documentation-only commit. No code or
+digest changed; mutation witness is not applicable. No visual/device check or full suite was run.
 
 ## Status (2026-12-21, base ea8b6e612349538e25fc07ac40f86ccb820bb0e8, task/1224-275)
 
@@ -185,7 +230,9 @@ picture behind the menus. Reported by Kai, 2026-12-15: "background picture in th
   `(0x140, 0x100 + 0x31)` (right half, `r[6] = 0, h[9] = 0x31`), uploading each pass only when its
   available non-zero slot count equals `tab[e].n` (`gComposeScreenSlices.c:105`). Both passes use
   `gScreenUploadFlag` (mode 0), and the two 160x240 sprites take their modulation (`0x60` if `b != 0`,
-  `0x80` otherwise) from `gDescriptorTable[idx].b` (`gComposeScreenSlices.c:120`).
+  `0x80` otherwise) from `gDescriptorTable[gOverlayDelay].b` (`gComposeScreenSlices.c:120`); the
+  fall-through fragment loads the requested index and the cache-miss path stores it in `gOverlayDelay`
+  (`asm/us/main.s:132417-132440`, `gComposeScreenSlices.c:64-66`).
 
 ## Implementation
 
@@ -197,21 +244,23 @@ picture behind the menus. Reported by Kai, 2026-12-15: "background picture in th
   `FromMis`/`TryLoad` (`:224-246`) reuse
   `MisFile.ReassembleStreamedPayload` + `WveVlcTable.BuildDefault()` + `WveBlockDecoder` +
   `MdecFrameDecoder` (mode 0 masked 15-bit texels), compose the 320x240 screen in retail pass order,
-  and apply `gDescriptorTable[idx].b ? 0x60 : 0x80` modulation; `RenderMenuFrame` (`:359-371`) fills flat
-  `0x10182e` then draws the backdrop doubled to 640x480.
-- `tools/FcMainMenu/Program.cs:15-31,127,133-138,542-553,710-728`: loads the main-menu backdrop from
+  and apply `gDescriptorTable[gOverlayDelay].b ? 0x60 : 0x80` modulation; `RenderMenuFrame` (`:359-371`)
+  fills flat `0x10182e` then draws the backdrop doubled to 640x480.
+- `tools/FcMainMenu/Program.cs:15-31,128-149,565-582,745-771`: loads the main-menu backdrop from
   the validated `FE.MIS` and draws it through `MenuWindow.Draw` -> `DrawMenuBackground` ->
   `FrontEndBackdrop.RenderMenuFrame` (`MenuScreen.Main` unchanged); every other panel picks its
-  descriptor through `MenuFlow.BackdropDescriptorFor` (`tools/FcMainMenu/MenuFlow.cs:863-881`, the
+  descriptor through `MenuFlow.BackdropDescriptorFor` (`tools/FcMainMenu/MenuFlow.cs:1167-1187`, the
   retail descriptor +3/unk03 values of `gSetupFrontEndMenus.c:159,164,173,182,190,197,215,220,227`),
-  loads it lazily and cached per descriptor (`Program.cs:18-31`) and draws it from `DrawPanel`
-  (`:725-728`) through the same `DrawMenuBackground`; the flat fill remains the no-archive and
-  no-descriptor fallback (Scene/Results/Quit map to null).
-- `tests/FutureCop.Assets.Tests/FrontEndBackdropPictureTests.cs:53,159,181,251,340,349,417`: asset-free `[Fact]`/`[Theory]` tests
-  pin all 14 entries of `Descriptors` against the shipped 168-byte `D_8009B32C` table, verify
-  `PlanSlices` pass order/VRAM coordinates/partial-block skipping, and verify full-frame two-pass
-  composition and requested-descriptor modulation (`0x80` vs `0x60`) across all 7 two-pass descriptors
-  plus the null/missing-archive path; `[RetailFact]` tests verify `SLUS_007.39` `0x8BB2C`, the main-menu
+  loads it lazily and cached per descriptor (`Program.cs:18-31`) and passes it via
+  `PanelBackdropPresentation.Draw` (`MenuFlow.cs:26-38`) to `DrawPanel` (`Program.cs:760-771`) through
+  the same `DrawMenuBackground`; the flat fill remains the no-archive and no-descriptor fallback
+  (Scene/Results/Quit map to null).
+- `tests/FutureCop.Assets.Tests/FrontEndBackdropPictureTests.cs:159,181,251,417`: asset-free
+  `[Fact]`/`[Theory]` tests pin all 14 entries of `Descriptors` against the pinned 168-byte
+  `D_8009B32C` table, verify `PlanSlices` pass order/VRAM coordinates/partial-block skipping, and
+  verify full-frame two-pass composition and requested-descriptor modulation (`0x80` vs `0x60`) across
+  all 7 two-pass descriptors plus the null/missing-archive path; `[RetailFact]` tests (`:53,340,349`)
+  verify `SLUS_007.39` `0x8BB2C`, the main-menu
   640x480 frame against blocks 3/4, and all 7 two-pass descriptors (2, 3, 4, 5, 7, 8, 9) against
   independently decoded `CW/FE.MIS` blocks. `FrontEndBackdropPanelMappingTests` (`:435-550`) pins the
   panel mapping asset-free (which descriptor each screen and player count picks, the two-pass picks,
@@ -260,15 +309,14 @@ picture behind the menus. Reported by Kai, 2026-12-15: "background picture in th
 
 ## Open
 
-- Kai's visual check of the launcher menus against retail remains open; no window or device playtest
-  was performed here. Actual device-only behavior is unverified. This now covers the panel backdrops
-  as well: the main menu and every wired panel (1P/2P setup, hub, audio, 1P/2P loadout) should be
-  compared against retail.
-- Deviation: the results panel keeps the flat fill — retail draws the results over the game frame
-  (gDrawPlayerResultsScreen), not through a front-end backdrop descriptor, so
-  `MenuFlow.BackdropDescriptorFor` returns null for it (the launcher also does not draw the frozen
-  scene behind it, pre-existing). The retail transition descriptor (D_800A3688, unk03 = 5,
-  `gSetupFrontEndMenus.c:233`) has no launcher screen; the launcher plays the captured movies instead.
+- Kai's visual comparison of the launcher main menu and panel backdrops (1P/2P setup, hub, audio,
+  1P/2P loadout) against retail remains open; no window or device playtest was performed here.
+- **Labelled results deviation:** the launcher shows a flat fill in place of the gameplay imagery
+  and blended tiles described in the 2026-12-21 status trace. Reproduce and prove the retail frame,
+  overlay, and page timing through an actual production results path before changing this: the
+  existing `FrontEndBackdrop?` seam carries no game framebuffer, and the C does not prove the
+  commonly claimed single frozen frame. The retail transition descriptor (D_800A3688, unk03 = 5,
+  `gSetupFrontEndMenus.c:233`) has no launcher screen; captured movies play instead.
 - The extracted backdrop-bearing draw invocation is mutation-tested; the X11 `DrawPanel` body and
   the launcher's short bridge to `PanelBackdropPresentation.Draw` are not run by these headless tests.
   Kai's visual check remains necessary.

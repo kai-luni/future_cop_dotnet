@@ -24,7 +24,11 @@ namespace FutureCop.View;
 /// </remarks>
 public sealed class Beam
 {
-    /// <summary>How long one pull of the trigger keeps the beam on screen, in frames.</summary>
+    /// <summary>
+    /// How long one pull of the trigger keeps the beam on screen, in frames, for the actions that
+    /// carry no gBeamNodeList nodes (0x0A/0x0C/0x0E). A 0x0B beam instead lives until its stored
+    /// ribbon and arc nodes drain and retire (<see cref="NodeListLifetime"/>).
+    /// </summary>
     public const int LifeFrames = 4;
 
     public Beam(ShotDefinition definition, int x, int y, int z, int[] direction, int length,
@@ -139,11 +143,22 @@ public sealed class Beam
     /// <summary>
     /// The func_80070E48 ring positions of a 0x0B beam's ribbon, tessellated by the shot's own
     /// gBeamPartUpdate call (gBeamPartUpdate.c:389-402). Retail stores that strip on the created node
-    /// and transforms it while the node lives, so the rings of a shot never change: the port reuses
+    /// and transforms it while the node lives, so the port reuses
     /// them for every frame of the beam (<see cref="LevelWeapons.AdvanceBeams"/>) instead of drawing
-    /// the primary Prng again.
+    /// the primary Prng again. The two end vertices never move (gStepBeamNode.c:132-136 steps only
+    /// the interior j = 1..count-1), but the interior vertices integrate their s16 velocities every
+    /// list pass once the node is active, so the array changes under a live beam.
     /// </summary>
     public (int X, int Y, int Z)[]? Rings { get; set; }
+
+    /// <summary>
+    /// The s16 side buffer of the strip (entry +0x04), allocated and filled by
+    /// gBuildRibbonBeamStrip.c:377-384 only when node +0x14 (arg10) is non-zero:
+    /// <c>shorts[i] = ((wobble &gt;&gt; 4) * arg10) &gt;&gt; 12</c> per interior vertex. gStepBeamNode.c:132-136
+    /// integrates the interior vertices from it each list pass; the port stores it here at the shot
+    /// and hands it to the created <see cref="RibbonBeam"/> node.
+    /// </summary>
+    internal (short X, short Y, short Z)[]? RingVelocities { get; set; }
 
     /// <summary>
     /// The gSpawnChainBeamArcs (func_8006A524) arcs of a second-half 0x0B beam, built by the same
@@ -157,8 +172,28 @@ public sealed class Beam
     /// <summary>Frames this beam has been on screen.</summary>
     public int Age { get; private set; }
 
-    /// <summary>True once <see cref="LifeFrames"/> frames have passed.</summary>
-    public bool Expired => Age >= LifeFrames;
+    /// <summary>
+    /// Set by <see cref="LevelWeapons.FireBeam"/> when the shot's ribbon and arc nodes were stored on
+    /// the beam list D_8009F38C: the beam then lives until those nodes drain and retire
+    /// (gStepBeamNode.c:139-142 raises 0x1000, gTickBeamNodeList.c:58-63 unlinks the node on the next
+    /// pass), not for the fixed <see cref="LifeFrames"/> tail the other actions keep.
+    /// </summary>
+    internal bool NodeListLifetime { get; set; }
+
+    private bool _retired;
+
+    /// <summary>
+    /// True once the beam's lifetime ends: the fixed <see cref="LifeFrames"/> tail, or the latched
+    /// <see cref="Retire"/> of a beam-list-node beam whose nodes have all been unlinked.
+    /// </summary>
+    public bool Expired => _retired || (Age >= LifeFrames && !NodeListLifetime);
+
+    /// <summary>
+    /// Latches the retirement of a beam-list-node beam: gTickBeamNodeList.c:58-63 unlinks a node
+    /// whose flags carry 0x1000 before anything else, and a 0x0B beam is done once its last stored
+    /// node is unlinked.
+    /// </summary>
+    internal void Retire() => _retired = true;
 
     /// <summary>Short label for the log line.</summary>
     public string Name => $"beam {Definition.SectionId:X2} action {Definition.Action:X2}";

@@ -1,4 +1,61 @@
-Status: OPEN — delivered in package 1224 (pkg/1224; task/1224-167b); the Open items below stay open.
+Status: OPEN — pkg 1225 delivered (pkg/1225; task/1225-167); the Open items below stay open.
+
+## Status (2026-12-21, base cd239d69c22711c6c4d7119d9b3da73d3b042e10, task/1225-167)
+
+LANDED (todo 167 residuals: InitSoundPools fidelity and the dead mixPan). One commit on
+`task/1225-167` built on base `cd239d69c22711c6c4d7119d9b3da73d3b042e10`; filtered runs only,
+retail env as below.
+
+- `SoundMixer.InitSoundPools` (`src/FutureCop.Audio/SoundMixer.cs:345-374`) no longer delegates to
+  `StopAll()` (gSoundHaltAllVoices). Retail `gInitSoundPools.c:72-104` calls no tracked stop -
+  `func_80023E84` is called only by `gSoundHaltAllVoices.c:70` - so a re-init never raises
+  `TrackedVoiceStopped` and leaves the tracked handle state and deadline untouched. The re-link now
+  clears the port's active lists directly (`_voices`/`_priorityList`/`_bankLists`, the list heads of
+  `gInitSoundPools.c:74-87`), resets the positional channels to their boot state (the
+  `gInitSoundChannelList` call at `gInitSoundPools.c:89`) and clears `HalfVolumeLimit`
+  unconditionally (`:365`, `gInitSoundPools.c:103` `gVolumeLimitSelector = 0`) instead of the
+  flag18-conditional clear of `gStopTrackedSoundVoice.c:62-64` that the old `StopAll` ->
+  `StopTrackedSoundVoiceLocked(mark: true)` path performed. The two D_800A1810 stream handles are
+  still re-reserved (`gInitSoundPools.c:97-101`), and `InitSoundState` still clears
+  `StreamAudioFlag` after the pools call, matching the `gInitSoundState.c` order. The movie stop
+  that came along with the `StopAll` delegation is gone too - `gInitSoundPools` calls no
+  `func_80024630`.
+- Dead local dropped: `mixPan` in `SoundMixer.StartTrackedSoundVoice`
+  (`src/FutureCop.Audio/SoundMixer.cs:1688-1706`); the CS0219 warning is gone (build warnings
+  27 -> 26). The C branch it mirrored writes `mix[1] = 0x40` (`gStartTrackedSoundVoice.c:62`) and
+  forwards `mix[0]`/`mix[1]` to `params.volume`/`params.pan` (`:66-67`) for
+  `gAllocateSoundChannelVoice` (`:68`), which the port does not model, so the pan local was
+  genuinely unread; only the `gComputeTrackedVoiceVolume()` call (`:61`) stays, for its
+  `D_8009F738` side effect (`func_800452D4`).
+- New regression `SoundInitStateTests.InitSoundState_DoesNotStopALiveTrackedVoiceAndClearsTheVolumeLimit`
+  (`tests/FutureCop.Assets.Tests/SoundInitStateTests.cs:74-92`): acquires and starts a live tracked
+  voice through the production entries, re-runs `InitSoundState()`, and asserts the
+  `TrackedVoiceStopped` mark count stays 0, `HalfVolumeLimit` clears and the handle state is
+  untouched. No existing pin encoded the old behaviour, so no pin was re-derived: the
+  `ActiveVoiceCount == 2` re-init pin of
+  `InitSoundState_ReproducesTheSixCallSequenceAndTheThreeFlags` still holds because the pool
+  re-link and the handle re-reservation are unchanged in net effect.
+- Filtered runs at this base (test-project build exit 0, 26 warnings, 0 errors; `FC_REQUIRE_RETAIL=1`,
+  `FC_RETAIL_DISC=$PWD/build/disc/files`, `FUTURECOP_SLUS=$PWD/build/disc/files/SLUS_007.39`; each
+  `dotnet test tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj --no-build -m:1 --filter`,
+  unpiped; Failed/Passed/Skipped, rc 0 everywhere): SoundInitStateTests 0/12/0, SoundVoicePoolTests
+  0/28/0, PortraitStopLatchTests 0/4/0, PortraitPlaybackResidualTests 0/2/0, PortraitPlaybackTests
+  0/8/0, AnimationStreamCueOwnerTests 0/9/0 (63 passed total). `dotnet build
+  tests/FutureCop.Gpu.Tests/FutureCop.Gpu.Tests.csproj -m:1 --no-incremental` exit 0 (3 warnings,
+  0 errors).
+- Mutation witness (the restored old tracked-stop delegation): `StopAll();` re-added as the first
+  statement of `InitSoundPools`. After a forced
+  `dotnet build tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj -m:1 --no-incremental`
+  (exit 0): `FullyQualifiedName~SoundInitStateTests` rc 1, 1 failed / 11 passed / 0 skipped - the
+  new test red on `Assert.Equal(0, marks)` (expected 0, actual 1: the restored `StopAll` reached
+  `StopTrackedSoundVoiceLocked(mark: true)` and raised `TrackedVoiceStopped`). Restored
+  byte-identically: SHA-256 before and after both
+  `bd9757b81f05c6d864d74c4e60475c2a759fca3489f461a15c9d994a12a1aeee`; after the same forced
+  rebuild all six filters re-run green (rc 0, counts above).
+- Citation pass: every C line cited above was re-checked read-only against
+  `/home/kai-luni/git/future-cop-lapd-ps1` at this base (`gInitSoundPools.c:72-104` with the
+  unconditional `:103` and no `func_80023E84` anywhere in the file; `gSoundHaltAllVoices.c:70`;
+  `gStartTrackedSoundVoice.c:61-62,66-68`; `gStopTrackedSoundVoice.c:62-64`).
 
 ## Status (2026-12-21, base 7cb60d6, task/1224-167b)
 
@@ -110,7 +167,7 @@ same forced rebuild (exit 0) all three filters were re-run green on the restored
 clean at commit time).
 
 Citation drift re-pinned at this base: the only change to any cited file since the previous base
-`87727b4` is commit `861a0e9` (todo 156), a doc-comment fix that replaced one line at
+`87727b4` is commit `861a0e9`, a doc-comment fix that replaced one line at
 `LevelScene.cs:1706` with six, so every `LevelScene.cs` citation from `:1706` on moves +5: the
 `ServiceChunks` call `:1793`->`:1798`, the split `:308` step `:1818`->`:1823`, the witness `:313`
 arm `:1821`->`:1826`, the solo step `:1832`->`:1837`, `StreamPreemptFlag` `:2928`->`:2933` and
@@ -518,15 +575,5 @@ decode and the compositor of todo 165 are unchanged.
 - Two out-of-contract reads of `func_80029748` are guarded instead of reproduced (a negative index
   and an index past a shorter first chunk of an unequal pair) - labelled deviations from retail.
 - The full retail Assets suite was not run in this verification (filtered classes only, per
-  assignment); its green state at this base is unverified here. Earlier full-suite counts in this
-  file are historical.
-- **Non-blocking review notes (whole-delivery review, 2026-12-21):**
-  - `SoundMixer.InitSoundPools` delegates to `StopAll()` (`src/FutureCop.Audio/SoundMixer.cs:345`),
-    which now ends with this item's `StopTrackedSoundVoiceLocked(mark: true)` (`:1361`), so a
-    re-init invokes `TrackedVoiceStopped` and clears `HalfVolumeLimit` only under
-    `_trackedState == 1 && !_trackedFlag18`. Retail `gInitSoundPools.c:72-104` calls no tracked stop
-    (`func_80023E84`) and sets `gVolumeLimitSelector = 0` unconditionally (`:103`), unlike
-    `gSoundHaltAllVoices.c:68-70`.
-  - The local `mixPan` in `src/FutureCop.Audio/SoundMixer.cs:1668-1684` (assigned `0x40`, never read)
-    raises a new CS0219 warning; `gStartTrackedSoundVoice.c:65-67` forwards `mix[0]`/`mix[1]` to
-    `gAllocateSoundChannelVoice`, which the port does not model.
+  assignment); its green state at this base is unverified here - the full-suite run is lead-owned.
+  Earlier full-suite counts in this file are historical.

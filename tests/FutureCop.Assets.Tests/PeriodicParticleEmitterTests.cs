@@ -587,6 +587,67 @@ public sealed class PeriodicParticleEmitterTests
     }
 
     /// <summary>
+    /// The shipped CONFT laser's ground impact installs row 1 / column <c>0x15</c> through the real
+    /// fire path (try fire -&gt; beam -&gt; ground clip -&gt; gSpawnBeamContactImpact -&gt;
+    /// gSpawnTypeAtOwner). Its message block carries <c>unk49 = 5</c>, so the anchor
+    /// <c>gCreateModelNode</c> builds is source-less with the identity basis and no holder
+    /// (<c>gCreateModelNode.c:185-236</c>), and the no-holder arm of <c>gBuildNodePlacement</c>
+    /// (<c>gBuildNodePlacement.c:300-341</c>) composes the record's <c>rot_b</c> rotation -
+    /// <c>gBuildRotationMatrix(0x800, 0x400, 0)</c> from the halfwords at <c>+0x48</c>/<c>+0x4A</c> -
+    /// with that basis before the initial burst (<c>gSpawnObjectFromTable.c:296,:368-381</c>). The
+    /// emitter's <c>+0x34</c> matrix must carry that retail non-identity basis, with the placement
+    /// position at words 9..11 and the message-0 object position (<c>+0x28..+0x30</c>) kept as the
+    /// distinct word <c>gHandlePeriodicEffect.c:72-79</c> writes. The second row drives the same path
+    /// with a record whose <c>rot_b</c> answers 0 (<c>+0x48</c> = 0, <c>+0x4A</c> = 0x400 - the pair
+    /// 218 shipped records carry): the <c>flags &amp; 0x104</c> arm then copies the anchor basis
+    /// (<c>gBuildNodePlacement.c:335-340</c>), so an unrotated record must stay identity.
+    /// </summary>
+    [ConftTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ShippedLaserImpactUsesItsRetailPlacementBasisForTheInitialBurst(bool unrotatedRecord)
+    {
+        var (_, scene) = OpenLevel(0, "CONFT.MIS");
+        var weapons = scene.Weapons!;
+        if (unrotatedRecord)
+        {
+            var payload = EmitterPayload(flags32: 0x0406);
+            BinaryPrimitives.WriteInt16LittleEndian(payload.AsSpan(0x48), 0);
+            BinaryPrimitives.WriteInt16LittleEndian(payload.AsSpan(0x4A), 0x400);
+            weapons.SpawnFactory = new SpawnTableFactory(new[]
+            {
+                new SpawnTableRecord(PeriodicParticleEmitter.KindByte, 0x15, 0, 1, payload),
+            });
+        }
+        weapons.Equip(new byte[] { 0x00, 0x00, 0x00 });
+        var body = scene.Walker!;
+        body.AxisX = 0;
+        body.AxisY = -0x10000;
+        body.AxisZ = 0;
+        weapons.Slots.Timers[0] = 0;
+        Assert.Equal(1, weapons.TryFireSlot(body, scene.Parts, 0));
+        weapons.AdvanceBeams();
+        Assert.True(Assert.Single(weapons.Beams).ClippedToGround);
+        var impact = Assert.Single(weapons.EffectSpawns, e => e.Column == 0x15);
+        var emitter = Assert.IsType<PeriodicParticleEmitter>(impact.PeriodicEmitter);
+        Assert.Equal((ushort)0x0406, emitter.Flags1A);
+        Assert.True(emitter.ActiveCount > 0);
+        Assert.NotNull(emitter.PlacementAnchor);
+        // gBuildRotationMatrix(0x800, 0x400, 0), validated in the reference env harness; the
+        // unrotated row copies the anchor's identity basis instead (rot_b answered 0).
+        int[] expectedBasis = unrotatedRecord
+            ? new[] { 0x10000, 0, 0, 0, 0x10000, 0, 0, 0, 0x10000 }
+            : new[] { -65536, 0, 0, 0, 0, -65536, 0, -65536, 0 };
+        Assert.Equal(expectedBasis, emitter.Matrix[..9]);
+        // Both retail position words: the placement position at matrix words 9..11 (gBuildNodePlacement
+        // out[9..11]) and the message-0 object position at +0x28..+0x30 (PosX/Y/Z). This record's
+        // rot_a scale (+0x1C) is 0, so both hold the impact point - distinct words, distinct producers.
+        var placement = (emitter.Matrix[9], emitter.Matrix[10], emitter.Matrix[11]);
+        Assert.Equal(placement, (emitter.PosX, emitter.PosY, emitter.PosZ));
+        Assert.Equal((impact.X, impact.Y, impact.Z), placement);
+    }
+
+    /// <summary>
     /// The packet choice of <c>func_80044260</c> (<c>gDrawObjectPointTiles.c:159-178</c>) for every
     /// shipped <c>flags8D</c> value (census of the 431 disc records: 0x00, 0x02, 0x08, 0x10, 0x16,
     /// 0x18, 0x19, 0x1A) plus 0x20/0x30: 0x10 wins over 0x20, the two draw-mode words carry ABR 1
@@ -741,7 +802,7 @@ public sealed class PeriodicParticleEmitterTests
         level.PointTileRasterSuppressed = true;
         level.Render(flow.Camera);
         Assert.Equal(orbit ? PreTodo180ConftFrame120
-            : "A81B74AAB6188F19523BFA9822A59E630EF7D818DCBD56EB857B0BAF2BA520C0", Sha256Hex(level.Rgb));
+            : "3DD82C463E4032024EAC52CB38243CA21C9BCA85D360A5767B6C667C45305658", Sha256Hex(level.Rgb));
         var before = (byte[])level.Rgb.Clone();
 
         level.PointTileRasterSuppressed = false;
@@ -753,7 +814,7 @@ public sealed class PeriodicParticleEmitterTests
             Assert.Single(SpawnRecords("CONFT.MIS", 1), r => r.Column == 0x15).Payload)!;
         Assert.Equal(0, shipped.Unk5B); // flags8D 0: an opaque 0x60 tile
         Assert.Equal(0, shipped.Flags32 & 0x100); // the emitter-position path of func_80044260
-        Assert.Equal(orbit ? 66 : 64, tiles.Count);
+        Assert.Equal(orbit ? 66 : 65, tiles.Count);
         Assert.Equal(tiles.Count, level.PeriodicParticleTiles);
         Assert.All(tiles, t =>
         {
@@ -796,12 +857,12 @@ public sealed class PeriodicParticleEmitterTests
                     else covered++;
                 }
             }
-        // 52 orbit / 54 chase under the retail C eye with todo-316 N2 pre-lift spawn height
-        // (53 pre-316, 50 under the 310 boom approximation): chase view queues 64 tiles instead of 66.
-        Assert.Equal(orbit ? 52 : 54, changed);
+        // Todo 255b (retail owner-block placement basis): 54 orbit / 57 chase changed pixels
+        // (52/54 pre-255b); the chase view queues 65 tiles instead of 66 orbit tiles (64 pre-255b).
+        Assert.Equal(orbit ? 54 : 57, changed);
         Assert.Equal(lastTile.Count, changed + covered + alreadyTileColour);
         Assert.Equal(orbit ? PostTodo180ConftFrame120
-            : "389407E7EA6400D2767177D509F9F92410C36E23089710889567C88EB4AC42FC", Sha256Hex(after));
+            : "F26D46A9CC31EBF339644E139789D7C65FD5CD5EED83610C73A170F9B7383801", Sha256Hex(after));
     }
 
     /// <summary>
@@ -1084,9 +1145,11 @@ public sealed class PeriodicParticleEmitterTests
     // Re-pinned for todo 246 (one primary stream) and again for todo 260 (the invented per-beam
     // wobble-seed draw is gone): the particle draws follow the load, Sky Captain, map-zone and
     // Cfun-timer draws of the same stream; the tile-free digest above is unchanged, and restoring
-    // the per-beam seed draw gives back the whole previous raster.
+    // the per-beam seed draw gives back the whole previous raster. Re-pinned again for todo 255b
+    // (retail owner-block placement basis): the shipped kind-0x5D burst draws through its retail
+    // anchor basis at the impact point; dropping the basis write restores the previous digest.
     private const string PostTodo180ConftFrame120 =
-        "6089F4B0AFD8A75B99ECF5599F02DE3A8BE6FC5BF6908D384FCE17B01B29843A";
+        "9F66E93758290ECEDB8C7558616F5FD4964D561A87AEBF915EA1CEBEE4679BD8";
 
     private static List<SpawnTableRecord> SpawnRecords(string mission, int row)
     {
@@ -1108,6 +1171,8 @@ public sealed class PeriodicParticleEmitterTests
     /// outpost pair now draws the platform on the child part's vertex 0 instead of both models
     /// unrotated at the record origin, and record 270 is the one outpost in that frame. No emitter
     /// switch touches it, so the control still isolates the point-tile pass.
+    /// Todo 323 re-pinned the frame-120 digests with that file as well: the replay's Square muzzle
+    /// lights now draw through the map-cell layer (gDrawMapCellNode), which no emitter switch touches.
     /// </summary>
     [ConftTheory]
     [InlineData(true, 0, "CONFT.MIS",
@@ -1115,13 +1180,13 @@ public sealed class PeriodicParticleEmitterTests
         "9607AA6AEB2CD3241D81B9D50BB151E6265ABDD2E75B5AD802A9DF162B4F8721")]
     [InlineData(false, 0, "CONFT.MIS",
         "70826077B1D0AE4C540E505E70C2A4049545A38FCD0248FC53B926CAEB73515F",
-        "A81B74AAB6188F19523BFA9822A59E630EF7D818DCBD56EB857B0BAF2BA520C0")]
+        "3DD82C463E4032024EAC52CB38243CA21C9BCA85D360A5767B6C667C45305658")]
     [InlineData(true, 3, "OVMP.MIS",
         "DE8B52036A532A0243514ACCD3768E681E0BFC88D3161AD0617C9B5D1189D329",
-        "D39F6EDC9385EAC0EE30E48BAD0CC9D0FC069BE07B55141F8D5D7AD3A0DAD352")]
+        "51C9203AF2096B63403B0F28020DCD56C47615E6F21822A46CD4591DC14FF8DC")]
     [InlineData(false, 3, "OVMP.MIS",
         "82DE32DF66A0B04EF9EA89FF2D2749656074FE0E83D3C35BEEE3A294E3E3CB08",
-        "CEBD7E119BC3941851F69AF24D49880A67CB41736934D9BFA57BBDA140A52DF8")]
+        "A23DD41424466290787BFA11FB31ED4E1D70F9D343FDADBD195618C455746DE2")]
     public void WholeFeatureDisableReproducesThePreTodo180RasterDigests(bool orbit, int zone, string mission,
         string expectedFrame0Hash, string expectedFrameNHash)
     {
@@ -1541,10 +1606,10 @@ public sealed class PeriodicParticleEmitterTests
     /// submission-order ties, retail buckets the same 16-bit depth field
     /// (<c>0x03000000 | ((SZ3 - 0x100) &amp; 0xFFFF)</c>, <c>gDrawObjectPointTiles.c:228-232</c>) into
     /// <c>((depth - min) &gt;&gt; shift) + 1</c> and links each new packet in front of the bucket head,
-    /// so equal depths draw in reverse submission order. In this frame 62 of the 65 keys are distinct
-    /// (three equal-key pairs; one pair since todo 312, three since the record-driven camera
-    /// culls one tile); every tie group lies on distinct 1x1 pixels, so neither tie-break moves
-    /// a pixel.
+    /// so equal depths draw in reverse submission order. Todo 255b (retail owner-block placement
+    /// basis) moves the shipped kind-0x5D emitters to their retail anchor: 65 queued tiles, 64
+    /// distinct keys and one equal-key pair (64 tiles, 61 keys, three pairs pre-255b); the tie
+    /// group lies on distinct 1x1 pixels, so neither tie-break moves a pixel.
     /// </para>
     /// </summary>
     [ConftFact]
@@ -1555,19 +1620,19 @@ public sealed class PeriodicParticleEmitterTests
         level.Render(flow.Camera);
         var tiles = level.LastPointTiles.ToList();
 
-        Assert.Equal(64, tiles.Count);
+        Assert.Equal(65, tiles.Count);
         Assert.All(tiles, t => Assert.Equal(0x00, t.Flags8D));
         Assert.All(tiles, t => Assert.False(t.Semi));
         Assert.All(tiles, t => Assert.Equal(0, t.Abr));
         Assert.All(tiles, t => Assert.Equal(LevelScene.PointTileOrderKey(t.Sz3), t.Key));
         Assert.All(tiles, t => Assert.Equal(1, t.Size));
 
-        // Todo 312 + record-driven camera + todo-316 N2 pre-lift spawn height: 64 queued tiles,
-        // 61 distinct keys and three equal-key pairs; every tie group still lies on distinct pixels.
-        Assert.Equal(61, tiles.Select(t => t.Key).Distinct().Count());
+        // Todo 255b: 65 queued tiles, 64 distinct keys and one equal-key pair (64/61/three pairs
+        // pre-255b); the tie group still lies on distinct pixels.
+        Assert.Equal(64, tiles.Select(t => t.Key).Distinct().Count());
         var ties = tiles.GroupBy(t => t.Key).Where(g => g.Count() > 1).ToList();
-        Assert.Equal(3, ties.Count);
-        Assert.Equal(new[] { 2, 2, 2 }, ties.Select(g => g.Count()).ToArray());
+        Assert.Equal(1, ties.Count);
+        Assert.Equal(new[] { 2 }, ties.Select(g => g.Count()).ToArray());
         foreach (var tie in ties)
             Assert.Equal(tie.Count(), tie.Select(t => (t.X, t.Y)).Distinct().Count());
         _output.WriteLine($"CONFT frame 120 point tiles: {tiles.Count}, distinct keys " +

@@ -207,10 +207,13 @@ public sealed class LevelWeapons
     /// handler builds the node from the installed record.
     /// </summary>
     /// <summary>
-    /// Kind-<c>0x5C</c> effect node spawned by <c>gWriteCellEventValue</c>: column, spawn position and
-    /// the <c>gBuildNodePlacement</c> width (<c>object-&gt;unk12</c>, <c>gSpawnObjectFromTable.c:380</c>).
+    /// Kind-<c>0x5C</c> effect node spawned by <c>gWriteCellEventValue</c>: column, spawn position,
+    /// the <c>gBuildNodePlacement</c> width (<c>object-&gt;unk12</c>, <c>gSpawnObjectFromTable.c:380</c>)
+    /// and the node's <c>+0x10</c> team bits (<c>res-&gt;flags</c>). Only the beam-impact spawns tag
+    /// them (<c>gSpawnBeamContactImpact.c:102-125</c>, <c>gSweepBeamSegments.c:327-354</c>); every
+    /// other spawn passes 0.
     /// </summary>
-    public Action<byte, int, int, int, short>? OnCellEventNode { get; set; }
+    public Action<byte, int, int, int, short, byte>? OnCellEventNode { get; set; }
 
     /// <summary>
     /// The creation-sound tail of gSpawnObjectFromTable (<c>:424-478</c>) for every object a player
@@ -243,9 +246,21 @@ public sealed class LevelWeapons
     /// (gSpawnLightForEffect). Tracked separately from <see cref="ParticleLights"/> because that
     /// list is the emitter-particle path (gSpawnParticleLight) pinned by its own tests; retail
     /// allocates both from the one D_8009F784 pool (gSpawnDynamicLightNode.c, func_80049C38).
-    /// Data coverage only: the port has no map-lighting renderer, so no pixels come from these.
+    /// Todo 323: each node also materializes as a D_8009F780 grid node in <see cref="MapLightGrid"/>
+    /// (grid + update ported; the scene draws the grid through gDrawCellWindowObjects /
+    /// gDrawMapCellNode, <see cref="MapCellNodeDraw"/>).
     /// </summary>
     public List<ParticleLight> LightObjectNodes { get; } = new();
+
+    /// <summary>
+    /// Todo 323: the D_8009F780 map-light grid (<see cref="MapLightGrid"/>) this block's kind-0x5D
+    /// light objects link into through gSpawnDynamicLightEffect / gSpawnDynamicLightNode, fed by
+    /// their retained <see cref="LightRequest"/>. The scene allocates it from the GRDB map header
+    /// (func_80063DC8 passes the header words +0x04/+0x08 each minus one to gAllocLightGrid,
+    /// asm/us/main.s 0x80063FB8-0x80063FC8) and shares one grid between both players' blocks,
+    /// like retail's single global D_8009F780. Null until the scene wires it.
+    /// </summary>
+    public MapLightGrid? MapLightGrid { get; set; }
 
     /// <summary>
     /// Todo 313: the control +0x2FC word (state-&gt;part of func_800596C4). The type-0x0A branch of
@@ -976,7 +991,9 @@ public sealed class LevelWeapons
         // by the same frame's stream pass - so the node is announced whichever one created it, with
         // the object->unk12 width resolved by gBuildNodePlacement.c:254-262 (:380).
         if (record.Kind == SpawnTableEntry.KindDomeMeshEffect)
-            OnCellEventNode?.Invoke(column, body.X, body.Y, body.Z, _created[0].NodeWidth);
+            // gAttachPartEffect tags no res->flags team bits; only the impact spawns do
+            // (gSpawnBeamContactImpact.c:102-125, gSweepBeamSegments.c:327-354).
+            OnCellEventNode?.Invoke(column, body.X, body.Y, body.Z, _created[0].NodeWidth, 0);
         // The fire path's own record of the spawn: its lifetime and param word. A kind-0x5C entry is
         // no longer drawn from here - the scene's node list draws it (LevelSceneEnemyVisuals).
         EffectSpawns.Add(new WeaponEffectSpawn(column, record.Kind, 1, value, ArmSecondaryLifetime,
@@ -1059,8 +1076,12 @@ public sealed class LevelWeapons
 
         // gAttachPartEffect.c:246-249: gSpawnTypeAtOwner(0, arg5->unk0F, &local, row, &node->self).
         // Cell bit 2 was just cleared and bit 0 set, so deferral cannot hit; non-Created fails.
+        // local.flag = 0xC (gAttachPartEffect.c:186): unk49 bits 0x08|0x04 give the anchor the arm/lead
+        // basis at local+0x1C and the muzzle at local+0x10, and no 0x40 holder bit - the no-holder arm
+        // of gBuildNodePlacement composes the record rotation with that basis (gCreateModelNode.c:185-211).
         var outcome = CreateFromTable(column, muzzle, muzzle, owner: null, ownerBlock: null,
-            anchorScale: null, row: row);
+            anchorScale: null, row: row,
+            placementAnchor: new PeriodicPlacementAnchor(basis.W, muzzle.X, muzzle.Y, muzzle.Z));
         var record = SpawnFactory?.Resolve(row, column)
             ?? (row == PlayerSpawnBank && _weaponActionRow1.TryGetValue(column, out var r) ? r : null);
         if (outcome != SpawnAtOwnerOutcome.Created || record is null)
@@ -1392,13 +1413,19 @@ public sealed class LevelWeapons
         SetSpawnMotionContext?.Invoke(sourceWord, owner);             // D_8009F374 = node->unk08
         try
         {
+            // The message block carries unk49 = 5 (gSpawnBeamContactImpact.c:95-126): no basis flag
+            // and no 0x40 holder bit, so gCreateModelNode builds a source-less anchor with the
+            // identity basis D_8009AA38, the impact point as its position and no holder
+            // (gCreateModelNode.c:185-236) - the no-holder arm of gBuildNodePlacement applies.
             var outcome = CreateFromTable(node.ImpactColumn, pos, pos, owner: null, ownerBlock: null,
-                anchorScale: anchorScale, row: row);
+                anchorScale: anchorScale, row: row,
+                placementAnchor: new PeriodicPlacementAnchor(Gte.Mat.Identity(0, 0, 0).W, pos.X, pos.Y, pos.Z));
             if (outcome != SpawnAtOwnerOutcome.Created || _created.Count == 0) return false;
             byte teamFlag = ComputeImpactTeamFlag(owner, linkedPlayer);
             var primary = _created[0];
             if (primary.Record.Kind == SpawnTableEntry.KindDomeMeshEffect)
-                OnCellEventNode?.Invoke(node.ImpactColumn, pos.X, pos.Y, pos.Z, primary.NodeWidth);
+                OnCellEventNode?.Invoke(node.ImpactColumn, pos.X, pos.Y, pos.Z, primary.NodeWidth,
+                    teamFlag);
             EffectSpawns.Add(new WeaponEffectSpawn(node.ImpactColumn, primary.Record.Kind, row,
                 arg1, BeamGeometry.ImpactEffectParam, pos.X, pos.Y, pos.Z, null, 0, false)
             {
@@ -1890,7 +1917,8 @@ public sealed class LevelWeapons
             var s1 = RibbonParameters(half);
             var ribbon = s1 ?? RibbonParams.Default;
             beam.Rings = BeamGeometry.TessellateStrip(ribbon.Segments, ribbon.Arg9, ribbon.Arg10,
-                (beam.X, beam.Y, beam.Z), beam.End, Random);
+                (beam.X, beam.Y, beam.Z), beam.End, Random, out var velocities);
+            beam.RingVelocities = velocities;
             // gCreateRibbonBeam.c:190-191 pushes each node onto the HEAD of gBeamNodeList
             // (D_8009F38C) and gDrawBeamNodeList.c:47-57 walks head-to-tail. The main ribbon
             // (gBeamPartUpdate.c:394-401) is pushed first, then gSpawnChainBeamArcs.c:187-212
@@ -1905,7 +1933,8 @@ public sealed class LevelWeapons
             // func_8006A524 returns before its index draw. Its index draw and the strip
             // tessellation of every arc are part of this frame of the shared stream, and each arc is
             // a pair of nodes of the firing cycle: the port stores the created nodes once at the shot
-            // and re-emits them unchanged for the rest of the beam's life.
+            // and re-emits them for the rest of the beam's life, stepping them on the list pass
+            // (<see cref="AdvanceBeams(bool)"/>) exactly as gTickBeamNodeList steps D_8009F38C.
             if (half.Half == 1 && !beam.ClippedToGround && beam.LockedTarget is { Coord: { } from })
             {
                 var candidates = FindArcTargets(beam, beam.LockedTarget, from);
@@ -1922,6 +1951,10 @@ public sealed class LevelWeapons
                     nodes.Insert(0, arcs[i]);
             }
             _beamRibbonNodes[beam] = nodes;
+            // The beam now lives until its stored nodes drain and retire on the list pass
+            // (gStepBeamNode.c:139-142, gTickBeamNodeList.c:58-63), not for the fixed
+            // Beam.LifeFrames tail.
+            beam.NodeListLifetime = true;
         }
         else if (half.Action == 0x0C)
         {
@@ -2183,10 +2216,11 @@ public sealed class LevelWeapons
 
     /// <summary>
     /// One frame of the beam path (gBeamPartUpdate, func_8006B23C): re-traces the segment against the
-    /// level floor, delivers the direct hits of this frame and ages the beams by one frame. Beams run
-    /// on the 60 Hz frame, not on the 5-tick retail clock, so four frames is a visible flash. The
-    /// scene owns both wirings - the map through <see cref="BeamGroundMap"/>, the entity world
-    /// through <see cref="BeamHitWorld"/>.
+    /// level floor, delivers the direct hits of this frame, runs the gTickBeamNodeList pass over the
+    /// stored 0x0B shot nodes (fade, interior drift, auto-retire) and ages the beams by one frame.
+    /// The actions without beam-list nodes keep the fixed <see cref="Beam.LifeFrames"/> tail; a 0x0B
+    /// beam lives until its nodes drain and retire. The scene owns both wirings - the map through
+    /// <see cref="BeamGroundMap"/>, the entity world through <see cref="BeamHitWorld"/>.
     /// </summary>
     public void AdvanceBeams() => AdvanceBeams(stepEmitters: true);
 
@@ -2209,9 +2243,36 @@ public sealed class LevelWeapons
             foreach (var beam in Beams)
                 beam.ClipToGround(map);
         if (BeamHitWorld is { } world) DeliverBeamHits(world);
-        foreach (var beam in Beams) UpdateBeamFrame(beam);
+        foreach (var beam in Beams)
+        {
+            if (beam.NodeListLifetime && _beamRibbonNodes.TryGetValue(beam, out var nodes))
+            {
+                // One gTickBeamNodeList pass (func_8007364C) over the shot's nodes of D_8009F38C
+                // with the frame delta as its argument. A node created since the last pass only
+                // takes the 0x800 "active" bit (:66-73) and is not stepped yet, which is the
+                // beam.Age == 0 pass here; every later pass steps the node.
+                if (beam.Age > 0)
+                {
+                    // :58-63 unlinks a node whose flags carry 0x1000 before anything else, so a
+                    // node retired on the previous pass is neither stepped nor drawn again.
+                    nodes.RemoveAll(node => node is RibbonBeam r ? r.Retiring :
+                        node is ChainArcBeam a && a.Retiring);
+                    foreach (var node in nodes)
+                        StepBeamListNode(node, RetailClock.TicksPerFrame);
+                }
+                if (nodes.Count == 0)
+                {
+                    // The last node of the shot was unlinked this pass: the beam's visual life is
+                    // over (gTickBeamNodeList.c:58-63 freed it before the draw of this frame).
+                    beam.Retire();
+                    continue;
+                }
+            }
+            UpdateBeamFrame(beam);
+        }
         foreach (var beam in Beams) beam.Advance();
         AgeEffectSpawns();
+        UpdateMapLights();
         if (stepEmitters)
         {
             AdvanceRibbonEmitters(RetailClock.TicksPerFrame, BeamGroundMap);
@@ -2224,6 +2285,81 @@ public sealed class LevelWeapons
             _beamTracers.Remove(expired);
         }
         Beams.RemoveAll(b => b.Expired);
+    }
+
+    /// <summary>
+    /// One gStepBeamNode step (func_80071B40, gStepBeamNode.c:117-145) of a stored 0x0B shot node
+    /// with the frame delta as <c>dt</c>: the per-channel drain deltas of :118-120, the entry timer
+    /// drain of gStepBeamEntryTimers.c:69-117, the interior-vertex integration of :130-136 and the
+    /// 0x1000 retire raise of :139-142. The node's flags are 0x2001 (flagsArg = 1,
+    /// gCreateRibbonBeam.c:125-133), so the 0x4000 skip, the repeat timer (:121-127) and the blink
+    /// gate never run and flags bit 0 always enables the retire raise.
+    /// </summary>
+    private static void StepBeamListNode(BeamPrimitive node, int step)
+    {
+        RibbonParams p;
+        IReadOnlyList<(int X, int Y, int Z)> rings;
+        (short X, short Y, short Z)[]? velocities;
+        (byte R, byte G, byte B) colour;
+        switch (node)
+        {
+            case RibbonBeam ribbon:
+                p = ribbon.Params; rings = ribbon.Rings; velocities = ribbon.Velocities;
+                colour = ribbon.EntryColour;
+                break;
+            case ChainArcBeam arc:
+                p = arc.Params; rings = arc.Rings; velocities = arc.Velocities;
+                colour = arc.EntryColour;
+                break;
+            default:
+                throw new InvalidOperationException("unexpected beam list node");
+        }
+        // gStepBeamNode.c:118-120: x/y/z are the node's gradient steps (+0x1E/+0x20/+0x22, stored
+        // s16 by gCreateRibbonBeam.c:142-152 and read back as u16 here) times the frame delta,
+        // shifted down by 8.
+        int dr = ((p.GradientStep(p.R) & 0xFFFF) * step) >> 8;
+        int dg = ((p.GradientStep(p.G) & 0xFFFF) * step) >> 8;
+        int db = ((p.GradientStep(p.B) & 0xFFFF) * step) >> 8;
+        // gStepBeamEntryTimers.c:69-92: each entry colour byte drains by its own channel's delta,
+        // clamped at 0 (a byte below its delta reads 0 instead of wrapping).
+        int r = colour.R, g = colour.G, b = colour.B;
+        if (r != 0) r = r < dr ? 0 : r - dr;
+        if (g != 0) g = g < dg ? 0 : g - dg;
+        if (b != 0) b = b < db ? 0 : b - db;
+        colour = ((byte)r, (byte)g, (byte)b);
+        // gStepBeamEntryTimers.c:100-117: a channel still reports activity only while its delta is
+        // non-zero and its drained byte is non-zero.
+        bool running = (dr != 0 && r != 0) || (dg != 0 && g != 0) || (db != 0 && b != 0);
+        // gStepBeamNode.c:130-136: while the node is active (field14 = arg10 non-zero, which is
+        // exactly when the s16 side buffer exists) the interior vertices j = 1..count-1 integrate
+        // their velocities by (vel * dt) >> 3; the two end vertices never move.
+        if (velocities is not null && rings is (int X, int Y, int Z)[] points)
+        {
+            unchecked
+            {
+                for (int j = 1; j < points.Length - 1; j++)
+                {
+                    points[j] = (points[j].X + ((velocities[j].X * step) >> 3),
+                        points[j].Y + ((velocities[j].Y * step) >> 3),
+                        points[j].Z + ((velocities[j].Z * step) >> 3));
+                }
+            }
+        }
+        // gStepBeamNode.c:139-142: with no entry still reporting activity and flags bit 0 set, the
+        // node raises 0x1000; gTickBeamNodeList.c:58-63 unlinks it on the next pass. The node is
+        // still drawn on this pass, with the colour the drain left.
+        bool retiring = !running;
+        switch (node)
+        {
+            case RibbonBeam ribbon:
+                ribbon.EntryColour = colour;
+                ribbon.Retiring = retiring;
+                break;
+            case ChainArcBeam arc:
+                arc.EntryColour = colour;
+                arc.Retiring = retiring;
+                break;
+        }
     }
 
     /// <summary>
@@ -2278,13 +2414,17 @@ public sealed class LevelWeapons
 
         bool fp = beam.ClippedToGround || beam.HitEntityThisFrame;
         // Impact effect, gBeamPartUpdate.c:424-429: column s3->unk1A (def + 0x1A) at the far end
-        // v38, with local.unk49 = 5 and local.unk00 = 0x800.
+        // v38, with local.unk49 = 5 and local.unk00 = 0x800. unk49 = 5 carries no basis flag and no
+        // 0x40 holder bit, so gCreateModelNode builds a source-less anchor with the identity basis
+        // and the far end as its position (gCreateModelNode.c:185-236) - the no-holder arm of
+        // gBuildNodePlacement applies to the created emitter.
         if (fp && def.ObjWord0E != 0)
             SpawnEffect((byte)def.ObjWord0E, beam.End.X, beam.End.Y, beam.End.Z,
                 BeamGeometry.ImpactEffectFlag, BeamGeometry.ImpactEffectParam, null, beam.ArmSide, false,
                 // unk49 = 5 has no 0x40 instance bit and no owner: the sound uses the object's own
                 // translation, the far end v38 the block positions it at.
-                (beam.End.X, beam.End.Y, beam.End.Z));
+                (beam.End.X, beam.End.Y, beam.End.Z),
+                new PeriodicPlacementAnchor(Gte.Mat.Identity(0, 0, 0).W, beam.End.X, beam.End.Y, beam.End.Z));
         // Muzzle effect, gBeamPartUpdate.c:431-437: id = s1->unk15 or s3->unk1B (:266-268), with
         // local.unk49 = 0x60 and local.unk44 = the firing arm instance. The 0x0E branch clears id
         // and fp (:420-421), so it spawns neither.
@@ -2333,7 +2473,8 @@ public sealed class LevelWeapons
     /// and spawns nothing here.
     /// </summary>
     private void SpawnEffect(byte column, int x, int y, int z, int paramWord, int lifetimeTicks,
-        Shot? anchorShot, int armSide, bool nearPlayer, (int X, int Y, int Z) soundAnchor)
+        Shot? anchorShot, int armSide, bool nearPlayer, (int X, int Y, int Z) soundAnchor,
+        PeriodicPlacementAnchor? placementAnchor = null)
     {
         if (column == 0) return;
         if (!_spawnRow1.TryGetValue(column, out var record)) return;
@@ -2357,9 +2498,15 @@ public sealed class LevelWeapons
             : null;
         if (!SpawnTableFactory.IsCreated(CreateFromTable(column, (x, y, z), soundAnchor,
                 anchorShot is not null ? (anchorShot.X, anchorShot.Y, anchorShot.Z) : null, basis.W,
-                anchorScale))) return;
+                anchorScale, placementAnchor: placementAnchor))) return;
         WeaponRibbonEmitter? emitter = null;
-        if (EmitterEffectParams.FromRecord(record) is { } parameters && (parameters.Flags & 4) == 0)
+        // gSpawnObjectFromTable.c:331 dispatches kind 0x57 to gCreateEmitterObject (func_800762B0)
+        // with no flag gate; the record's +0x56 flags word copied to object +0x8E
+        // (gCreateEmitterObject.c:190-207) only selects, through its bit 2 (flag 4), the untextured
+        // draw of gDrawRibbonList.c:318-334, 396-472 (DR_TPAGE 0xE10006A0 then two POLY_G4 0x3A
+        // half-ribbons per segment), which LevelScene.QueueWeaponRibbonEmitters already emits, so
+        // flag-4 records build the emitter too.
+        if (EmitterEffectParams.FromRecord(record) is { } parameters)
             emitter = new WeaponRibbonEmitter(parameters, (x, y, z), basis, Random, ParticleLights);
         // gSpawnObjectFromTable.c:347-351 / gApplySpawnTypeFlags.c:38-44: periodic emitters and
         // kind-0x59 glow actors are constructed solely through SpawnFactory so jitter PRNG draws,
@@ -2369,10 +2516,11 @@ public sealed class LevelWeapons
         Kind59GlowActor? glowActor = _created.Count > 0 ? _created[0].GlowActor : null;
         // Todo 313: kind-0x5D light objects (func_80040E60) of the requested record and its child
         // chain (gSpawnObjectFromTable.c:500) get their constructor and their func_80040734 light
-        // request; each request materializes as a D_8009F784 node in <see cref="LightObjectNodes"/>.
-        // The negative-angle randomization draw of gSpawnDynamicLightNode.c is not reproduced (the
-        // node's angle is data only - the port has no map-lighting renderer - and the draw would
-        // shift the shared mission Prng stream); the raw request word is kept instead.
+        // request; each request materializes as a D_8009F784 node in <see cref="LightObjectNodes"/>
+        // and, todo 323, as a D_8009F780 grid node in <see cref="MapLightGrid"/>.
+        // The negative-angle randomization draw of gSpawnDynamicLightNode.c:170-181 is not
+        // reproduced (it would shift the shared mission Prng stream); the raw request word is
+        // kept instead, per todo 323.
         LightObjectEffect? lightObject = null;
         List<ParticleLight>? lightNodes = null;
         foreach (var created in _created)
@@ -2382,6 +2530,7 @@ public sealed class LevelWeapons
             var request = light.BuildLightRequest((x, y, z));
             var node = new ParticleLight
             {
+                ObjectLightRequest = request,
                 X = x, Y = y, Z = z,
                 Red = request.Red, Green = request.Green, Blue = request.Blue,
                 Radius = request.Width << 4,
@@ -2390,6 +2539,10 @@ public sealed class LevelWeapons
                 Lifetime = -1,
             };
             LightObjectNodes.Add(node);
+            // Todo 323: the same request materializes as a D_8009F780 grid node through
+            // gSpawnDynamicLightEffect -> gSpawnDynamicLightNode (MapLightGrid.SpawnFromRequest),
+            // placed by gUpdateDynamicLightNode at the spawn position.
+            node.MapLightNode = MapLightGrid?.SpawnFromRequest(request, (x, y, z));
             (lightNodes ??= new List<ParticleLight>()).Add(node);
             if (created.Depth == 0) lightObject = light;
         }
@@ -2426,6 +2579,7 @@ public sealed class LevelWeapons
             var request = light.BuildLightRequest(position);
             var node = new ParticleLight
             {
+                ObjectLightRequest = request,
                 X = position.X, Y = position.Y, Z = position.Z,
                 Red = request.Red, Green = request.Green, Blue = request.Blue,
                 Radius = request.Width << 4,
@@ -2434,6 +2588,9 @@ public sealed class LevelWeapons
                 Lifetime = -1,
             };
             LightObjectNodes.Add(node);
+            // Todo 323: the impact request materializes as a D_8009F780 grid node like the
+            // muzzle path above (MapLightGrid.SpawnFromRequest at the impact position).
+            node.MapLightNode = MapLightGrid?.SpawnFromRequest(request, position);
             (lightNodes ??= new List<ParticleLight>()).Add(node);
             if (created.Depth == 0) lightObject = light;
         }
@@ -2475,14 +2632,14 @@ public sealed class LevelWeapons
 
     private SpawnAtOwnerOutcome CreateFromTable(byte column, (int X, int Y, int Z) position,
         (int X, int Y, int Z) soundAnchor, (int X, int Y, int Z)? owner = null, int[]? ownerBlock = null,
-        short? anchorScale = null, int row = PlayerSpawnBank)
+        short? anchorScale = null, int row = PlayerSpawnBank, PeriodicPlacementAnchor? placementAnchor = null)
     {
         if (SpawnFactory is not { } factory) return SpawnAtOwnerOutcome.Rejected;
         _created.Clear();
         var anchors = ViewGroundAnchors?.Invoke()
             ?? (_lastBody is { } body ? new[] { (body.X, body.Z) } : Array.Empty<(int X, int Z)>());
         var outcome = factory.SpawnTypeAtOwner(column, row, position, anchors, _created,
-            owner, ownerBlock, anchorScale);
+            owner, ownerBlock, anchorScale, placementAnchor);
         if (!SpawnTableFactory.IsCreated(outcome)) return outcome;
         foreach (var created in _created)
             OnSpawnCreated?.Invoke(created.Type, created.SoundId, soundAnchor.X, soundAnchor.Y, soundAnchor.Z);
@@ -2587,7 +2744,13 @@ public sealed class LevelWeapons
     {
         if (EffectSpawns[i].LightNodes is { } nodes)
             foreach (var node in nodes)
+            {
+                // gHandleLightObjectMsg.c:77-83 message 10: gFreeLightGridNode unlinks the light
+                // from its map cell and returns it to the D_8009F784 pool.
+                if (node.MapLightNode is { } light)
+                    MapLightGrid?.FreeNode(light);
                 LightObjectNodes.Remove(node);
+            }
         EffectSpawns.RemoveAt(i);
     }
 
@@ -2618,6 +2781,40 @@ public sealed class LevelWeapons
             }
             else
                 EffectSpawns[i] = aged;
+        }
+    }
+
+    /// <summary>
+    /// Todo 323: the per-frame map-light placement of gRunSceneListPasses.c:47 ->
+    /// gUpdateObjectLights (func_80040A00) over the kind-0x5D bucket gListHeads[0], calling
+    /// gUpdateDynamicLightNode (func_80049980) for every live light node
+    /// (gUpdateObjectLights.c:57-119). The port runs the direct-path call
+    /// (gUpdateObjectLights.c:116-117) with the retained request words:
+    /// x/z/y = the node position (the object's +0x58 pos, static here), width = depth = the
+    /// scale word (0x500, or size &lt;&lt; 5 when size &gt;= 40 — identical to request extent &lt;&lt; 4
+    /// for every shipped record, since extent = 0x50 below size 0x28 and size &lt;&lt; 1 above it),
+    /// angle/arg7 = the raw request angle words and arg8 = 0.
+    /// </summary>
+    /// <remarks>
+    /// Not ported (todo 323 ## Open): the motion integration of gUpdateObjectLights.c:64-119
+    /// (velocity, size and angle rates, the flags0f bit-3 skip gate, the colour drain/step and
+    /// the flags1a &amp; 0x100 parent-transform path), so the position and angle words stay at
+    /// their spawn values and every frame re-places the node with identical arguments. The frame
+    /// stamp advances by the retail tick delta like gStepGameplayFrameTime steps D_8009FAA4
+    /// (gStepGameplayFrameTime.c:59-110); the exact game-clock smoothing is unported.
+    /// </remarks>
+    internal void UpdateMapLights()
+    {
+        if (MapLightGrid is not { } grid)
+            return;
+        grid.FrameTime = unchecked(grid.FrameTime + RetailClock.TicksPerFrame);
+        foreach (var node in LightObjectNodes)
+        {
+            if (node.MapLightNode is not { } light || node.ObjectLightRequest is not { } request)
+                continue;
+            int scale = unchecked((short)request.Width) << 4;
+            grid.UpdateNode(light, node.X, node.Z, node.Y, scale, scale,
+                unchecked((short)request.Angle), unchecked((short)request.Unk1E), 0);
         }
     }
 

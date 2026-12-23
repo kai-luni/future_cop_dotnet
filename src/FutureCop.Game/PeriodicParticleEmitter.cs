@@ -80,8 +80,16 @@ public sealed class PeriodicEmitterDefinition
 {
     public const int RequiredByteSize = 0x60;
 
+    /// <summary>+0x04 (<c>u8</c>): the record kind byte <c>rot_b</c> switches on (<c>gBuildNodePlacement.c:124-153</c>).</summary>
+    public byte Kind { get; set; }
     public byte ChildType { get; set; }
     public byte SoundId { get; set; }
+    /// <summary>+0x18 (<c>s16</c>): the <c>rot_a</c> angle <c>a</c> of <c>gBuildNodePlacement.c:90-122</c>.</summary>
+    public short Unk18 { get; set; }
+    /// <summary>+0x1A (<c>s16</c>): the <c>rot_a</c> angle <c>b</c> of <c>gBuildNodePlacement.c:90-122</c>.</summary>
+    public short Unk1A { get; set; }
+    /// <summary>+0x1C (<c>s16</c>): the <c>rot_a</c> scale of <c>gBuildNodePlacement.c:90-122</c>.</summary>
+    public short Unk1C { get; set; }
     public sbyte Unk1E { get; set; }
     public int Unk20 { get; set; }
     public int Unk24 { get; set; }
@@ -126,8 +134,12 @@ public sealed class PeriodicEmitterDefinition
         if (payload.Length < RequiredByteSize) return null;
         return new PeriodicEmitterDefinition
         {
+            Kind = payload[0x04],
             ChildType = payload[0x15],
             SoundId = payload[0x16],
+            Unk18 = BinaryPrimitives.ReadInt16LittleEndian(payload.Slice(0x18, 2)),
+            Unk1A = BinaryPrimitives.ReadInt16LittleEndian(payload.Slice(0x1A, 2)),
+            Unk1C = BinaryPrimitives.ReadInt16LittleEndian(payload.Slice(0x1C, 2)),
             Unk1E = unchecked((sbyte)payload[0x1E]),
             Unk20 = BinaryPrimitives.ReadInt32LittleEndian(payload.Slice(0x20, 4)),
             Unk24 = BinaryPrimitives.ReadInt32LittleEndian(payload.Slice(0x24, 4)),
@@ -212,6 +224,17 @@ public sealed class PeriodicParticleNode
         W18 = src.W18;
     }
 }
+
+/// <summary>
+/// The anchor node <c>gCreateModelNode</c> (<c>func_8003D680</c>) builds for one table spawn, as
+/// <c>gBuildNodePlacement</c> reads it as its parent <c>p</c>: the nine-word 16.16 basis at
+/// <c>+0x04</c> (<c>p-&gt;w[1..9]</c>) and the position at <c>+0x28..+0x30</c>
+/// (<c>p-&gt;w[10..12]</c>) (<c>gCreateModelNode.c:185-236</c>). <see cref="Basis"/> is the identity
+/// matrix <c>D_8009AA38</c> when the spawn's message block carries no basis flag
+/// (<c>unk49 &amp; 8</c>). Set on the emitter only when the anchor carries no holder at
+/// <c>+0x34</c>, so the no-holder path of <c>gBuildNodePlacement</c> applies.
+/// </summary>
+public readonly record struct PeriodicPlacementAnchor(int[] Basis, int X, int Y, int Z);
 
 /// <summary>
 /// Port of the kind-<c>0x5E</c> periodic particle emitter:
@@ -317,6 +340,17 @@ public sealed class PeriodicParticleEmitter
     public byte Column { get; set; }
     public Func<uint> Random { get; set; } = () => 0u;
     public bool HasOwner { get; set; }
+    /// <summary>
+    /// The spawn's anchor node when it carries no holder at <c>+0x34</c>: the placement words of
+    /// <see cref="Matrix"/> are then the resolved <c>gBuildNodePlacement</c> block
+    /// (<c>gSpawnObjectFromTable.c:368-381</c>) and <see cref="OnMessage"/> re-runs the placement on
+    /// message 1 (<c>gHandlePeriodicEffect.c:84</c>) and writes the object position
+    /// <c>+0x28..+0x30</c> from the anchor on message 0 (<c>gHandlePeriodicEffect.c:72-79</c>), keeping
+    /// the two retail position words distinct. Null on the holder path, whose position resolves
+    /// through <c>gResolveModelEffectPoint</c> (<c>gResolveModelEffectPoint.c:65-95</c>) and is not
+    /// ported - there <see cref="Matrix"/> keeps the port's standing owner-synced approximation.
+    /// </summary>
+    public PeriodicPlacementAnchor? PlacementAnchor { get; set; }
     public bool OwnerRetired { get; private set; }
     public int TotalParticlesSpawned { get; private set; }
     public int BurstCountTriggered { get; private set; }
@@ -630,6 +664,22 @@ public sealed class PeriodicParticleEmitter
     }
 
     /// <summary>
+    /// Re-runs the no-holder placement of <c>gBuildNodePlacement</c> (<c>func_8003DB70</c>) into
+    /// <see cref="Matrix"/> (<c>obj-&gt;unk34</c>), as the spawn does at
+    /// <c>gSpawnObjectFromTable.c:368-381</c> and message 1 at <c>gHandlePeriodicEffect.c:84</c>.
+    /// The message-1 call passes <c>x = 0</c>, so the <c>flags &amp; 8</c> template copy never applies
+    /// here. The width (<c>obj-&gt;unk12</c>) and slot (<c>obj-&gt;unk0E</c>) words the C writes
+    /// alongside are not wired: no port consumer reads them.
+    /// </summary>
+    private void ResolveNodePlacement(PeriodicPlacementAnchor anchor)
+    {
+        if (Definition is not { } def) return;
+        int[] block = SpawnTableFactory.BuildNodePlacementBlock(def, anchor.Basis,
+            (anchor.X, anchor.Y, anchor.Z), Random);
+        Array.Copy(block, Matrix, 12);
+    }
+
+    /// <summary>
     /// Port of <c>func_80044610</c> (<c>gHandlePeriodicEffect</c>):
     /// runs <c>func_8003C7B8</c> (<c>gGuardEffectPoolMessage</c>) first, then handles messages
     /// 0 (initial burst), 1 (periodic burst), 7 (retire-slot no-op), 10 (free), and default
@@ -644,12 +694,25 @@ public sealed class PeriodicParticleEmitter
         switch (message)
         {
             case 0:
+                // gHandlePeriodicEffect.c:72-79: message 0 copies the parent node position into
+                // obj->pos (+0x28..+0x30) before the initial burst; with no holder the parent is the
+                // anchor node itself (the child arm needs the holder, which is not ported).
+                if (PlacementAnchor is { } anchor0)
+                {
+                    PosX = anchor0.X;
+                    PosY = anchor0.Y;
+                    PosZ = anchor0.Z;
+                }
                 SpawnParticles(SecondaryBuffer, flag: 1, poolState);
                 Unk0C = 0;
                 Unk16 = 0;
                 BurstCountTriggered++;
                 return 1;
             case 1:
+                // gHandlePeriodicEffect.c:84: message 1 re-runs gBuildNodePlacement into obj->unk34
+                // (mat34) before the periodic burst. Only the no-holder path is ported.
+                if (PlacementAnchor is { } anchor1)
+                    ResolveNodePlacement(anchor1);
                 SpawnParticles(SecondaryBuffer, flag: 0, poolState);
                 BurstCountTriggered++;
                 return 1;
@@ -888,16 +951,25 @@ public sealed class PeriodicParticleEmitter
             }
 
             RotateShortTriple(Matrix, n);
-            // gSpawnEmitterParticles.c:234-243: with flags1A & 0x100 the offset is expressed in the
-            // object's own block (self->mat34, whose position is the placement offset inside the
-            // owner) and the point-tile pass places it by that block; without the flag it is
-            // relative to the object position +0x28..+0x30 (mat->x - self->unk28). The port's
-            // Matrix holds the block's world position, so the offset inside the block -
-            // Matrix[9..11] - position - is the same in both cases; the placement offset of
-            // gBuildNodePlacement is not modelled (SpawnTableFactory remarks).
-            n.X4 = unchecked((short)(n.X4 + ((Matrix[9] - PosX) >> 4)));
-            n.Y6 = unchecked((short)(n.Y6 + ((Matrix[10] - PosY) >> 4)));
-            n.Z8 = unchecked((short)(n.Z8 + ((Matrix[11] - PosZ) >> 4)));
+            // gSpawnEmitterParticles.c:234-246: both branches rotate the node triples by the object's
+            // own block (self->mat34 - the resolver hands arg5 back unchanged whenever flags1A & 0x100
+            // is clear, gResolveNodeTransform.c:100). The flagged branch (:234-239) adds the block
+            // position itself; the unflagged branch (:240-246) adds the block position minus the
+            // object position +0x28..+0x30. The flagged arm is evaluated only when the block holds
+            // placement words (PlacementAnchor set); an owner-synced block keeps
+            // Matrix[9..11] == PosX/Y/Z, where the delta form is the port's standing approximation.
+            if ((Flags1A & 0x100) != 0 && PlacementAnchor is not null)
+            {
+                n.X4 = unchecked((short)(n.X4 + (Matrix[9] >> 4)));
+                n.Y6 = unchecked((short)(n.Y6 + (Matrix[10] >> 4)));
+                n.Z8 = unchecked((short)(n.Z8 + (Matrix[11] >> 4)));
+            }
+            else
+            {
+                n.X4 = unchecked((short)(n.X4 + ((Matrix[9] - PosX) >> 4)));
+                n.Y6 = unchecked((short)(n.Y6 + ((Matrix[10] - PosY) >> 4)));
+                n.Z8 = unchecked((short)(n.Z8 + ((Matrix[11] - PosZ) >> 4)));
+            }
 
             n.B14 = 0;
             int tier = Unk8E < 0

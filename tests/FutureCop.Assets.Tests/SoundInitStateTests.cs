@@ -68,6 +68,29 @@ public sealed class SoundInitStateTests
         Assert.All(mixer.ActiveVoices, v => Assert.Equal(2, v.Class));
     }
 
+    // ------------------------------------------------ @leaf 800453B8 re-init with a live tracked voice
+
+    [Fact]
+    public void InitSoundState_DoesNotStopALiveTrackedVoiceAndClearsTheVolumeLimit()
+    {
+        // gInitSoundPools.c:72-104 calls no tracked stop - func_80023E84 is called only by
+        // gSoundHaltAllVoices.c:70 - and sets gVolumeLimitSelector = 0 unconditionally (:103),
+        // not under the flag18 condition of gStopTrackedSoundVoice.c:62-64.
+        var mixer = new SoundMixer();
+        int marks = 0;
+        mixer.TrackedVoiceStopped = () => marks++; // the gMarkPortraitVoiceStopped tail, :68
+        Assert.Equal(1, mixer.AcquireTrackedSoundVoice(39, 0x4600));
+        Assert.True(mixer.StartTrackedSoundVoice(100));
+        Assert.True(mixer.TrackedVoicePlaying);
+        Assert.True(mixer.HalfVolumeLimit); // func_800452D4 set D_8009F738 = 1
+
+        mixer.InitSoundState();
+
+        Assert.Equal(0, marks);                 // no func_80023E84 reached from the re-init
+        Assert.False(mixer.HalfVolumeLimit);    // gInitSoundPools.c:103 gVolumeLimitSelector = 0
+        Assert.True(mixer.TrackedVoicePlaying); // the handle state is untouched by gInitSoundPools
+    }
+
     // ------------------------------------------------ the three clamps
 
     [ConftTheory]

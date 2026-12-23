@@ -124,6 +124,10 @@ public sealed class Kind59GlowActorTests
         Assert.NotNull(impactSpawn.LightNodes);
         Assert.Single(impactSpawn.LightNodes!);
         Assert.Contains(impactSpawn.LightNodes![0], weapons.LightObjectNodes);
+        var childRecord = EnemySpawnTable.ResolveRecord(File.ReadAllBytes(Mission()), 1, 0x54)!;
+        var request = new LightObjectEffect(childRecord).BuildLightRequest(
+            (impactSpawn.X, impactSpawn.Y, impactSpawn.Z));
+        Assert.Equal(request, impactSpawn.LightNodes[0].ObjectLightRequest);
 
         // Render on spawn frame: gDrawGlowNodeList emits 8 Gouraud disc triangles, 0 debug crosses.
         var impactPos = actor.ResolveWorldPosition();
@@ -454,7 +458,10 @@ public sealed class Kind59GlowActorTests
                     curMinGlow = Math.Min(curMinGlow, order);
                     curMaxGlow = Math.Max(curMaxGlow, order);
                 }
-                else if (packet is { Length: 13 } && (packet[1] >> 24) == 0x3Eu && packet[1] != 0x3E7F7F7Fu)
+                // The map-cell layer's POLY_GT4 light packets (todo 323, gDrawMapCellNode) share the
+                // 0x3E code but belong to the environment pass, not to gDrawRibbonList.
+                else if (packet is { Length: 13 } && (packet[1] >> 24) == 0x3Eu && packet[1] != 0x3E7F7F7Fu
+                         && !scene.MapCellNodePackets.Contains(packet))
                 {
                     curMinRibbon = Math.Min(curMinRibbon, order);
                 }

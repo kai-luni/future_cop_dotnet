@@ -390,9 +390,137 @@ public sealed class SecondPlayerWeaponTests
         Assert.Same(scene.DomePool, second.DomePool);
         Assert.Same(scene.Map, second.BeamGroundMap);
         Assert.Same(scene.Entities, second.BeamHitWorld);
-        Assert.Equal(unchecked((uint)scene.Actor.Id) | 0x8000, second.BeamSourceWord);
+        // Todo 127: the block carries the second player's OWN source word and team byte - both
+        // spawners take them from the firing entity itself (gSpawnDirectShot.c:73,76,
+        // gSpawnStaticProjectile.c:114,119: args.flags = ent->unk14 | 0x8000, args.unk1C =
+        // ent->unk18). The old row pinned player 1's words here, which is the bug this todo closes.
+        Assert.Equal(unchecked((uint)scene.SecondActor!.Id) | 0x8000, second.BeamSourceWord);
+        Assert.Equal(scene.SecondPlayerUnit!.Team, second.OwnerTeam);
+        Assert.Equal(scene.PlayerUnit!.Team, scene.Weapons!.OwnerTeam);
         // The resupply state of that player refills the very counters its slots fire from.
         Assert.NotNull(scene.Pickups!.Players[1]);
         Assert.Same(second.Slots, scene.Pickups.Players[1]!.Slots);
+    }
+
+    /// <summary>
+    /// Todo 127 residual, now closed: the kind-15 proximity test of gStepProjectileMotion.c:168-207
+    /// reads the owner's own +0x18 team byte (s1 = owner->unk18 at :175, the same-team skip at
+    /// :182), and the projectile's owner is the firing entity (gSpawnStaticProjectile.c:137
+    /// args.unk44 = ent -> gInitKind15Projectile.c:131 dest->unkC8 = p->unk44). P2's block must
+    /// therefore carry P2's own team, so P2's static lob (registry id 0x22, action 5,
+    /// gWeaponFireDispatch.c:256-258) skips a candidate of P2's own team and takes the contact
+    /// writes of :196-203 on an opposing-team one. The shot flies through the production split
+    /// frame (AdvanceSplitFrame with P2's own pad word firing P2's own block); only the two
+    /// candidates are fixtures, exactly as in Kind15ProximityTests. With player 1's team left in
+    /// P2's block the two rows invert: the own-team candidate takes the contact and the opposing
+    /// one is skipped.
+    /// </summary>
+    [ConftFact]
+    public void SecondPlayerKind15ProximitySkipsItsOwnTeamAndHitsTheOpposingOne()
+    {
+        var probe = NewProximitySplitScene(out var probeSecond);
+        var free = FireSecondPlayerLob(probe, probeSecond);
+        var spawn = free[0];
+        int p2Team = probe.SecondPlayerUnit!.Team;
+        int p1Team = probe.PlayerUnit!.Team;
+        Assert.NotEqual(p1Team, p2Team);
+
+        // P2's own team byte: :182 skips the candidate, so the flight is the untouched probe
+        // flight. The retirement blast of that flight can still scorch the column, so the
+        // flight - not the candidate's health - is the discriminator, as in Kind15ProximityTests.
+        var own = NewProximitySplitScene(out var ownSecond);
+        own.Entities!.Spawn(ProximityObjective(9401, CandidateBelow(spawn), p2Team));
+        Assert.Equal(free, FireSecondPlayerLob(own, ownSecond));
+
+        // The opposing team byte takes the contact of :196-203 on the first motion frame, with
+        // the shot still at the launch point: the velocity write of :197 (velocity.y = -0x8000)
+        // steps the shot down against the free fall, and the retirement blast reaches the
+        // candidate.
+        var hostile = NewProximitySplitScene(out var hostileSecond);
+        var other = ProximityObjective(9402, CandidateBelow(spawn), p1Team);
+        hostile.Entities!.Spawn(other);
+        var contact = FireSecondPlayerLob(hostile, hostileSecond);
+        Assert.Equal(spawn, contact[0]);
+        Assert.NotEqual(free[1], contact[1]);
+        Assert.True(other.Health < 500, "the retirement blast did not reach the opposing candidate");
+    }
+
+    /// <summary>
+    /// The split scene of the kind-15 rows: P2 stands in the open lane east of outpost 113 facing
+    /// +x (the lane Kind15ProximityTests uses for player 1), so the static lob falls down one
+    /// clean column. The lock hook is cleared because these rows pin the proximity team test,
+    /// not the lock aim.
+    /// </summary>
+    private static LevelScene NewProximitySplitScene(out LevelWeapons second)
+    {
+        var scene = new LevelScene(LevelSceneRetirementTests.FindMission()!);
+        scene.EnableMechMovement();
+        scene.EnableFiring();
+        scene.EnableObjectives();
+        scene.EnableSecondPlayer();
+        second = scene.SecondWeapons!;
+        var outpost = scene.Objectives!.Objectives.Single(o => o.Id == 113);
+        var p2 = scene.SecondPlayer!;
+        p2.X = outpost.X;
+        p2.Z = outpost.Z - 0xE000;
+        p2.Y = outpost.Y;
+        p2.Angle = 0x400;
+        p2.AxisX = 0x10000;
+        p2.AxisY = 0;
+        p2.AxisZ = 0;
+        second.LockedTarget = () => null;
+        return scene;
+    }
+
+    /// <summary>
+    /// Fires P2's slot 0 (registry id 0x22 equipped) through the split frame's own pad word and
+    /// flies the shot to retirement, returning the position it holds at the start of every frame
+    /// plus the position it retires at.
+    /// </summary>
+    private static List<(int X, int Y, int Z)> FireSecondPlayerLob(LevelScene scene, LevelWeapons second)
+    {
+        second.Equip(new byte[] { 0x22, 1, 0 });
+        Shot? shot = null;
+        for (int i = 0; i < 6 && shot is null; i++)
+        {
+            scene.AdvanceSplitFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital,
+                WeaponInput.PrimaryMask, AnalogPad.Digital);
+            shot = second.Shots.FirstOrDefault();
+        }
+        Assert.NotNull(shot);
+        var positions = new List<(int X, int Y, int Z)>();
+        while (second.Shots.Contains(shot) && positions.Count < 400)
+        {
+            positions.Add((shot.X, shot.Y, shot.Z));
+            scene.AdvanceSplitFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital, 0, AnalogPad.Digital);
+        }
+        positions.Add((shot.X, shot.Y, shot.Z));
+        return positions;
+    }
+
+    /// <summary>
+    /// Where the fixtures put their candidate: 0x4E20 below the launch point, inside the combined
+    /// radius of :190-195 (the delta counts 381 against the 1024 of the shipped 0x400 + 0x400
+    /// pair) while the vertical slab of the region-pass pair test rejects the same offset, so
+    /// only the proximity stage can take the shot (Kind15ProximityTests.CandidateOf).
+    /// </summary>
+    private static (int X, int Y, int Z) CandidateBelow((int X, int Y, int Z) spawn) =>
+        (spawn.X, spawn.Y - 0x4E20, spawn.Z);
+
+    /// <summary>
+    /// A type-0x24 outpost as the candidate, as in Kind15ProximityTests: it carries the team byte
+    /// +0x18 the mover reads (:182) and a radius-only coordinate, so the region-pass pair test
+    /// cannot take the shot first (gTestEntityPairCollision.c:92/94 reject a zero width and
+    /// height). Its +0x24 bit 0 is cleared because the mover's :183 skips bit-0 entities.
+    /// </summary>
+    private static CaptureObjective ProximityObjective(int id, (int X, int Y, int Z) at, int team)
+    {
+        var objective = new CaptureObjective(id, at.X, at.Y, at.Z, 0x7E, 0x7D, 0, 0, 0, 0, 0,
+            team: team, flags: 1, health: 500)
+        {
+            Coord = new CollisionCoord(at.X, at.Y, at.Z, 0x400, 0, 0),
+        };
+        objective.Flags &= ~1u;
+        return objective;
     }
 }
