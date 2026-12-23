@@ -1205,6 +1205,55 @@ public sealed class PeriodicParticleEmitterTests
         Assert.Equal(0, level.PeriodicParticleTiles);
     }
 
+    /// <summary>
+    /// Todo 323 per-pin colour-stepping attribution (<c>gUpdateObjectLights.c:84-95</c> -&gt;
+    /// <c>gStepObjectLightColor.c:29-56</c>) for the emitter-disabled replays above: freezing only
+    /// object-light colour stepping (<see cref="LevelScene.ObjectLightColourSteppingDisabledForTests"/>)
+    /// keeps the 8/22/22 column-0x14 packets at <c>0x3E20207F</c> (RGB 127,32,32) and reproduces
+    /// each pre-colour-stepping frame-120 digest byte for byte, while production submits the same
+    /// packet count drained to <c>0x3E000000</c> (RGB 0,0,0).
+    /// </summary>
+    [ConftTheory]
+    [InlineData(false, 0, "CONFT.MIS", 8,
+        "3DD82C463E4032024EAC52CB38243CA21C9BCA85D360A5767B6C667C45305658",
+        "A81B74AAB6188F19523BFA9822A59E630EF7D818DCBD56EB857B0BAF2BA520C0")]
+    [InlineData(true, 3, "OVMP.MIS", 22,
+        "51C9203AF2096B63403B0F28020DCD56C47615E6F21822A46CD4591DC14FF8DC",
+        "D39F6EDC9385EAC0EE30E48BAD0CC9D0FC069BE07B55141F8D5D7AD3A0DAD352")]
+    [InlineData(false, 3, "OVMP.MIS", 22,
+        "A23DD41424466290787BFA11FB31ED4E1D70F9D343FDADBD195618C455746DE2",
+        "CEBD7E119BC3941851F69AF24D49880A67CB41736934D9BFA57BBDA140A52DF8")]
+    public void ObjectLightColourSteppingAloneMovesTheWholeFeatureDisableFrame120Digests(
+        bool orbit, int zone, string mission, int expectedPackets,
+        string unsteppedFrame120Hash, string steppedFrame120Hash)
+    {
+        (string Frame0, string Frame120, uint[][] Packets) Run(bool steppingDisabled)
+        {
+            var (flow, level) = OpenLevel(zone, mission);
+            level.UseOrbitYawForTests = orbit;
+            level.PeriodicParticlesDisabled = true;
+            level.ObjectLightColourSteppingDisabledForTests = steppingDisabled;
+            level.Render(flow.Camera);
+            string frame0 = Sha256Hex(level.Rgb);
+            Replay(flow);
+            level.Render(flow.Camera);
+            Assert.Empty(level.PeriodicEmitters);
+            Assert.Equal(0, level.PeriodicParticleTiles);
+            return (frame0, Sha256Hex(level.Rgb), level.MapCellNodePackets.Select(p => (uint[])p.Clone()).ToArray());
+        }
+
+        var unstepped = Run(steppingDisabled: true);
+        var stepped = Run(steppingDisabled: false);
+        Assert.Equal(unstepped.Frame0, stepped.Frame0);
+        Assert.Equal(unsteppedFrame120Hash, unstepped.Frame120);
+        Assert.Equal(steppedFrame120Hash, stepped.Frame120);
+        Assert.NotEqual(unstepped.Frame120, stepped.Frame120);
+        Assert.Equal(expectedPackets, unstepped.Packets.Length);
+        Assert.Equal(expectedPackets, stepped.Packets.Length);
+        Assert.All(unstepped.Packets, p => Assert.Equal(0x3E20207Fu, p[1]));
+        Assert.All(stepped.Packets, p => Assert.Equal(0x3E000000u, p[1]));
+    }
+
     // ---------------------------------------------------------------------------------------------
     // flags1A & 0x100: the gGetObjectTransform block of the point-tile pass
     // ---------------------------------------------------------------------------------------------

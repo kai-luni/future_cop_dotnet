@@ -745,6 +745,13 @@ public sealed partial class LevelScene
     internal bool MapCellNodesDisabledForTests { get; set; }
 
     /// <summary>
+    /// Diagnostic switch: when true, <c>gUpdateObjectLights.c:84-95</c> skips colour stepping while
+    /// keeping light spawning, placement, and map-cell packet emission intact. Production never sets
+    /// it; golden attribution tests use it to reproduce the pre-colour-stepping digests byte for byte.
+    /// </summary>
+    internal bool ObjectLightColourSteppingDisabledForTests { get; set; }
+
+    /// <summary>
     /// D_8009F77C, built from the level's Cpyr atlas by gLoadTextureChunksToVram and
     /// gBuildSpriteDescTable, which also put the atlas CLUT rows and pixels into <see cref="Vram"/>.
     /// Null for an archive without a Cpyr record.
@@ -3924,6 +3931,11 @@ public sealed partial class LevelScene
             StepSecondPlayer(second, secondUnit, ticks, steps, secondWord, secondPad, frameDelta);
         bool canPollPlayer = !wasDead && playerUnit?.Dead != true;
         bool zeroSubstepSoloFrame = soloFrameDelta.HasValue && steps == 0;
+        // gRunSoloSessionFrame.c:183 / gRunSessionFrame.c:231 -> gRunEntityWorldTick.c:103 ->
+        // gRunSceneListPasses.c:43: run gTickBeamNodeList once per world tick with gFrameDelta,
+        // independent of locomotion substeps.
+        _weapons?.StepBeamListNodes(frameDelta);
+        _secondWeapons?.StepBeamListNodes(frameDelta);
         int fireTicks = 0;
         if (!zeroSubstepSoloFrame)
         {
@@ -3954,13 +3966,21 @@ public sealed partial class LevelScene
                 fireTicks = ticks;
             }
             _weapons?.AdvanceShots(frames);
-            for (int f = 0; f < frames; f++) _weapons?.AdvanceBeams(stepEmitters: false);
+            for (int f = 0; f < frames; f++) _weapons?.AdvanceBeams(stepEmitters: false, stepListPasses: false);
             // One gBeamPartUpdate / projectile step per weapon state block: the shots and beams of
             // both players live in the one entity list D_800A8F90 retail walks, so the second
             // player's block advances on the same frame clock as the first one's.
             _secondWeapons?.AdvanceShots(frames);
-            for (int f = 0; f < frames; f++) _secondWeapons?.AdvanceBeams(stepEmitters: false);
+            for (int f = 0; f < frames; f++) _secondWeapons?.AdvanceBeams(stepEmitters: false, stepListPasses: false);
         }
+        // gRunSoloSessionFrame.c:183 / gRunSessionFrame.c:231 -> gRunEntityWorldTick.c:103 ->
+        // gRunSceneListPasses.c:47 -> gUpdateObjectLights.c:84-119: step object-light colours and
+        // refresh grid placement once per world tick with gFrameDelta, independent of locomotion
+        // substeps. Both players share _mapLightGrid, so its frame stamp advances once.
+        _weapons?.UpdateMapLights(frameDelta, advanceFrameTime: true,
+            colourSteppingDisabled: ObjectLightColourSteppingDisabledForTests);
+        _secondWeapons?.UpdateMapLights(frameDelta, advanceFrameTime: _weapons is null,
+            colourSteppingDisabled: ObjectLightColourSteppingDisabledForTests);
 
         AdvanceEnemyMuzzleEffects(frameDelta, fireTicks);
 

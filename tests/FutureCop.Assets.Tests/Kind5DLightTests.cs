@@ -83,6 +83,95 @@ public sealed class Kind5DLightTests
         Assert.Equal(((byte)0, (byte)6, (byte)4), partial.StepColour(0, 6, 4, 5));
     }
 
+    /// <summary>
+    /// gRunSoloSessionFrame.c:183 / gRunSessionFrame.c:231 -&gt; gRunEntityWorldTick.c:103 -&gt;
+    /// gRunSceneListPasses.c:47 -&gt; gUpdateObjectLights.c:84-95: object-light colour stepping runs
+    /// exactly once per world tick with gFrameDelta, independent of locomotion substeps (0, 1, 2+).
+    /// From CONFT Square light at (118,29,29) (0x3E1D1D76, ColourSteps = (-423,-106,-106)):
+    /// dt=5, steps=0 -&gt; (-9,-3,-3) -&gt; (109,26,26) = 0x3E1A1A6D;
+    /// dt=10, steps=1 -&gt; (-17,-5,-5) -&gt; (101,24,24) = 0x3E181865;
+    /// dt=5, steps=2 -&gt; single pass of dt=5 -&gt; (109,26,26) = 0x3E1A1A6D;
+    /// dt=16, steps=2 -&gt; (-27,-7,-7) -&gt; (91,22,22) = 0x3E16165B.
+    /// </summary>
+    [ConftTheory]
+    [InlineData(5, 0, 0x3E1A1A6Du)]
+    [InlineData(10, 1, 0x3E181865u)]
+    [InlineData(5, 2, 0x3E1A1A6Du)]
+    [InlineData(16, 2, 0x3E16165Bu)]
+    public void ObjectLightColourSteppingUsesFrameDeltaIndependentOfLocomotionSubsteps(
+        int frameDelta, int steps, uint expectedColourWord)
+    {
+        string mission = LevelSceneRetirementTests.FindMission() ?? throw new InvalidOperationException();
+        var scene = new LevelScene(mission);
+        scene.EnableMechMovement();
+        scene.EnableFiring();
+        var weapons = scene.Weapons!;
+        var grid = weapons.MapLightGrid!;
+        weapons.Slots.Timers[0] = 0;
+
+        WeaponEffectSpawn? spawn = null;
+        for (int frame = 0; frame < 9 && spawn is null; frame++)
+        {
+            scene.AdvanceSoloFrame(5, 1, 0x04000000, AnalogPad.Digital);
+            spawn = weapons.EffectSpawns.FirstOrDefault(e => e.Column == 0x14);
+        }
+        Assert.NotNull(spawn);
+        var light = Assert.IsType<MapLightNode>(Assert.Single(spawn!.LightNodes!).MapLightNode);
+        scene.Render(new LevelCamera());
+        var beforePacket = Assert.Single(scene.MapCellNodePackets);
+        Assert.Equal(0x3E1D1D76u, beforePacket[1]);
+        int frameTimeBefore = grid.FrameTime;
+
+        scene.AdvanceSoloFrame(frameDelta, steps, 0, AnalogPad.Digital);
+        Assert.Equal(unchecked(frameTimeBefore + frameDelta), grid.FrameTime);
+
+        scene.Render(new LevelCamera());
+        // The tracked light is tail-appended first in its bucket (negative key) so it emits first
+        // even when steps >= 1 lets the still-live beam spawn additional muzzle lights on the tick.
+        Assert.NotEmpty(scene.MapCellNodePackets);
+        var afterPacket = scene.MapCellNodePackets[0];
+        Assert.Equal(expectedColourWord, afterPacket[1]);
+        Assert.Equal(expectedColourWord, afterPacket[4]);
+        Assert.Equal(expectedColourWord, afterPacket[7]);
+        Assert.Equal(expectedColourWord, afterPacket[10]);
+        Assert.Equal((byte)(expectedColourWord & 0xFF), light.Red);
+        Assert.Equal((byte)((expectedColourWord >> 8) & 0xFF), light.Green);
+        Assert.Equal((byte)((expectedColourWord >> 16) & 0xFF), light.Blue);
+    }
+
+    /// <summary>
+    /// gRunSessionFrame.c:231 -&gt; gRunEntityWorldTick.c:103 -&gt; gRunSceneListPasses.c:47: in a
+    /// two-player split frame with zero locomotion substeps, P1's object light still steps once by
+    /// gFrameDelta and the shared D_8009F780 grid frame stamp advances once (not twice).
+    /// </summary>
+    [ConftFact]
+    public void SplitFrameZeroSubstepStepsObjectLightAndSharedGridClockOnce()
+    {
+        var flow = SplitScreenFrameDriverTests.StartConftLevel(menuDowns: 3);
+        var scene = flow.Level!;
+        var weapons = scene.Weapons!;
+        var grid = weapons.MapLightGrid!;
+        weapons.Slots.Timers[0] = 0;
+
+        WeaponEffectSpawn? spawn = null;
+        for (int frame = 0; frame < 9 && spawn is null; frame++)
+        {
+            scene.AdvanceSplitFrame(5, 1, 0x04000000, AnalogPad.Digital, 0, AnalogPad.Digital);
+            spawn = weapons.EffectSpawns.FirstOrDefault(e => e.Column == 0x14);
+        }
+        Assert.NotNull(spawn);
+        var light = Assert.IsType<MapLightNode>(Assert.Single(spawn!.LightNodes!).MapLightNode);
+        Assert.Equal(((byte)118, (byte)29, (byte)29), (light.Red, light.Green, light.Blue));
+        int frameTimeBefore = grid.FrameTime;
+
+        scene.AdvanceSplitFrame(10, 0, 0, AnalogPad.Digital, 0, AnalogPad.Digital);
+        Assert.Equal(unchecked(frameTimeBefore + 10), grid.FrameTime);
+        Assert.Equal(((byte)101, (byte)24, (byte)24), (light.Red, light.Green, light.Blue));
+        scene.Render(new LevelCamera());
+        Assert.Contains(scene.MapCellNodePackets, p => p[1] == 0x3E181865u
+            && p[4] == 0x3E181865u && p[7] == 0x3E181865u && p[10] == 0x3E181865u);
+    }
+
     private static IEnumerable<MapLightNode> Chain(MapLightNode? node)
     {
         for (; node is not null; node = node.Next) yield return node;

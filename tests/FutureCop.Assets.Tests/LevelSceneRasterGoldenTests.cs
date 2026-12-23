@@ -148,16 +148,22 @@ namespace FutureCop.Assets.Tests;
 /// for byte (mutation proof, see docs/todo/255-periodic-emitter-draw-and-pool-residuals.md).
 ///
 /// Todo 323 colour stepping (<c>gUpdateObjectLights.c:84-95</c> -&gt; <c>gStepObjectLightColor</c> /
-/// <c>gDrainObjectLightColor</c>): the replay's Square presses (frames 0..11, 40..51, 80..91) spawn
-/// kind-0x5D column-0x14 lights (<c>flags66 = 0x001A</c>, <c>count94 = 1228</c>,
+/// <c>gDrainObjectLightColor</c>, called once per world tick with <c>gFrameDelta</c> by
+/// <c>gRunSoloSessionFrame.c:183</c> -&gt; <c>gRunEntityWorldTick.c:103</c> -&gt;
+/// <c>gRunSceneListPasses.c:47</c>): the replay's Square presses (frames 0..11, 40..51, 80..91)
+/// spawn kind-0x5D column-0x14 lights (<c>flags66 = 0x001A</c>, <c>count94 = 1228</c>,
 /// <c>unk04 = 0</c>, <c>unk07 = -1</c> so <c>flags0F</c> bit 3 is never set in retail). Each 5-tick
-/// frame steps RGB (127,32,32) toward (0,0,0) by (-9,-3,-3) (<c>ColourSteps = (-423,-106,-106)</c>),
-/// reaching (0,0,0) after 15 frames (75 ticks). By frame 120 (29 frames / 145 ticks after frame 91),
-/// every column-0x14 light is (0,0,0), so its ABR-1 additive <c>POLY_GT4</c> (<c>0x3E</c>) adds 0
-/// to every pixel in blend-on views (reproducing the map-cell-layer-off frame-120 digests) and
-/// draws opaque black when <c>SemiBlendDisabled</c> is forced on in the blend-off diagnostic
-/// configurations; while Square lights are still bright (e.g. frame 92), the layer brightens the
-/// terrain (<see cref="TheMapCellLightLayerAloneMovesTheFrame120Digests"/>).
+/// world tick steps RGB (127,32,32) toward (0,0,0) by (-9,-3,-3) (<c>ColourSteps = (-423,-106,-106)</c>,
+/// <c>gInitObjectLightColorSteps.c:59-61</c>), reaching (0,0,0) after 15 world ticks (75 ticks). By
+/// frame 120 (29 frames / 145 ticks after frame 91), every column-0x14 light is (0,0,0), so its
+/// emitted ABR-1 additive <c>POLY_GT4</c> (<c>0x3E000000</c>) adds 0 to every pixel in blend-on
+/// views (reproducing the map-cell-layer-off frame-120 digests while still submitting 22/22/22/8
+/// black packets) and draws opaque black when <c>SemiBlendDisabled</c> is forced on in the blend-off
+/// diagnostic configurations. <see cref="TheMapCellLightLayerAloneMovesTheFrame120Digests"/> pins
+/// the exact frame-120 packet counts and <c>0x3E000000</c> colour words plus the frame-92 bright
+/// controls, and <see cref="ObjectLightColourSteppingAloneMovesTheRePinnedFrame120Digests"/> freezes
+/// only colour stepping (<see cref="LevelScene.ObjectLightColourSteppingDisabledForTests"/>) to
+/// reproduce every pre-colour-stepping frame-120 digest byte for byte.
 /// </summary>
 public class LevelSceneRasterGoldenTests
 {
@@ -298,39 +304,56 @@ public class LevelSceneRasterGoldenTests
 
     /// <summary>
     /// Todo 323 attribution: the replay's Square presses (frames 0..11, 40..51, 80..91) spawn
-    /// kind-0x5D column-0x14 muzzle lights, and <c>gUpdateObjectLights.c:84-95</c> steps their
-    /// colour (-9,-3,-3 per 5-tick frame) to (0,0,0) in 15 frames (75 ticks). At frame 120 (29
-    /// frames after frame 91), the emitted ABR-1 additive <c>POLY_GT4</c> (<c>0x3E</c>) packets
-    /// carry (0,0,0) and add 0 to every pixel, matching the layer-off digest byte for byte; at
-    /// frame 92 (while the Square lights are still bright), toggling only
-    /// <see cref="LevelScene.MapCellNodesDisabledForTests"/> changes the rendered frame.
+    /// kind-0x5D column-0x14 muzzle lights, and <c>gRunSoloSessionFrame.c:183</c> -&gt;
+    /// <c>gRunEntityWorldTick.c:103</c> -&gt; <c>gRunSceneListPasses.c:47</c> -&gt;
+    /// <c>gUpdateObjectLights.c:84-95</c> steps their colour (-9,-3,-3 per 5-tick world tick,
+    /// independent of locomotion substeps) to (0,0,0) in 15 world ticks (75 ticks).
+    /// <list type="bullet">
+    /// <item>At frame 120 (29 ticks after frame 91), the layer STILL submits every visible-black
+    /// <c>POLY_GT4</c> packet (22 CONFT orbit, 8 CONFT chase, 22 OVMP orbit, 22 OVMP chase), every
+    /// vertex colour word carrying <c>0x3E000000</c> (<c>gDrawMapCellNode.c:331-338</c>); ABR-1
+    /// additive blending of (0,0,0) leaves the blend-on RGB equal to the layer-off digest.</item>
+    /// <item>At frame 92 (immediately after the frames 80..91 Square burst), lights spawned on
+    /// frames 81, 83, 84, 86, 87, 89, 91 have stepped 11, 9, 8, 6, 5, 3, 1 world ticks respectively
+    /// (PR #93 Finding 1 re-pinned the three frame-92 digests because the former locomotion-substep
+    /// gate skipped <c>gUpdateObjectLights</c> on the five zero-substep frames 80, 82, 85, 88, 90,
+    /// leaving those lights 2..4 steps too bright: e.g. 64/11/11 instead of 28/0/0 for the frame-81
+    /// light). CONFT chase (33 bright packets, 0x3E00001C..0x3E1D1D76) and OVMP orbit (33 bright
+    /// packets) brighten the terrain; OVMP chase sees the 4 oldest burst lights (frames 81, 83, 84,
+    /// 86 at 0x3E00001C, 0x3E05052E, 0x3E080837, 0x3E0E0E49).</item>
+    /// </list>
     /// </summary>
     [ConftTheory]
-    [InlineData(true, 0, "CONFT.MIS", 120,
+    [InlineData(true, 0, "CONFT.MIS", 120, 22,
         "9F66E93758290ECEDB8C7558616F5FD4964D561A87AEBF915EA1CEBEE4679BD8",
         "9F66E93758290ECEDB8C7558616F5FD4964D561A87AEBF915EA1CEBEE4679BD8")]
-    [InlineData(false, 0, "CONFT.MIS", 120,
+    [InlineData(false, 0, "CONFT.MIS", 120, 8,
         "D35FD90A77184EF5CFCFAACDC313DA5DF3DB06072B388B4C5FFD2144B53EE041",
         "D35FD90A77184EF5CFCFAACDC313DA5DF3DB06072B388B4C5FFD2144B53EE041")]
-    [InlineData(true, 3, "OVMP.MIS", 120,
+    [InlineData(true, 3, "OVMP.MIS", 120, 22,
         "D39F6EDC9385EAC0EE30E48BAD0CC9D0FC069BE07B55141F8D5D7AD3A0DAD352",
         "D39F6EDC9385EAC0EE30E48BAD0CC9D0FC069BE07B55141F8D5D7AD3A0DAD352")]
-    [InlineData(false, 3, "OVMP.MIS", 120,
+    [InlineData(false, 3, "OVMP.MIS", 120, 22,
         "0EB17CCA245483BB0D09BB106A2E387226A9729D7906D1D07C28261A6AAD4CFD",
         "0EB17CCA245483BB0D09BB106A2E387226A9729D7906D1D07C28261A6AAD4CFD")]
-    [InlineData(false, 0, "CONFT.MIS", 92,
+    // Per-pin Finding 1 re-pins (gRunSoloSessionFrame.c:183 -> gRunEntityWorldTick.c:103 ->
+    // gRunSceneListPasses.c:47 -> gUpdateObjectLights.c:84-95): previous digests
+    // 06ABBD99... / 8A420837... / 8448EF37... skipped gUpdateObjectLights on zero-substep
+    // frames 80, 82, 85, 88, 90.
+    [InlineData(false, 0, "CONFT.MIS", 92, 33,
         "1BA897D960C88928F65EEBFF60F36BDC8BC025D243FFA06AE11868DAE3093470",
-        "06ABBD99B9DB1825778D8AB200B6729BDCC590956B3086DA972630F3D1BB3658")]
-    [InlineData(true, 3, "OVMP.MIS", 92,
+        "C98F5557BA660CD066C83B7CB1D45015D3901E4E3C093968CB2AF8F33B85F41C")]
+    [InlineData(true, 3, "OVMP.MIS", 92, 33,
         "C62022BACECACE6EDE9EC8394A864BA32BEF082B6BBCA8913C10F684967CFF2D",
-        "8A42083761FE1E33E5EF8A1E69A796E7EBBD6EECA1333CCFA102D0A8B2DD1DEB")]
-    [InlineData(false, 3, "OVMP.MIS", 92,
+        "E07445BC15D9F6C646BAB376FDEF6A20ABD283D7D007D681C4DCE4ECB095F7E4")]
+    [InlineData(false, 3, "OVMP.MIS", 92, 4,
         "0658D3AF64D0F335AF07234A66CE428A0ED10F2D88DE1EA1C5C31BCDAF3738B6",
-        "8448EF3705E4EB10ECAA1C21DD5D3251107EF3D45C8A22F55CA5CE12E2E07AEA")]
+        "0658D3AF64D0F335AF07234A66CE428A0ED10F2D88DE1EA1C5C31BCDAF3738B6")]
     public void TheMapCellLightLayerAloneMovesTheFrame120Digests(
-        bool orbit, int zone, string expectedMission, int frames, string withoutLayerFrameNHash, string frameNHash)
+        bool orbit, int zone, string expectedMission, int frames, int expectedPackets,
+        string withoutLayerFrameNHash, string frameNHash)
     {
-        (string Frame0, string FrameN, int Packets) Run(bool layerDisabled)
+        (string Frame0, string FrameN, uint[][] Packets) Run(bool layerDisabled)
         {
             var (flow, level) = OpenLevel(zone, expectedMission);
             level.UseOrbitYawForTests = orbit;
@@ -340,7 +363,7 @@ public class LevelSceneRasterGoldenTests
             for (int f = 0; f < frames; f++)
                 flow.Advance(FrameDt, PlayButtonsForFrame(f), AnalogPad.Digital);
             level.Render(flow.Camera);
-            return (frame0, Sha256Hex(level.Rgb), level.MapCellNodePackets.Count);
+            return (frame0, Sha256Hex(level.Rgb), level.MapCellNodePackets.Select(p => (uint[])p.Clone()).ToArray());
         }
 
         var without = Run(layerDisabled: true);
@@ -348,9 +371,241 @@ public class LevelSceneRasterGoldenTests
         Assert.Equal(without.Frame0, with.Frame0);
         Assert.Equal(withoutLayerFrameNHash, without.FrameN);
         Assert.Equal(frameNHash, with.FrameN);
-        Assert.Equal(0, without.Packets);
-        if (withoutLayerFrameNHash != frameNHash)
-            Assert.True(with.Packets > 0, "the moved frame must come from emitted map-cell packets");
+        Assert.Empty(without.Packets);
+        // Every visible map-cell light (including drained black lights at frame 120) must still
+        // emit its POLY_GT4 packet into the render queue (gDrawCellWindowObjects.c:85-95).
+        Assert.Equal(expectedPackets, with.Packets.Length);
+        if (frames == 120)
+        {
+            Assert.All(with.Packets, p =>
+            {
+                Assert.Equal(0x3E000000u, p[1]);
+                Assert.Equal(0x3E000000u, p[4]);
+                Assert.Equal(0x3E000000u, p[7]);
+                Assert.Equal(0x3E000000u, p[10]);
+            });
+        }
+        else
+        {
+            Assert.All(with.Packets, p =>
+            {
+                uint word = p[1];
+                Assert.Equal(0x3E000000u, word & 0xFF000000u);
+                Assert.NotEqual(0u, word & 0x00FFFFFFu);
+                Assert.Equal(word, p[4]);
+                Assert.Equal(word, p[7]);
+                Assert.Equal(word, p[10]);
+            });
+            if (!orbit && zone == 3 && frames == 92)
+            {
+                // Frames 81, 83, 84, 86 stepped 11, 9, 8, 6 world ticks of dt=5 from (127,32,32).
+                Assert.Equal(new[] { 0x3E00001Cu, 0x3E05052Eu, 0x3E080837u, 0x3E0E0E49u },
+                    with.Packets.Select(p => p[1]).ToArray());
+            }
+        }
+    }
+
+    /// <summary>
+    /// Todo 323 per-pin colour-stepping attribution (<c>gUpdateObjectLights.c:84-95</c> -&gt;
+    /// <c>gStepObjectLightColor.c:29-56</c>, <c>gInitObjectLightColorSteps.c:59-61</c>): for every
+    /// frame-120 replay configuration re-pinned by kind-0x5D colour stepping (default, blend-off,
+    /// no-texture-animations, no-props animated/frozen blend-off/on, point-tile-suppressed emitter
+    /// variants, strategy-level-4, chase camera stages, kind-0x5D crosses kept, and OVMP unseeded
+    /// UV controls), freezing only object-light colour stepping
+    /// (<see cref="LevelScene.ObjectLightColourSteppingDisabledForTests"/>) keeps every visible
+    /// column-0x14 packet at its spawn colour <c>0x3E20207F</c> (RGB 127,32,32) and reproduces the
+    /// prior pre-colour-stepping digest byte for byte, while production drains every packet to
+    /// <c>0x3E000000</c> (RGB 0,0,0) with the exact same packet count and matches the re-pinned digest.
+    /// </summary>
+    [ConftTheory]
+    [InlineData(false, 0, "CONFT.MIS", "default", 8,
+        "F26D46A9CC31EBF339644E139789D7C65FD5CD5EED83610C73A170F9B7383801",
+        "D35FD90A77184EF5CFCFAACDC313DA5DF3DB06072B388B4C5FFD2144B53EE041")]
+    [InlineData(true, 3, "OVMP.MIS", "default", 22,
+        "51C9203AF2096B63403B0F28020DCD56C47615E6F21822A46CD4591DC14FF8DC",
+        "D39F6EDC9385EAC0EE30E48BAD0CC9D0FC069BE07B55141F8D5D7AD3A0DAD352")]
+    [InlineData(false, 3, "OVMP.MIS", "default", 22,
+        "AFE04D85F96910794705489E7C0C1EC577F5E386657CE04CFC84B35BEF441E70",
+        "0EB17CCA245483BB0D09BB106A2E387226A9729D7906D1D07C28261A6AAD4CFD")]
+    [InlineData(false, 0, "CONFT.MIS", "strategy-4", 8,
+        "5F2D26E2A0CF535D3E13A3448094F8DC084322531121517C3F1B074B985BD71B",
+        "A6437712E2B4B1281C799F28F0FFEA1F276F9F938976A9BFB8298AE3E10F68FF")]
+    [InlineData(true, 3, "OVMP.MIS", "strategy-4", 22,
+        "51C9203AF2096B63403B0F28020DCD56C47615E6F21822A46CD4591DC14FF8DC",
+        "D39F6EDC9385EAC0EE30E48BAD0CC9D0FC069BE07B55141F8D5D7AD3A0DAD352")]
+    [InlineData(false, 3, "OVMP.MIS", "strategy-4", 22,
+        "11AEA8DC3931E74E916D1C4B2A0084BC0C2C05B743A105AE30B79C31A4E5A556",
+        "5E749DC03AE7301B9DCE1F5D3B2F8A7272E09D475BCA2786D59946A432EDC13B")]
+    [InlineData(false, 0, "CONFT.MIS", "camera-pre310", 22,
+        "F7483EED696F59A2F0E84A7C936F980DA656865C25E9124D275F44F35DFD493D",
+        "F9007B3281E503C6AB0FEFA04AF98FE23B3348F0357AF1E249279CF779139475")]
+    [InlineData(false, 0, "CONFT.MIS", "camera-boom", 22,
+        "9727DC780B9F9F5C46A55153D65D217E11FCCF94B6A44384376E5F08EE6E9394",
+        "0A9647113A1259E9D27D66CF3C9889994F1F01B24C706DE5FF225A64338EF157")]
+    [InlineData(false, 0, "CONFT.MIS", "camera-lifted", 16,
+        "288623AF91571BB07C0DD8C3743A79935168355D742C84CE7928C61A2A6DE01C",
+        "DEE8E5825627D18CEA1A7E23E335275019ABC1F6904163FB4CF5B45A8E93233D")]
+    [InlineData(false, 3, "OVMP.MIS", "camera-pre310", 22,
+        "4DE8A20100DA10EF7030FBAC0833CBC0DAFE44EC233FF2AA1492585F37A73AA4",
+        "F9ECB4C3DFDD3A3BD9DDEB01A5E35BF109237F022E4F47F31423DC5CCACB7B43")]
+    [InlineData(false, 3, "OVMP.MIS", "camera-boom", 22,
+        "CD1F457E4071C0911D6F1DF8A1127BBDE6ECCE417BAAE260AFDAFC80EE43ADA9",
+        "D755431F3F76E6063436FBEB7AE8726AD3845CD90FCF39E89B371657EC0A66B2")]
+    [InlineData(false, 3, "OVMP.MIS", "camera-lifted", 22,
+        "BB54AF9AC1DBCE67A70BBAE8F52276C08BF9E0454B873DF686824F964111039E",
+        "FA317B1F7C72DC3864547EEDB2BCC44A2665215F7396AE1BA1EC8C9DBD805C39")]
+    [InlineData(false, 0, "CONFT.MIS", "keep-5d-markers", 8,
+        "D8F1276EB431B9DB6A77BEC1F5B162C64E03BCA112D4DAB791CF5942F1126E7C",
+        "CC16790DBD03C1B827BBC58A7B570756996C5ED9E3C3DF8DBB466B98CD5C82A7")]
+    [InlineData(true, 3, "OVMP.MIS", "keep-5d-markers", 22,
+        "7095E5683433F04E280EC2CFC335EC84E40E87D9E9F9E08DFA97E1F6DEFDCD8F",
+        "8056B35931923B7AB631F1B11DE45367726D314EF74E3E860B1D986E71B1E19B")]
+    [InlineData(false, 3, "OVMP.MIS", "keep-5d-markers", 22,
+        "15C664132E2326D41A2ECDF4B188056E96B809DA19258F5B343D238909EC49F8",
+        "24E9D34E21B5288EA167BF21534A53A170685455628CF4B28C14A6BD4978B21E")]
+    [InlineData(false, 0, "CONFT.MIS", "no-texture-animations", 8,
+        "4F614682EE19144F7C8AF430F3767A6F3C3822F94D58C92C6DC702E2EC31D492",
+        "EF3C2DC156A2551A9648240B24BF864833CF6A9751D7DAF72391AD6818622FDB")]
+    [InlineData(true, 3, "OVMP.MIS", "no-texture-animations", 22,
+        "F47366259008B26ADC5F6DDE1324D5F3ED6533729C71A0A436CA494FEF66DB37",
+        "8E2AB503EF1E3C91B35C6DB55F3BAFA937993CA5E2C54075027DC8B75342B9E5")]
+    [InlineData(false, 3, "OVMP.MIS", "no-texture-animations", 22,
+        "05D138DB2DB9F0C1C6CF4EC7CECA023031DA28095E9B8DD7862B55FF6BAE779E",
+        "8FE4040CA45446B0E543F889C57A8D204E1B4E330D3AC8C664846574C0A0874A")]
+    [InlineData(false, 0, "CONFT.MIS", "no-semi-blend", 8,
+        "818D8192E350459AABD1671503FAB24DB44DB8627843C6025BCE729F26D0ED48",
+        "43C68F02D13A61BC0B1FB5AB2D6ED721A59C5B0A6241259428D1B4A56AC2615F")]
+    [InlineData(true, 3, "OVMP.MIS", "no-semi-blend", 22,
+        "5AB300C58E95D1547D8232F34DA511DFF6311322ABB639DA50AE1D684A737CAA",
+        "E0568BB2292B2B2BB5204F5B9FA048E9EDB049E28B02B4130C2AD3AA91A20335")]
+    [InlineData(false, 3, "OVMP.MIS", "no-semi-blend", 22,
+        "9D33E40C4C25CAA182CEEBFFBEAE51063CD98144B26AC066857D5AB5A00A3817",
+        "057C5E2E98B09AD64A4546160C7A467B1B61E5758E161FF68C1381562DC2817D")]
+    [InlineData(true, 3, "OVMP.MIS", "unseeded-uv", 22,
+        "C87B66B88B3543A90E1B4B52F0C02534FD36DAFCB4713796E03A669E30183A82",
+        "1443E44286414570EB3E700C29BBA93A5BA0E0F98FD3F146F0B9E8B4D68E8B70")]
+    [InlineData(false, 3, "OVMP.MIS", "unseeded-uv", 22,
+        "0E6F1647D23ACB232BB4F7C5B584002BD5BACB104DABDD7C1D69DAFB58052575",
+        "4394A75DBB44235142FB43A135D2A4314EB3B05A8EBB4AD8CEFB07CDFBA02C02")]
+    [InlineData(false, 0, "CONFT.MIS", "no-props-animated", 8,
+        "89CE2365FC040F10DA1572F63DC88347BA1EF859E7C78522C9F993426E33BF5A",
+        "76BEB971BAB5CC5DB4593141A744682A1B607B3413D82F0B0F8F0FECC78DFC5E")]
+    [InlineData(false, 0, "CONFT.MIS", "no-props-animated-blend-on", 8,
+        "0913131C4F2F09B7BA0A208D22488B75ACEF4E2127B447249D3A366ECF67F887",
+        "6DAE10E361E7D113D3F39853B90DC670439C576472AB8846858F807D83494994")]
+    [InlineData(false, 0, "CONFT.MIS", "no-props-frozen", 8,
+        "6BF81DA31D0A01B56EC03EEA5D9E4846AEDD859719D3C7E1A2B837BDE45728F1",
+        "CF8317626278143D52622458DDB95134AFCC876251EB18F3247B746BEB8334DF")]
+    [InlineData(false, 0, "CONFT.MIS", "no-props-frozen-blend-on", 8,
+        "0012D1CDE9C2C3162F392F2549E908B71D860374EA2C2F3B0043490F9804F032",
+        "0E58AAAFE3025B3EC973FC18472571007BDB78905B1C035A233E1E73B6706DEA")]
+    [InlineData(false, 0, "CONFT.MIS", "default+no-tiles", 8,
+        "3DD82C463E4032024EAC52CB38243CA21C9BCA85D360A5767B6C667C45305658",
+        "A81B74AAB6188F19523BFA9822A59E630EF7D818DCBD56EB857B0BAF2BA520C0")]
+    [InlineData(false, 0, "CONFT.MIS", "no-texture-animations+no-tiles", 8,
+        "AE882AFA5C4820BC304172AF73A8A90D76860DEA5D938C6626762AE7379D2612",
+        "708E777CDDD43C8062E18650BAFAA074AC7D780FD93E324912B43C18B79076A6")]
+    [InlineData(false, 0, "CONFT.MIS", "no-semi-blend+no-tiles", 8,
+        "13820B0860C4975F92FBB8E5ED7791AD68D277F02B3278F905017FA863452BAE",
+        "0BD31B47CF906495B9EF657CE3305F1A9E0AFB0570DB26F866B4434970D2A654")]
+    [InlineData(false, 0, "CONFT.MIS", "no-props-animated+no-tiles", 8,
+        "29FE7159CC68FE073864E679AEF733A08EE80DA733B685CD3AF0B254F68C74A0",
+        "4F875A9E7C7106A5EF75975EDF164CD5DEAADB625780A0F1194C61D3EE97AD3B")]
+    [InlineData(false, 0, "CONFT.MIS", "no-props-animated-blend-on+no-tiles", 8,
+        "DDA91743BAA4C46D13673F5040BABCB05BEB72F66E140713C3C79B4E67A60025",
+        "DD95ECF11D3604D4ED2869C8CABAA8B1FF94DFFBD725345FB66697508A5E2EB2")]
+    [InlineData(false, 0, "CONFT.MIS", "no-props-frozen+no-tiles", 8,
+        "39C100F168BFB604D69DDD210F9A4FE2030C35C59E307027927016BFFA625472",
+        "82778F60AE43996F177D1A91FE3E399CCE85E98A6304D9B682DDA29381EF8D7D")]
+    [InlineData(false, 0, "CONFT.MIS", "no-props-frozen-blend-on+no-tiles", 8,
+        "C9EFBA0A9919E45A4C72BC80A0857671488FFAB8A7C29E7480C213C5DE370C93",
+        "FACBC6FFB570A8F5FA32852519824C26905646048503980AFA768D7D1CDBF511")]
+    public void ObjectLightColourSteppingAloneMovesTheRePinnedFrame120Digests(
+        bool orbit, int zone, string expectedMission, string configuration, int expectedPackets,
+        string unsteppedFrame120Hash, string steppedFrame120Hash)
+    {
+        (string Frame0, string Frame120, uint[][] Packets) Run(bool steppingDisabled)
+        {
+            bool suppressTiles = configuration.EndsWith("+no-tiles", StringComparison.Ordinal);
+            string baseConfig = suppressTiles ? configuration[..^"+no-tiles".Length] : configuration;
+            int? strategyOverride = baseConfig == "strategy-4" ? 4 : null;
+            bool liftedSpawnEye = baseConfig == "camera-lifted";
+
+            var flow = new MenuFlow(ResolveFrontEnd(), SceneKind.Level, TextWriter.Null, TextWriter.Null,
+                enableLevelMovement: true);
+            flow.LevelCreated += scene =>
+            {
+                if (strategyOverride is int forced) scene.CaptainStrategyLevelOverride = forced;
+                if (liftedSpawnEye) scene.UseLiftedSpawnEyeForTests = true;
+            };
+            flow.HandleKey(KeyDown);
+            flow.HandleKey(KeyDown);
+            flow.HandleKey(KeyEnter);
+            flow.HandleKey(KeyEnter);
+            flow.HandleKey(KeyEnter);
+            for (int i = 0; i < zone; i++) flow.HandleKey(KeyRight);
+            flow.HandleKey(KeyEnter);
+            flow.HandleKey(KeyEnter);
+            var level = Assert.IsType<LevelScene>(flow.Level);
+            Assert.Equal(expectedMission, Path.GetFileName(level.MissionPath));
+
+            level.UseOrbitYawForTests = orbit;
+            level.ObjectLightColourSteppingDisabledForTests = steppingDisabled;
+            bool blendOnAtEnd = baseConfig.EndsWith("-blend-on", StringComparison.Ordinal);
+            switch (baseConfig)
+            {
+                case "camera-pre310":
+                    level.UseOrbitElevationAndBoomForTests = true;
+                    break;
+                case "camera-boom":
+                    level.UseBoomApproximationForTests = true;
+                    break;
+                case "keep-5d-markers":
+                    level.KeepLightObjectMarkersForTests = true;
+                    break;
+                case "no-texture-animations":
+                    level.TextureAnimationsDisabled = true;
+                    break;
+                case "no-semi-blend":
+                    level.SemiBlendDisabled = true;
+                    level.TextureAnimationsDisabled = true;
+                    break;
+                case "no-props-animated" or "no-props-animated-blend-on"
+                    or "no-props-frozen" or "no-props-frozen-blend-on":
+                    level.ScenePropsDisabled = true;
+                    level.TerrainSignsDisabled = true;
+                    level.TextureAnimationsDisabled = baseConfig.StartsWith("no-props-frozen", StringComparison.Ordinal);
+                    level.SemiBlendDisabled = true;
+                    break;
+            }
+
+            level.Render(flow.Camera);
+            string frame0 = Sha256Hex(level.Rgb);
+            Replay(flow);
+            if (blendOnAtEnd) level.SemiBlendDisabled = false;
+            if (suppressTiles) level.PointTileRasterSuppressed = true;
+            if (baseConfig == "unseeded-uv")
+            {
+                foreach (var unit in level.Entities!.Units.Where(u => u.ModelUvOffset != 0))
+                {
+                    unit.Uv92 = 0;
+                    unit.Uv93 = 0;
+                }
+            }
+            level.Render(flow.Camera);
+            return (frame0, Sha256Hex(level.Rgb), level.MapCellNodePackets.Select(p => (uint[])p.Clone()).ToArray());
+        }
+
+        var unstepped = Run(steppingDisabled: true);
+        var stepped = Run(steppingDisabled: false);
+        Assert.Equal(unstepped.Frame0, stepped.Frame0);
+        Assert.Equal(unsteppedFrame120Hash, unstepped.Frame120);
+        Assert.Equal(steppedFrame120Hash, stepped.Frame120);
+        Assert.NotEqual(unstepped.Frame120, stepped.Frame120);
+        Assert.Equal(expectedPackets, unstepped.Packets.Length);
+        Assert.Equal(expectedPackets, stepped.Packets.Length);
+        Assert.All(unstepped.Packets, p => Assert.Equal(0x3E20207Fu, p[1]));
+        Assert.All(stepped.Packets, p => Assert.Equal(0x3E000000u, p[1]));
     }
 
     /// <summary>
