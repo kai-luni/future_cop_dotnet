@@ -106,8 +106,8 @@ public class RivalContactCrimeWarReachabilityTests
 
         // func_80058378:99-109 through the entry func_80052098:79 calls: the amount reaches the other
         // D_8009FA58 slot, which is the state gSelectCrimeWar2P.c:54 opens. The amount is the argument
-        // the C entry takes; the port's player entity carries 0 in obj + 0x1A and the pair resolves no
-        // part test anyway (<see cref="MechContact"/>), so the mirror is what this measures.
+        // the C entry takes; the zero part record means this pair resolves no contact
+        // (<see cref="MechContact"/>), so the mirror is what this measures.
         int healthOne = scene.PlayerUnit!.Health;
         int healthTwo = scene.SecondPlayerUnit!.Health;
         world.PlayerHit!(first, 5, world.EntityWords!(second).Id);
