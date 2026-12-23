@@ -753,6 +753,12 @@ public sealed partial class LevelScene
     internal bool MapCellNodesDisabledForTests { get; set; }
 
     /// <summary>
+    /// gFrameBlockCount of the packet buffer (gAllocateRenderBuffers.c:73). Production keeps the mission
+    /// value; tests shrink it to reach the exhaustion rule, which needs 2199 packets in one view.
+    /// </summary>
+    internal int PrimPoolSlotsForTests { get; set; } = PrimPoolCursor.MissionSlots;
+
+    /// <summary>
     /// Diagnostic switch: when true, <c>gUpdateObjectLights.c:84-95</c> skips colour stepping while
     /// keeping light spawning, placement, and map-cell packet emission intact. Production never sets
     /// it; golden attribution tests use it to reproduce the pre-colour-stepping digests byte for byte.
@@ -2042,6 +2048,8 @@ public sealed partial class LevelScene
         // start, before func_8002703C (tile/texture animations) and the session frame.
         IncrementSceneFrameCounter();
 
+        // gStepGameplayFrameTime.c:67-110: the frame clock D_8009FAA4 steps here, once for the frame.
+        _mapLightGrid?.StepFrameTime(dt);
         // gStepGameplayFrameTime.c:112, before the session frame (todo 246).
         StepMapTileAnimations(dt);
         // 8002703C.c:110-114: gStepAnimations(gFrameDelta) runs in the frame-time step, before the
@@ -3956,6 +3964,8 @@ public sealed partial class LevelScene
         // AdvanceWalker driver has no frame delta of its own and keeps the frame count of its ticks.
         int legacyDelta = RetailClock.TicksPerFrame * frames;
         int frameDelta = soloFrameDelta ?? legacyDelta;
+        // AdvanceFrame steps the frame clock ahead of its passes; without it this tick is the frame.
+        if (soloFrameDelta is null) _mapLightGrid?.StepFrameTime(legacyDelta);
         // In retail there is one word: state + 0x30 carries the translated buttons, the walker
         // integrate reads it, and :260-266 masks it in place before :288 gWeaponSlotInput reads the
         // masked result. HeldPadWord is that word for the trigger; the flags argument is the same
@@ -4068,11 +4078,9 @@ public sealed partial class LevelScene
         // gRunSoloSessionFrame.c:183 / gRunSessionFrame.c:231 -> gRunEntityWorldTick.c:103 ->
         // gRunSceneListPasses.c:47 -> gUpdateObjectLights.c:84-119: step object-light colours and
         // refresh grid placement once per world tick with gFrameDelta, independent of locomotion
-        // substeps. Both players share _mapLightGrid, so its frame stamp advances once.
-        _weapons?.UpdateMapLights(frameDelta, advanceFrameTime: true,
-            colourSteppingDisabled: ObjectLightColourSteppingDisabledForTests);
-        _secondWeapons?.UpdateMapLights(frameDelta, advanceFrameTime: _weapons is null,
-            colourSteppingDisabled: ObjectLightColourSteppingDisabledForTests);
+        // substeps.
+        _weapons?.UpdateMapLights(frameDelta, ObjectLightColourSteppingDisabledForTests);
+        _secondWeapons?.UpdateMapLights(frameDelta, ObjectLightColourSteppingDisabledForTests);
 
         AdvanceEnemyMuzzleEffects(frameDelta, fireTicks);
 
@@ -5397,8 +5405,11 @@ public sealed partial class LevelScene
                 windowMasks[k] = window[k].Mask;
             var cellView = new MapCellView(eye.Item1, eye.Item2, eye.Item3, rotation, Focal, pass.Ofx, Ofy,
                 pass.PlayerCount, lightGrid.FrameTime);
+            // The terrain layer is the only earlier emitter of the view (gDrawViewLayers.c:68-70), and
+            // every submit resets the pool, once per split view (gSubmitRenderFrame.c:384-394).
+            var primPool = new PrimPoolCursor(PrimPoolSlotsForTests, packetsTotal);
             MapCellNodeDraw.DrawCellWindowObjects(lightGrid, originZ, originX, windowMasks, cellView,
-                _spriteDescriptors, _mapCellNodePackets);
+                _spriteDescriptors, primPool, _mapCellNodePackets);
             foreach (var packet in _mapCellNodePackets)
             {
                 _drawQueue.Add(new DrawItem

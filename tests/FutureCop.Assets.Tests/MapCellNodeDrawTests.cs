@@ -12,9 +12,11 @@ namespace FutureCop.Assets.Tests;
 /// <item>draw lines: gDrawMapCellNode.c with gTestFrustumMargin.c, gTestFrustumFixedNear.c,
 /// gIsTriangleFrontFacing.c and gSinCos.c (nodes placed by gUpdateDynamicLightNode.c) - quad and
 /// billboard paths, both packet layouts, ABR, backface, near/clip culls, split width, animated
-/// records;</item>
+/// records with positive and negative periods;</item>
+/// <item>the pool line: the same draw calls against a three-slot primitive pool;</item>
 /// <item>window lines: gDrawCellWindowObjects.c with gReapExpiredLightNodes.c (the node draw
-/// recorded) - window walk order, key and subcell-mask gates, reap trigger.</item>
+/// recorded) - window walk order, key and subcell-mask gates, reap trigger, cells beyond the
+/// allocated grid.</item>
 /// </list>
 /// The GTE units (func_8001010C, func_8001047C) and the inline-asm divide of func_80049F4C are host
 /// models in the harness (psx-spx semantics, the same model as <see cref="Gte"/>); every other line
@@ -30,11 +32,51 @@ public sealed class MapCellNodeDrawTests
     private static int Int(string s) => int.Parse(s);
     private static int Hex(string s) => Convert.ToInt32(s, 16);
 
-    private static SpriteDescriptorTable CpyrTable(List<string[]> lines) =>
-        new(lines.Where(t => t[0] == "cpyr" && t[1] == "rec")
-            .Select(t => new SpriteDescriptorTable.Record((byte)Int(t[4]), (byte)Int(t[6]),
-                t.Skip(8).Select(b => (byte)Hex(b)).ToArray()))
+    private static SpriteDescriptorTable CpyrTable(List<string[]> lines)
+    {
+        var (bases, heap) = CpyrHeap(lines);
+        return new SpriteDescriptorTable(lines.Where(t => t[0] == "cpyr" && t[1] == "rec")
+            .Select((t, i) => new SpriteDescriptorTable.Record((byte)Int(t[4]), (byte)Int(t[6]),
+                t.Skip(8).Select(b => (byte)Hex(b)).ToArray()) { Heap = heap, FrameBase = bases[i] })
             .ToArray());
+    }
+
+    /// <summary>
+    /// The frame pointer of every record and the heap they point into, as the loader's tag-2
+    /// allocations laid it out (pointer words 0).
+    /// </summary>
+    private static (int[] Bases, byte[] Heap) CpyrHeap(List<string[]> lines)
+    {
+        var t = lines.Single(t => t[0] == "cpyr" && t[1] == "heap");
+        int bytes = Array.IndexOf(t, "bytes");
+        return (t[3..bytes].Select(Int).ToArray(), t.Skip(bytes + 1).Select(b => (byte)Hex(b)).ToArray());
+    }
+
+    /// <summary>One draw line: the node, its cell and the view the original saw.</summary>
+    private static (MapLightNode Node, int CellZ, int CellX, MapCellView View) DrawInput(string[] t)
+    {
+        int At(string key) => Array.IndexOf(t, key);
+        var node = new MapLightNode
+        {
+            SlotMarker = (short)Int(t[At("idx") + 1]),
+            Flags = (byte)Hex(t[At("flags") + 1]),
+            Red = (byte)Int(t[At("rgb") + 1]),
+            Green = (byte)Int(t[At("rgb") + 2]),
+            Blue = (byte)Int(t[At("rgb") + 3]),
+            SpawnStamp = Int(t[At("c") + 1]),
+            ScaleWord = unchecked((ushort)(short)Int(t[At("d") + 1])),
+            Depth = Int(t[At("margin") + 1]),
+        };
+        for (int i = 0; i < 20; i++)
+            node.Points[i] = (short)Int(t[At("pts") + 1 + i]);
+        var rot = t.Skip(At("rot") + 1).Take(9).Select(s => (short)Int(s)).ToArray();
+        var view = new MapCellView(Int(t[At("cam") + 1]), Int(t[At("cam") + 2]), Int(t[At("cam") + 3]),
+            new Gte.Loaded(rot, 0, 0, 0), Int(t[At("h") + 1]), Int(t[At("ofx") + 1]),
+            Int(t[At("ofy") + 1]), Int(t[At("players") + 1]), Int(t[At("ft") + 1]));
+        // The harness table holds the CONFT records up to the scenario's record.
+        Assert.True(-node.SlotMarker - 1 == Int(t[At("rec") + 1]), t[0]);
+        return (node, Int(t[At("cell") + 1]), Int(t[At("cell") + 2]), view);
+    }
 
     /// <summary>
     /// gDrawMapCellNode (func_8004A048): every draw scenario of the harness, with the node, view and
@@ -45,32 +87,13 @@ public sealed class MapCellNodeDrawTests
     {
         var lines = Vectors();
         var sprites = CpyrTable(lines);
-        int drawn = 0, dropped = 0;
+        int drawn = 0, dropped = 0, negative = 0;
         foreach (var t in lines.Where(t => t.Length > 1 && t[1] == "idx"))
         {
-            int At(string key) => Array.IndexOf(t, key);
-            var node = new MapLightNode
-            {
-                SlotMarker = (short)Int(t[At("idx") + 1]),
-                Flags = (byte)Hex(t[At("flags") + 1]),
-                Red = (byte)Int(t[At("rgb") + 1]),
-                Green = (byte)Int(t[At("rgb") + 2]),
-                Blue = (byte)Int(t[At("rgb") + 3]),
-                SpawnStamp = Int(t[At("c") + 1]),
-                ScaleWord = unchecked((ushort)(short)Int(t[At("d") + 1])),
-                Depth = Int(t[At("margin") + 1]),
-            };
-            for (int i = 0; i < 20; i++)
-                node.Points[i] = (short)Int(t[At("pts") + 1 + i]);
-            var rot = t.Skip(At("rot") + 1).Take(9).Select(s => (short)Int(s)).ToArray();
-            var view = new MapCellView(Int(t[At("cam") + 1]), Int(t[At("cam") + 2]), Int(t[At("cam") + 3]),
-                new Gte.Loaded(rot, 0, 0, 0), Int(t[At("h") + 1]), Int(t[At("ofx") + 1]),
-                Int(t[At("ofy") + 1]), Int(t[At("players") + 1]), Int(t[At("ft") + 1]));
-            // The harness table holds the CONFT records up to the scenario's record.
-            Assert.True(-node.SlotMarker - 1 == Int(t[At("rec") + 1]), t[0]);
-            uint[]? packet = MapCellNodeDraw.DrawMapCellNode(node, Int(t[At("cell") + 1]),
-                Int(t[At("cell") + 2]), view, sprites);
-            var expected = t.Skip(At("out") + 1).ToArray();
+            var (node, cellZ, cellX, view) = DrawInput(t);
+            uint[]? packet = MapCellNodeDraw.DrawMapCellNode(node, cellZ, cellX, view, sprites);
+            var expected = t.Skip(Array.IndexOf(t, "out") + 1).ToArray();
+            if (t[0].StartsWith("anim-neg-", StringComparison.Ordinal)) negative++;
             if (expected.Length == 1 && expected[0] == "none")
             {
                 Assert.True(packet is null, t[0]);
@@ -84,13 +107,72 @@ public sealed class MapCellNodeDrawTests
             }
         }
         Assert.True(drawn >= 30 && dropped >= 10, $"drawn {drawn}, dropped {dropped}");
+        Assert.Equal(39, negative);
+    }
+
+    /// <summary>
+    /// gDrawMapCellNode.c:196,283 against a pool of three slots, whose end pointer is the last one: two
+    /// packets advance the cursor, a culled node takes no slot, and every further packet is written over
+    /// the end slot. gSubmitRenderFrame.c:137 links only what lies below the cursor, so just the first
+    /// two reach the frame.
+    /// </summary>
+    [Fact]
+    public void ExhaustedPrimPoolReusesTheEndSlotLikeTheOriginalC()
+    {
+        var lines = Vectors();
+        var sprites = CpyrTable(lines);
+        var pool = lines.Single(t => t[0] == "pool");
+        int slots = Int(pool[2]), next = Int(pool[4]);
+        uint[] memory = pool.Skip(6).Select(w => Convert.ToUInt32(w, 16)).ToArray();
+
+        var cursor = new PrimPoolCursor(slots);
+        var written = new uint[memory.Length];
+        var linked = new List<uint[]>();
+        var inputs = lines.Where(t => t[0].StartsWith("pool-", StringComparison.Ordinal)).Select(DrawInput).ToList();
+        Assert.Equal(5, inputs.Count);
+        foreach (var (node, cellZ, cellX, view) in inputs)
+        {
+            if (MapCellNodeDraw.DrawMapCellNode(node, cellZ, cellX, view, sprites) is not { } packet) continue;
+            packet.CopyTo(written, cursor.Take(out bool isLinked) * MapCellNodeDraw.PacketWords);
+            if (isLinked) linked.Add(packet);
+        }
+        Assert.Equal(next, cursor.Next);
+        Assert.Equal(memory, written);
+        Assert.Equal(memory.Take(next * MapCellNodeDraw.PacketWords), linked.SelectMany(p => p));
+
+        // The layer itself, over the same five nodes linked into their cell.
+        var grid = new MapLightGrid();
+        grid.Allocate(13, 15);
+        foreach (var (node, _, _, _) in inputs)
+        {
+            node.Key = -1;
+            short[] points = (short[])node.Points.Clone();
+            int depth = node.Depth;
+            grid.UpdateNode(node, 583664, 741382, 13360, 0x500, 0x500, -4095, 0, 0);
+            Assert.Equal(points, node.Points);
+            node.Depth = depth;
+        }
+        grid.FrameTime = inputs[0].View.FrameTime;
+        int[] masks = Enumerable.Repeat(0xFFFF, 25).ToArray();
+        var output = new List<uint[]>();
+        MapCellNodeDraw.DrawCellWindowObjects(grid, 3, 2, masks, inputs[0].View, sprites, new PrimPoolCursor(slots), output);
+        Assert.Equal(linked, output);
+        // Slots the terrain layer took count, and a pool it already filled leaves nothing.
+        foreach (int used in new[] { 1, 2, 7 })
+        {
+            output.Clear();
+            MapCellNodeDraw.DrawCellWindowObjects(grid, 3, 2, masks, inputs[0].View, sprites,
+                new PrimPoolCursor(slots, used), output);
+            Assert.Equal(linked.Take(Math.Max(0, slots - 1 - used)), output);
+        }
     }
 
     /// <summary>
     /// gDrawCellWindowObjects (func_8004A924): the 5x5 walk calls the node draw in the original order
     /// with the same absolute cells, skips expired keys and nodes whose subcell mask misses the window
     /// mask word, fires the reap (gReapExpiredLightNodes) only when D_8009F794 + 0x4B0 &lt; D_8009FAA4,
-    /// and stores the new stamp.
+    /// and stores the new stamp. Neither the relink nor the walk checks the bucket index: lights in rows
+    /// past the grid are linked, drawn and never reaped, and index -1 is the unlinked marker itself.
     /// </summary>
     [Fact]
     public void CellWindowWalkMatchesTheOriginalC()
@@ -130,11 +212,11 @@ public sealed class MapCellNodeDrawTests
                 for (var n = grid.Head(nodes[i].Cell); n is not null; n = n.Next)
                     linked |= n == nodes[i];
                 Assert.True(linked == (t[3] == "1"), $"{name} node {i}");
-                Assert.Equal(!linked, freed.Contains(i));
+                Assert.Equal(!linked && nodes[i].Cell != -1, freed.Contains(i));
             }
             scenarios++;
         }
-        Assert.Equal(5, scenarios);
+        Assert.Equal(8, scenarios);
     }
 
     /// <summary>
@@ -161,6 +243,8 @@ public sealed class MapCellNodeDrawTests
             Assert.Equal(expected[i].Count, table[i].Count);
             Assert.Equal(expected[i].Shift, table[i].Shift);
             Assert.Equal(expected[i].Frames, table[i].Frames);
+            Assert.Equal(expected[i].FrameBase, table[i].FrameBase);
+            Assert.Equal(expected[i].Heap, table[i].Heap);
         }
     }
 
