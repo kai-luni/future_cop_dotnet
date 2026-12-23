@@ -32,12 +32,10 @@ public readonly record struct LightRequest(int PoolId, int Width, int Depth, int
 /// record's fields and installs the gHandleLightObjectMsg lifecycle handler (D_80040874) at +0x24.
 /// </summary>
 /// <remarks>
-/// The stores this port does not make, with the C lines: the rotation-scaled motion vector
-/// dest-&gt;unk70/72/74 = ((work &gt;&gt; 4) * src-&gt;unk3C) &gt;&gt; 12 through gBuildRotationMatrix
-/// (func_800188D0, gCreateLightObject.c:75-77) - no ported consumer reads it (the lifecycle
-/// handler gHandleLightObjectMsg.c only resolves the parent transform and issues the light
-/// request of <see cref="BuildLightRequest"/>), and dest-&gt;unk68[0] (the src+0x3C word flag,
-/// gCreateLightObject.c:131-132), which no ported reader consumes either.
+/// The stores this port does not make, with the C lines: dest-&gt;unk68[0] beyond the
+/// position-integration gate byte (gCreateLightObject.c:131-132) and the message-0
+/// func_800196C4 randomization of negative +0x7A/+0x7C words (gHandleLightObjectMsg.c:66-68) -
+/// the raw words are kept so the mission PRNG stream is untouched (todo 323).
 /// </remarks>
 public sealed class LightObjectEffect
 {
@@ -46,8 +44,10 @@ public sealed class LightObjectEffect
 
     /// <summary>dest-&gt;unk64 = src-&gt;unk34: the light descriptor pool id.</summary>
     public int PoolId { get; }
-    /// <summary>dest-&gt;unk12 = src-&gt;unk36: the size word the request's width test reads.</summary>
-    public int Size { get; }
+    /// <summary>dest-&gt;unk12 = src-&gt;unk36, overwritten with the placement halfword at
+    /// gSpawnObjectFromTable.c:380 before message 0 builds the request; integrated by
+    /// gUpdateObjectLights.c:77.</summary>
+    public int Size { get; private set; }
     /// <summary>dest-&gt;unk66 = src-&gt;unk56: the kind word the request ORs with 0x40.</summary>
     public int KindWord { get; }
     /// <summary>dest-&gt;unk78 = src-&gt;unk4C == 0 ? -1 : 0x12C / src-&gt;unk4C: the request scale.</summary>
@@ -72,6 +72,34 @@ public sealed class LightObjectEffect
     public int Unk82 { get; }
     /// <summary>dest-&gt;unk94 = src-&gt;unk48.</summary>
     public int Unk94 { get; }
+    /// <summary>+0x0F lifecycle flags; gInitSpawnMotionState.c:117 clears the byte at spawn. Bit 3
+    /// is the gUpdateObjectLights.c:65 skip gate; no ported producer raises it (the retail suspend
+    /// arm of gUpdateSpawnNodeLifecycle.c:79-88 needs the child-timer lifecycle this port does not
+    /// model for kind-0x5D objects).</summary>
+    public byte Flags0F { get; set; }
+    /// <summary>dest-&gt;unk68[0] = the src+0x3C word != 0 (gCreateLightObject.c:131-132): the
+    /// gUpdateObjectLights.c:69 position-integration gate.</summary>
+    public byte Flags68 { get; }
+    /// <summary>dest-&gt;unk70 = the gCreateLightObject.c:75 motion vector X.</summary>
+    public short Vx { get; }
+    /// <summary>dest-&gt;unk72 = the gCreateLightObject.c:76 motion vector Y, accelerated by
+    /// gUpdateObjectLights.c:68.</summary>
+    public short Vy { get; private set; }
+    /// <summary>dest-&gt;unk74 = the gCreateLightObject.c:77 motion vector Z.</summary>
+    public short Vz { get; }
+    /// <summary>+0x58: the object position X, copied from the placement matrix translation at
+    /// gSpawnObjectFromTable.c:368-381 and integrated by gUpdateObjectLights.c:73.</summary>
+    public int PosX { get; private set; }
+    /// <summary>+0x5C: the object position Y (gUpdateObjectLights.c:74).</summary>
+    public int PosY { get; private set; }
+    /// <summary>+0x60: the object position Z (gUpdateObjectLights.c:75).</summary>
+    public int PosZ { get; private set; }
+    /// <summary>dest-&gt;unk7A = src-&gt;unk4E: the live angle word gUpdateObjectLights.c:81-83 steps
+    /// and :116/:119 hands to gUpdateDynamicLightNode. The message-0 func_800196C4 randomization of
+    /// negative words stays excluded, so this starts at the raw source word.</summary>
+    public short AngleWord { get; private set; }
+    /// <summary>dest-&gt;unk7C = src-&gt;unk50: the live second angle word (gUpdateObjectLights.c:82).</summary>
+    public short Unk1EWord { get; private set; }
     /// <summary>gInitObjectLightColorSteps.c:40-64: signed 12-bit colour rates.</summary>
     public (short R, short G, short B) ColourSteps { get; }
     private readonly (byte R, byte G, byte B) _colourTarget;
@@ -96,6 +124,19 @@ public sealed class LightObjectEffect
         Unk80 = U16(p, 0x54);
         Unk82 = U16(p, 0x3E);
         Unk94 = U16(p, 0x48);
+        AngleWord = unchecked((short)Angle);
+        Unk1EWord = unchecked((short)Unk1E);
+        // gCreateLightObject.c:75-77: the rotation-scaled motion vector through gBuildRotationMatrix
+        // (func_800188D0); this constructor path draws no PRNG value for the angles.
+        int[] work = new int[9];
+        MechWalker.RotationMatrix(S16(p, 0x38), -S16(p, 0x3A), 0, work);
+        int speed = S16(p, 0x3C);
+        Vx = unchecked((short)(((work[6] >> 4) * speed) >> 12));
+        Vy = unchecked((short)(((work[7] >> 4) * speed) >> 12));
+        Vz = unchecked((short)(((work[8] >> 4) * speed) >> 12));
+        // gCreateLightObject.c:131-132: the src+0x3C word flag (the speed halfword at +0x3C and the
+        // rate82 halfword at +0x3E together).
+        Flags68 = (byte)((U16(p, 0x3C) | (U16(p, 0x3E) << 16)) != 0 ? 1 : 0);
         _colourTarget = (p[0x45], p[0x46], p[0x47]);
         int count = unchecked((short)Unk94);
         if (count >= 16)
@@ -109,6 +150,67 @@ public sealed class LightObjectEffect
                 ColourSteps = (unchecked((short)(((_colourTarget.R - Red) << 12) / count)),
                     unchecked((short)(((_colourTarget.G - Green) << 12) / count)),
                     unchecked((short)(((_colourTarget.B - Blue) << 12) / count)));
+        }
+    }
+
+    /// <summary>
+    /// gSpawnObjectFromTable.c:380: overwrite the size word with the placement halfword
+    /// (work.half) the spawn resolved, before message 0 builds the light request.
+    /// </summary>
+    public void SetPlacementSize(short size) => Size = unchecked((ushort)size);
+
+    /// <summary>
+    /// gSpawnObjectFromTable.c:368-381: the object position starts at the placement matrix
+    /// translation the spawn resolved (the port's request position).
+    /// </summary>
+    public void SetSpawnPosition(int x, int y, int z)
+    {
+        PosX = x;
+        PosY = y;
+        PosZ = z;
+    }
+
+    /// <summary>
+    /// gUpdateObjectLights.c:64-83: one node's motion integration for a frame delta - the :68
+    /// vertical acceleration, the :69-76 position integration, the :77 signed size step and the
+    /// :78-83 angle steps (flags66 is the kind word, dest-&gt;unk66 = src-&gt;unk56). Returns false
+    /// when the :65 flags0f bit-3 gate skips the node.
+    /// </summary>
+    public bool IntegrateMotion(int dt)
+    {
+        if ((Flags0F & 8) != 0) return false;                       // :65
+        int step = dt << 4;                                         // :62
+        int rate82 = unchecked((short)Unk82);
+        if (rate82 != 0)                                            // :68
+            Vy = unchecked((short)(Vy + ((rate82 * step) >> 12)));
+        if ((Flags68 & 1) != 0)                                     // :69-76
+        {
+            PosX = unchecked(PosX + ((Vx * step) >> 8));
+            PosY = unchecked(PosY + ((Vy * step) >> 8));
+            PosZ = unchecked(PosZ + ((Vz * step) >> 8));
+        }
+        int rate76 = unchecked((short)Unk76);
+        if (rate76 != 0)                                            // :77
+            Size = unchecked((ushort)(short)(unchecked((short)Size) + ((rate76 * step) >> 12)));
+        int rate7e = unchecked((short)Unk7E);
+        int rate80 = unchecked((short)Unk80);
+        if ((KindWord & 4) == 0)                                    // :78-82
+        {
+            AngleWord = unchecked((short)(AngleWord + ((dt * rate7e) >> 8)));
+            Unk1EWord = unchecked((short)(Unk1EWord + ((dt * rate80) >> 8)));
+        }
+        else if (rate7e != 0)                                       // :83
+            AngleWord = unchecked((short)(AngleWord + ((dt * rate7e) >> 8)));
+        return true;
+    }
+
+    /// <summary>gUpdateObjectLights.c:97-98: the extent scale from the live size word (s16 read).</summary>
+    public int LightScale
+    {
+        get
+        {
+            int size = unchecked((short)Size);
+            return size >= 40 ? size << 5 : 0x500;
         }
     }
 
@@ -160,7 +262,9 @@ public sealed class LightObjectEffect
     /// </summary>
     public LightRequest BuildLightRequest((int X, int Y, int Z) position)
     {
-        int extent = Size < 0x28 ? 0x50 : Size << 1;
+        // gSpawnLightForEffect.c:138-141 reads the size word as s16.
+        int size = unchecked((short)Size);
+        int extent = size < 0x28 ? 0x50 : size << 1;
         return new LightRequest(PoolId, extent, extent, KindWord | 0x40, position.Y >> 4,
             Angle, Unk1E, -1, Scale, Red, Green, Blue, position);
     }
