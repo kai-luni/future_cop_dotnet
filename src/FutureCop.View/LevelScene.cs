@@ -259,10 +259,10 @@ public sealed partial class LevelScene
     /// set, every live slot's view record takes that entity's <c>+0x50/+0x58</c> instead of its
     /// player entity's (<c>gRunGameFrameLoop.c:152-158</c> against <c>:160-163</c>) and the eye keeps
     /// only its boom around that position (<c>gComputeCameraEye.c:117-124</c>). The port reads the
-    /// global on those two paths; the other retail consumers are not wired: the chase camera takes
-    /// the entity's heading, state and position (<c>gUpdateChaseCamera.c:275-281</c>), the scene pass
-    /// centres on it (<c>gRunViewScenePasses.c:80-84</c>) and the entity cull measures against it
-    /// (<c>gCullActiveEntitiesSplit.c:86-88</c>).
+    /// global on those paths and supplies the type-80 heading, state and position to the chase
+    /// camera (<c>gUpdateChaseCamera.c:275-282</c>). Other retail consumers remain unwired: the
+    /// scene pass centres on it (<c>gRunViewScenePasses.c:80-84</c>) and the entity cull measures
+    /// against it (<c>gCullActiveEntitiesSplit.c:86-88</c>).
     /// </summary>
     public LiveEntity? CameraOverrideFocus { get; private set; }
 
@@ -280,11 +280,8 @@ public sealed partial class LevelScene
     /// gp-relatively (<c>0x78C($gp)</c> with <c>$gp = 0x8009F214</c> set at 0x8009659C; take
     /// <c>sw $s0</c> at 0x80039D7C, drops <c>sw $zero</c> at 0x80039E38/0x80039E54), so a symbol-name
     /// grep of asm/us/main.s sees just the init clear <c>sw $zero</c> at 0x80024B1C and undercounts
-    /// the stores. No shipped Cact/Csac/tACT record carries type 80, so retail gameplay never runs
-    /// the take and the global stays at its init-cleared zero; the port accordingly wires no
-    /// producer (a type-80 record would spawn as a generic <see cref="SpawnedCsacUnit"/> and never
-    /// run func_80039C58). This entry point is the message path the handler would call; the focus
-    /// tests set the global through it directly.
+    /// the stores. The shipped Cact/Csac/tACT record census found no type 80; the registered Csac
+    /// spawn dispatch now reaches this handler for a type-80 record, independent of that census.
     /// </remarks>
     public void SetCameraOverrideFocus(int message, LiveEntity self, uint animFlags = 0)
     {
@@ -310,6 +307,12 @@ public sealed partial class LevelScene
                 break;
         }
     }
+
+    // gUpdateChaseCamera.c:275-282 reads the active type-80 object's complete transform.
+    private (int X, int Y, int Z, short Heading, sbyte State)? ActiveChaseFocus =>
+        CameraOverrideFocus is SpawnedCsacUnit { Handler: EntityHandlerKind.CameraOverride } focus
+            ? (focus.X, focus.Y, focus.Z, focus.CameraHeading, focus.CameraState)
+            : null;
 
     // gSetPositionAngleEntry (func_80045884, gSetPositionAngleEntry.c:39): (angle + 0x1000) % 0x1000.
     private static int NormalizeListenerAngle(int angle) => ((angle % 0x1000) + 0x1000) % 0x1000;
@@ -1105,6 +1108,7 @@ public sealed partial class LevelScene
             // The clip table of the spawned model (model +0x30) backs the entity's animation track.
             AnimationClips = id => _modelsById.TryGetValue(id, out var m) ? m.AnimationClips : null,
             ResolveModel = ModelById,
+            CameraFocusMessage = SetCameraOverrideFocus,
             // gInitType11Entity.c:163-169 calls gGetGroundHeight(&pos, &out, 0, 0): a3 = 0 skips
             // the dynamic-object search, so the probe is the bare terrain query of func_80066F78
             // (MechGround.Probe without an object queue). It refines the type-11 spawn height and
@@ -1367,6 +1371,10 @@ public sealed partial class LevelScene
                 if (passesLoadScript(record))
                     ResupplyActorLoader.SpawnRecord(record, _entities, ModelById, placementHeight,
                         _csacSpawner.Random.Next, () => ResupplyWriter, ResupplyCellFor);
+            }
+            else if (EntityTypeDispatch.ResolveHandler(record.Type) == EntityHandlerKind.CameraOverride)
+            {
+                if (passesLoadScript(record)) _csacSpawner.SpawnPlacedCameraOverride(record);
             }
             else if (CactLinkedPropEntity.EntityTypes.Contains(record.Type))
             {
@@ -4182,14 +4190,14 @@ public sealed partial class LevelScene
             ChaseCamera.Step(padWord, ActiveMapZones, _walker.X, _walker.Z, PlayerCollisionRadius,
                 frozen: _walker.Frozen != 0);
             ChaseCamera.StepTransform(_walker.X, _walker.Y, _walker.Z, p1AimPoint, _walker.Angle,
-                frameDelta, Map, _walker.Progress, _walker.Lock, _sessionMode, ResupplyPresetLock(0));
+                frameDelta, Map, _walker.Progress, _walker.Lock, _sessionMode, ResupplyPresetLock(0), ActiveChaseFocus);
             // gUpdateChaseCamera decays the shake charge by the same elapsed the player update got
             // (800569EC.c:535-540); gApplyPlayerHealthDamage raised it earlier in this frame (:130).
             // That elapsed is the frame delta (gRunSoloSessionFrame.c:180/gRunSessionFrame.c:228
             // broadcast it, gHandlePlayerEntityMsg.c:94-95 hands it on, gUpdatePlayerEntity.c:292
             // forwards it), not the locomotion substeps the walker counts. When selected > 0
             // (gUpdateChaseCamera.c:296-299), goto done skips both jitter and decay.
-            if (ChaseCamera.SelectedPreset <= 0)
+            if (!ChaseCamera.UsedPresetCut)
                 ChaseCamera.DecayShake(frameDelta);
         }
         if (secondFlags is { } secondPadWord && _secondPlayer is { } secondPlayer && (_walkerWorld?.Players ?? 1) >= 2
@@ -4200,8 +4208,8 @@ public sealed partial class LevelScene
                 frozen: secondPlayer.Frozen != 0);
             SecondChaseCamera.StepTransform(secondPlayer.X, secondPlayer.Y, secondPlayer.Z,
                 secondAimPoint, secondPlayer.Angle, frameDelta, Map,
-                secondPlayer.Progress, secondPlayer.Lock, _sessionMode, ResupplyPresetLock(1));
-            if (SecondChaseCamera.SelectedPreset <= 0)
+                secondPlayer.Progress, secondPlayer.Lock, _sessionMode, ResupplyPresetLock(1), ActiveChaseFocus);
+            if (!SecondChaseCamera.UsedPresetCut)
                 SecondChaseCamera.DecayShake(frameDelta);
         }
         // gUpdateViewAnchorsOnScratchpad (func_80026E5C -> func_80066C9C): update per-view ground
@@ -5289,7 +5297,7 @@ public sealed partial class LevelScene
         if (useRecordEye)
         {
             var recordEye = SuppressDrawnShakeForTests ? chase.UnshakenEye : chase.Eye;
-            eye = CameraOverrideFocus is { } focus
+            eye = CameraOverrideFocus is { } focus && ActiveChaseFocus is null
                 ? (unchecked(recordEye.X + focus.GroundPosition.X - origin.X),
                    recordEye.Y,
                    unchecked(recordEye.Z + focus.GroundPosition.Z - origin.Z))

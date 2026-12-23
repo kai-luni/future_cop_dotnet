@@ -172,6 +172,9 @@ public sealed class ChaseCameraState
     /// </summary>
     public int SelectedPreset => _selectedPreset;
 
+    /// <summary>Whether the last update took the preset cut rather than the normal chase pass.</summary>
+    public bool UsedPresetCut { get; private set; }
+
     /// <summary>
     /// The <c>+0xAE</c> s16 word of the player's <c>+0xAC</c> control block: the HUD objective-label
     /// timer <c>gDrawInGameHud</c> gates on (<c>gDrawInGameHud.c:204-208</c>) and the same word
@@ -351,7 +354,8 @@ public sealed class ChaseCameraState
         int heightBias = 0,
         int formLock = 0,
         int gameMode = 1,
-        ushort presetLock = 0)
+        ushort presetLock = 0,
+        (int X, int Y, int Z, short Heading, sbyte State)? focus = null)
     {
         int speed = unchecked(elapsed + _halfTickAccum) >> 1;
         _halfTickAccum = unchecked(elapsed + _halfTickAccum) & 1;
@@ -368,20 +372,30 @@ public sealed class ChaseCameraState
         else if (formLock != 0 && gameMode != 1)
         {
             if (_selectedPreset == 0)
-                _selectedPreset = (sbyte)FindClearCameraPreset(aimPoint, heading, map, heightBias);
+                _selectedPreset = (sbyte)FindClearCameraPreset(aimPoint, heading, map, heightBias, focus.HasValue);
         }
         else if (_selectedPreset != 0)
         {
             _selectedPreset = 0;
         }
 
-        if (_selectedPreset > 0)
+        // gUpdateChaseCamera.c:275-285 overrides only the local values; info->selected survives.
+        int state = State;
+        if (focus is { } active)
+        {
+            (posX, followY, posZ) = (active.X, active.Y, active.Z);
+            aimPoint = (active.X, active.Y, active.Z); // local.previous = local.position
+            heading = active.Heading;
+            state = active.State - 1;
+        }
+        UsedPresetCut = focus is null && _selectedPreset > 0;
+        if (UsedPresetCut)
         {
             PlaceCameraFromPreset(aimPoint, heading, _selectedPreset, heightBias);
             return;
         }
 
-        int state = ((State % PresetCount) + PresetCount) % PresetCount;
+        state = ((state % PresetCount) + PresetCount) % PresetCount;
         var indices = PresetIndices[state];
         uint flags = Presets[state].Flags;
 
@@ -410,7 +424,7 @@ public sealed class ChaseCameraState
             // gUpdateChaseCamera.c:371: arg8 = info->distance (state+0xBC / MechBody.Progress).
             var testEye = ComputeCameraEye(posX, followY, posZ, heading,
                 unchecked(heading + probe.Yaw), probe.Pitch, probe.Distance,
-                probe.OffsetX, probe.OffsetY, probe.OffsetZ, Zoom, heightBias);
+                probe.OffsetX, probe.OffsetY, probe.OffsetZ, Zoom, heightBias, focus.HasValue);
             int blocked = TestCameraSightLine(map, aimPoint, testEye);
             if (blocked != 0 || _currentSlot != 1)
             {
@@ -424,7 +438,7 @@ public sealed class ChaseCameraState
                         // gUpdateChaseCamera.c:399: arg8 = info->distance (state+0xBC / MechBody.Progress).
                         var primaryEye = ComputeCameraEye(posX, followY, posZ, heading,
                             unchecked(heading + primary.Yaw), primary.Pitch, primary.Distance,
-                            primary.OffsetX, primary.OffsetY, primary.OffsetZ, Zoom, heightBias);
+                            primary.OffsetX, primary.OffsetY, primary.OffsetZ, Zoom, heightBias, focus.HasValue);
                         if (TestCameraSightLine(map, aimPoint, primaryEye) == 0)
                         {
                             blocked = 0;
@@ -440,7 +454,7 @@ public sealed class ChaseCameraState
                         // gUpdateChaseCamera.c:418: arg8 = info->distance (state+0xBC / MechBody.Progress).
                         var candidateEye = ComputeCameraEye(posX, followY, posZ, heading,
                             unchecked(heading + candidate.Yaw), candidate.Pitch, candidate.Distance,
-                            candidate.OffsetX, candidate.OffsetY, candidate.OffsetZ, Zoom, heightBias);
+                            candidate.OffsetX, candidate.OffsetY, candidate.OffsetZ, Zoom, heightBias, focus.HasValue);
                         if (TestCameraSightLine(map, aimPoint, candidateEye) == 0)
                             _currentSlot = _nextSlot;
                         else
@@ -510,7 +524,7 @@ public sealed class ChaseCameraState
 
         // gUpdateChaseCamera.c:511: arg8 = info->distance (state+0xBC / MechBody.Progress).
         var eye = ComputeCameraEye(posX, followY, posZ, heading, yaw, pitch, distance,
-            _offsetX, _offsetY, _offsetZ, Zoom, heightBias);
+            _offsetX, _offsetY, _offsetZ, Zoom, heightBias, focus.HasValue);
         SetCameraRotation(yaw, pitch);
         eye = VectorMulAdd(eye, _rotation[6], _rotation[7], _rotation[8], unchecked(Zoom << 7));
         UnshakenEye = eye;
@@ -536,13 +550,13 @@ public sealed class ChaseCameraState
     /// returns the first unblocked slot or <c>-1</c>.
     /// </summary>
     private int FindClearCameraPreset(
-        (int X, int Y, int Z) aimPoint, int heading, LevelMap? map, int heightBias)
+        (int X, int Y, int Z) aimPoint, int heading, LevelMap? map, int heightBias, bool focusActive)
     {
         int slot = (Random.Next() & 7) + 9;
         int blocked = 0;
         for (int tries = 8; tries > 0; tries--)
         {
-            var outEye = ComputePresetEye(aimPoint, heading, slot, heightBias);
+            var outEye = ComputePresetEye(aimPoint, heading, slot, heightBias, focusActive);
             blocked = map is not null ? TestCameraSightLine(map, aimPoint, outEye) : 0;
             if (blocked == 0)
                 break;
@@ -561,7 +575,7 @@ public sealed class ChaseCameraState
     /// <see cref="Zoom"/> (<c>info +0xA8</c>), and <paramref name="heightBias"/> (<c>info +0xBC</c>).
     /// </summary>
     private (int X, int Y, int Z) ComputePresetEye(
-        (int X, int Y, int Z) aimPoint, int heading, int index, int heightBias)
+        (int X, int Y, int Z) aimPoint, int heading, int index, int heightBias, bool focusActive = false)
     {
         var entry = ViewPresetTable[index];
         int signedHeading = unchecked((short)heading);
@@ -569,7 +583,7 @@ public sealed class ChaseCameraState
             aimPoint.X, aimPoint.Y, aimPoint.Z,
             signedHeading, unchecked(signedHeading + entry.Yaw), entry.Pitch, entry.Distance,
             entry.OffsetX, entry.OffsetY, entry.OffsetZ,
-            Zoom, heightBias);
+            Zoom, heightBias, focusActive);
     }
 
     /// <summary>
@@ -742,7 +756,7 @@ public sealed class ChaseCameraState
         int posX, int posY, int posZ,
         int heading, int angle, int pitch, int distance,
         int offsetX, int offsetY, int offsetZ,
-        int zoom, int heightBias)
+        int zoom, int heightBias, bool focusActive = false)
     {
         var (sinH, cosH) = MechMath.SinCos(heading);
         int f = 0x100 - (zoom / 2);
@@ -751,6 +765,8 @@ public sealed class ChaseCameraState
         int vz = (offsetZ * f) / 256;
         vy = unchecked(vy + posY);
         distance = unchecked(distance + posY / 2);
+        // gComputeCameraEye.c:120-124 clears the offset after adding the target height.
+        if (focusActive) vx = vy = vz = 0;
 
         var (sinP, cosP) = MechMath.SinCos(pitch);
         int scale;

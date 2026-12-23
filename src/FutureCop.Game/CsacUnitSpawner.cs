@@ -139,6 +139,11 @@ public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNod
     private readonly CsacHoverWorld? _hoverWorld;
     private readonly EnemyWorld? _attackWorld;
     private EnemyEntity? _attackOwner;
+    private Action<int, LiveEntity, uint>? _cameraFocusMessage;
+    private readonly PathNetwork? _cameraPathNetwork;
+    private readonly byte[] _cameraControl = new byte[4];
+    private readonly int[] _cameraBasis = new int[9];
+    private bool _cameraHasModelInstance;
     private byte _type26AttackState162;
     private byte _type26State15F;
     private byte _type26Flags160;
@@ -199,6 +204,7 @@ public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNod
         _groundSampler = groundSampler;
         _querySurfaceHeight = querySurfaceHeight;
         _nextRandom = nextRandom;
+        _cameraPathNetwork = pathNetwork;
         _world = world;
         SpawnMode = spawnMode;
         MessageHandler = messageHandler;
@@ -227,7 +233,13 @@ public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNod
         //   gInitRailSegment (800382B4.c:176-177 -> 800378BC.c:104 -> 80050E0C.c:198-328; type 28
         //   delegates via 800397AC.c:53 and type 20 via gSetupMountedTurretCarrier.c:73, which
         //   forwards message 2 to gHandleType5Entity).
-        if (EntityType == BuildOrderSpawner.AircraftEntityType && nextRandom is not null)
+        if (Handler == EntityHandlerKind.CameraOverride)
+        {
+            // gHandleCameraOverrideMsg performs its rail initialization in message 2.
+            DirX = 0;
+            DirZ = 0;
+        }
+        else if (EntityType == BuildOrderSpawner.AircraftEntityType && nextRandom is not null)
         {
             Func<int[], int>? probe = groundSampler is not null
                 ? pos => groundSampler(pos[0], pos[2]) ?? pos[1]
@@ -428,6 +440,24 @@ public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNod
     /// <inheritdoc/>
     public override int HandleMessage(int message, EntityWorld world, object? data)
     {
+        if (Handler == EntityHandlerKind.CameraOverride)
+        {
+            // The registry wrapper owns message 6; EntityWorld owns message 5.
+            switch (message)
+            {
+                case 1: return 0x120;
+                case 2: InitializeCameraOverride(); return 0;
+                case 5:
+                    _cameraFocusMessage?.Invoke(5, this, CameraAnimFlags);
+                    return BaseHandler(message, this, world, data);
+                case 6:
+                    Message6Count++;
+                    LastDelta = data is int elapsed ? elapsed : 0;
+                    StepCameraOverride(LastDelta);
+                    return 0;
+                case 3: case 4: case 10: case 11: case 13: case 14: return 0;
+            }
+        }
         if (message == 4 && HoverMover is { } hover && _nextRandom is not null
             && HoverEnemyTick.EnterDeathTumble(hover, _nextRandom))
             return 0;                             // gHandleTumblingFlyer.c:74-99
@@ -496,6 +526,77 @@ public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNod
     }
 
     public int Id { get; }
+    /// <summary>Type-80 signed camera state byte at entity +0x11E.</summary>
+    public sbyte CameraState => unchecked((sbyte)_cameraControl[2]);
+    /// <summary>Type-80 heading at entity +0xEE (rail +0x12).</summary>
+    public short CameraHeading => RailMover?.NextDy ?? 0;
+    /// <summary>Model-instance flags at +0xE0.</summary>
+    public uint CameraAnimFlags { get; set; }
+    /// <summary>The four control bytes at entity +0x11C..+0x11F.</summary>
+    public IReadOnlyList<byte> CameraControl => _cameraControl;
+    /// <summary>Transformed frame reference vertex at entity +0x5C.</summary>
+    public Vec3 CameraReferenceVertex { get; private set; }
+
+    internal void BindCameraFocus(Action<int, LiveEntity, uint>? callback) => _cameraFocusMessage = callback;
+
+    private void InitializeCameraOverride()
+    {
+        // gInitEntityBase.c:140-157 only binds an instance when an asset list exists.
+        _cameraHasModelInstance = SourceSlot.Record.Resources.Count != 0;
+        if (_cameraHasModelInstance)
+        {
+            CameraAnimFlags = (Flags & 0x80000) != 0 ? 0x10u : 0;
+            if ((Flags & 0x8000) != 0) CameraAnimFlags |= 8;
+            if ((Flags & 0x10000) != 0) CameraAnimFlags |= 4;
+            if (Model is not null && (Model.Flags & 0x40000000) != 0) CameraAnimFlags |= 0x40;
+            if (Model is not null) MechWalker.RotationMatrix(0, 0, 0, _cameraBasis);
+        }
+        // gHandleCameraOverrideMsg.c:83-90 initializes the rail after the base setup.
+        var record = SourceSlot.Record;
+        for (int i = 0; i < 4; i++) _cameraControl[i] = (byte)record.U8(0x48 + i);
+        var rail = new RailPathMover();
+        rail.Initialize(record, _cameraPathNetwork, _nextRandom ?? throw new InvalidOperationException("Camera override requires the level random stream."));
+        if (Model is { FrameBounds.Count: > 0 } model)
+            rail.ChildEntry = frame => (uint)frame < (uint)model.FrameBounds.Count
+                && model.FrameBounds[frame] is { Length: >= 5 } entry ? (entry[1], entry[4]) : null;
+        RailMover = rail;
+        if (rail.IsInitialized) SyncFromRailMover();
+        Flags &= 0x7FFFFFFFu;
+        RefreshCameraReference();
+        _cameraFocusMessage?.Invoke(2, this, CameraAnimFlags);
+    }
+
+    private void RefreshCameraReference()
+    {
+        CameraReferenceVertex = Model is { FrameBounds.Count: > 0 } model
+            && model.FrameBounds[0].Length >= 3
+            ? MapObjectModelMath.ReferenceVertex(_cameraBasis, new Vec3(X, Y, Z), model.FrameBounds[0])
+            : new Vec3(X, Y, Z);
+    }
+
+    private void StepCameraOverride(int dt)
+    {
+        // gApplyCameraOverrideOpcode73.c:47-60 scans and compacts before the rail pass.
+        if (CommandQueue is { } queue)
+        {
+            for (int i = 0; i < EntityCommandQueue.SlotCount && queue[i].Kind != 0;)
+            {
+                if (queue[i].Kind != 0x73) { i++; continue; }
+                _cameraControl[2] = queue[i].Value;
+                queue.RemoveAt(i);
+            }
+            RailMover?.BindCommandQueue(queue);
+        }
+        if (RailMover is { } rail && _nextRandom is not null)
+        {
+            int changed = rail.UpdatePathMoverMotion(dt, _nextRandom, _querySurfaceHeight, null);
+            if (rail.Network is not null) SyncFromRailMover();
+            if (changed != 0) RefreshCameraReference();
+
+            if (rail.Retired && _world is not null) LiveEntity.Retire(this, _world);
+        }
+        _cameraFocusMessage?.Invoke(6, this, CameraAnimFlags);
+    }
     public CsacSpawnerSlot SourceSlot { get; }
     public int EntityType { get; }
     public EntityHandlerKind Handler { get; }
@@ -551,7 +652,7 @@ public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNod
     /// </summary>
     public IHoverEnemyWorld? HoverWorld => _hoverWorld;
     /// <summary>Retail type-5/28 rail path mover (<c>80050E0C.c</c>/<c>8005027C.c</c>/<c>8003802C.c</c>), or null when absent.</summary>
-    public RailPathMover? RailMover { get; }
+    public RailPathMover? RailMover { get; private set; }
     /// <summary>True when this unit has an initialized retail locomotion mover.</summary>
     public bool IsMobile => HoverMover is not null || RailMover is { IsInitialized: true };
     /// <summary>
@@ -580,6 +681,7 @@ public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNod
 
     public int OnMessage(int message, int arg2, int arg3)
     {
+        if (Handler == EntityHandlerKind.CameraOverride) return 0; // EntityWorld delivers message 6.
         if (message == LiveObjectRegistry.MessageFrameTick)
         {
             Message6Count++;
@@ -1306,6 +1408,9 @@ public sealed class CsacUnitSpawner
     /// </summary>
     public Func<SpawnedCsacUnit, int, int, int, int>? UnitMessageHandler { get; set; }
 
+    /// <summary>Type-80 focus ownership transitions from gHandleCameraOverrideMsg.</summary>
+    public Action<int, LiveEntity, uint>? CameraFocusMessage { get; set; }
+
     /// <summary>
     /// Optional terrain height sampler <c>(x, z) -&gt; groundY</c> used by spawned units.
     /// When null, falls back to the attached <see cref="MapObjectRegistry.GroundHeight"/> probed at
@@ -1474,6 +1579,32 @@ public sealed class CsacUnitSpawner
     }
 
     /// <summary>
+    /// Load a type-80 Cact through gLoadActorChunk.c:145-164 and gSpawnQueuedEntity:
+    /// message 2 runs before the entity is appended, without a targetable-spawn flag.
+    /// </summary>
+    public SpawnedCsacUnit? SpawnPlacedCameraOverride(EntityRecord record)
+    {
+        ArgumentNullException.ThrowIfNull(record);
+        if (record.Container != EntityContainer.Cact ||
+            EntityTypeDispatch.ResolveHandler(record.Type) != EntityHandlerKind.CameraOverride || _world is null)
+            return null;
+        var slot = new CsacSpawnerSlot(record, EntityHandlerKind.CameraOverride, 0, 0, 0, 0, 0);
+        var unit = new SpawnedCsacUnit(_nextRuntimeId++, slot, 0, UnitMessageHandler,
+            SampleGround, ResolvePathNetwork(record), Random.Next, QuerySurfaceHeight, _world,
+            HeightGrid, AnimationClips?.Invoke(slot.ModelId), AttackTable, AttackWorld, ProbeGround)
+        {
+            Model = ResolveModel?.Invoke(slot.ModelId),
+        };
+        unit.BindCameraFocus(CameraFocusMessage);
+        _world.SpawnBeforeAppend(unit, () =>
+        {
+            _registry?.QueueOrApplyEntityOccupancy(unit);
+            unit.HandleMessage(2, _world, null);
+        });
+        return unit;
+    }
+
+    /// <summary>
     /// Port of func_8006158C (gApplySpawnerCommandById) + func_800614BC
     /// (gApplyRegisteredSpawnerCommand): finds the first registered slot whose record Id matches
     /// <paramref name="recordId"/> and applies command 0x46 or 0x47.
@@ -1617,6 +1748,7 @@ public sealed class CsacUnitSpawner
         // gInitEntityBase (func_8002A5F4) binds the Cobj at entity +0x28; the tick then reads the
         // 3DBB records behind it for obj+0x5C (gUpdateHoverEnemy.c:384, gUpdateFallMotion.c:122).
         unit.Model = ResolveModel?.Invoke(slot.ModelId);
+        unit.BindCameraFocus(CameraFocusMessage);
         if (unit.RailMover is { } rail && unit.Model is { FrameBounds.Count: > 0 } model)
         {
             // gInitEntityBase (func_8002A5F4) binds the Cobj at entity +0x28.
@@ -1730,6 +1862,15 @@ public sealed class CsacUnitSpawner
                 carrierWorld.SpawnBeforeAppend(unit, () => SpawnType28Children(unit, carrierWorld));
                 unit.Flags |= LiveEntity.SpawnedUnitFlag;                 // 8004D4F8.c:59
                 _registry?.QueueOrApplyEntityOccupancy(unit);
+            }
+            else if (_world is { } cameraWorld && unit.Handler == EntityHandlerKind.CameraOverride)
+            {
+                cameraWorld.SpawnBeforeAppend(unit, () =>
+                {
+                    _registry?.QueueOrApplyEntityOccupancy(unit);
+                    unit.HandleMessage(2, cameraWorld, null);
+                });
+                unit.Flags |= LiveEntity.SpawnedUnitFlag;
             }
             else
             {

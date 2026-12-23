@@ -295,7 +295,7 @@ public sealed class RailPathMover
     }
 
     /// <summary>Port of <c>gUpdatePathMoverMotion</c> (<c>func_80050D14</c>, <c>80050D14.c:48-60</c>).</summary>
-    private int UpdatePathMoverMotion(
+    internal int UpdatePathMoverMotion(
         int dt,
         Func<int> nextRandom,
         Func<int, int, int, int>? querySurfaceHeight,
