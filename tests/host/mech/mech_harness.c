@@ -63,6 +63,9 @@ extern void func_800516A0(void *owner);
 extern s32 func_8005220C(void *self);
 extern u32 __real_func_80061CAC(void *a, void *b);
 extern void __real_func_80058378(void *object, s32 amount, s32 source);
+/* actor candidate producer (func_80062FB4 and callees) and the hover tick */
+extern void func_80062FB4(void);
+extern s32 func_80053A74(void *obj, s32 dt, s32 steps, u32 flags);
 
 /* retail globals, linked at (retail address - 0x70000000) */
 extern u8 D_RAM[];                 /* 0x10010000 == retail 0x80010000 */
@@ -76,6 +79,14 @@ extern u32 D_8009F7C0[];           /* gPadWords */
 extern s32 D_800A2950[];           /* gWorldClipRect */
 extern u8 D_800A8DC0[];            /* gPlayerCollisionCandidates */
 extern u8 *D_8009FA58[];           /* gPlayerEntities, two slots */
+extern s32 *D_8009F80C;            /* gMapGridHeader */
+extern u8 *D_8009F820;             /* gCellMap */
+extern void *D_8009F818, *D_8009F81C; /* the two views' draw lists */
+extern u8 D_8009F834[];            /* view window origins: z0 x0 z1 x1 */
+extern s32 D_800A2970[];           /* gCellClipRect, cell limits at [4]/[5] */
+extern s32 D_800A3190[];           /* gViewGroundAnchors */
+extern u32 D_800AB3B8[], D_800AB548[]; /* coverage blocks, 25 entries of 16 bytes */
+extern s32 D_800A8F90[];           /* active entity list: count, pad, items */
 
 void __main(void) {}
 
@@ -339,6 +350,8 @@ void func_8003BA50(void *object, s32 value) { (void)object; (void)value; }
 void *func_8004D664(s32 id) { (void)id; return 0; }
 void func_80069D68(void) { die("func_80069D68 (hit script) reached"); }
 extern u32 D_8009F9FC;
+/* The hover tick's looping engine sound: audio is not part of the vectors. */
+void func_800471C4(s32 id, void *obj) { (void)id; (void)obj; }
 /* Allocation / loader side calls (as in level_harness.c). */
 static u8 alloc_arena[0x4000];
 static int alloc_used;
@@ -587,7 +600,7 @@ static char gotname[MAXV][12];
 static int ngot;
 static const char *kinds[] = { "SQRT", "NORM", "NLEN", "LEN2", "SINCOS", "STICK", "PAD", "RAY",
                                "GROUND", "DELTA", "IMPULSE", "SURF", "FOOT", "ANIM", "WALK",
-                               "CONTACT", "HITMIRROR", "JUMP_INIT", "JUMP_STEP", "JUMP_RANDOM", 0 };
+                               "CONTACT", "HITMIRROR", "ACTOR", "GRID", "HOVER", "JUMP_INIT", "JUMP_STEP", "JUMP_RANDOM", 0 };
 static int per_kind[sizeof(kinds) / sizeof(kinds[0])];
 static int jump_active;
 
@@ -735,6 +748,154 @@ static void hitmirror_case(void)
     putn("s0", *(s32 *)(PC_E(0) + 0x8C));
     putn("s1", *(s32 *)(PC_E(1) + 0x8C));
 }
+/* func_8005220C with one player and one entry in gPlayerCollisionCandidates[0]: the actor brings its
+ * own instance coord (+0x28). part 1 = a model with bit 27 and one part box (func_80061CAC mode 3),
+ * part 0 = a model without it (mode 1, the player's zero proxy box against the actor's radius). The
+ * player's own radius +0x68 is pr, gFrameDelta is ft, stale 1 = the entry id no longer matches, cnt
+ * the bucket's count byte (every one of the eight entries names the same actor). */
+static void actor_case(void)
+{
+    u8 *e, *bucket = D_800A8DC0;
+    s16 *box;
+    int i;
+    if (named == 0) die("ACTOR needs named inputs");
+    pc_zero();
+    pc_setup(0, pc_in("sx", 0), pc_in("sy", 0), pc_in("sz", 0), 1760, 294, 25, 0, 0, 1, 0, 0, 100);
+    pc_setup(1, pc_in("sx", 0) + pc_in("dx", 0), pc_in("sy", 0) + pc_in("dy", 0),
+        pc_in("sz", 0) + pc_in("dz", 0), 0, 0, 0, 0, pc_in("rot", 0), 77, pc_in("dmg", 0), pc_in("fl", 0), 100);
+    PC_S(0)[0xC1] = 0;
+    *(s32 *)(PC_E(0) + 0x68) = pc_in("pr", 0);
+    e = PC_E(1);
+    *(s32 *)(e + 0x68) = pc_in("ar", 0);
+    *(s16 *)(e + 0x6C) = (s16)pc_in("ah", 0);
+    *(s16 *)(e + 0x6E) = (s16)pc_in("aw", 0);
+    if (!pc_in("part", 0)) *(u32 *)((u8 *)pc_model[1] + 0x0C) = 0x00010001u;
+    box = (s16 *)((u8 *)pc_shape[1] + 8);
+    for (i = 0; i < 8; i++) box[i] = 0;
+    box[3] = (s16)pc_in("ex", 0); box[4] = (s16)pc_in("ey", 0); box[5] = (s16)pc_in("ez", 0);
+    for (i = 0; i < 0x88; i++) bucket[i] = 0;
+    bucket[0] = (u8)pc_in("cnt", 1);
+    for (i = 0; i < 8; i++) {
+        *(s32 *)(bucket + 4 + i * 8) = pc_in("stale", 0) ? 78 : 77;
+        *(u8 **)(bucket + 8 + i * 8) = e;
+    }
+    session_w[0x5C / 4] = 0;
+    D_8009FA94 = (u8 *)session_w;
+    D_8009FA58[0] = PC_E(0);
+    D_8009FA58[1] = 0;
+    D_8009FA0C = 1;
+    D_8009FA8C[0] = D_8009FA8C[1] = 0;
+    D_8009F9FC = (u32)pc_in("ft", 1);
+    contact_mask = contact_hd = contact_hs = contact_shake = contact_tests = 0;
+    special[11] = func_8005220C(pc_ent[0]);
+    putn("ret", special[11]);
+    putn("mask", contact_mask);
+    putn("tests", contact_tests);
+    putn("hd", contact_hd);
+    putn("hs", contact_hs);
+    putn("ix", *(s32 *)(PC_S(0) + 0x150));
+    putn("iz", *(s32 *)(PC_S(0) + 0x158));
+    putn("wall", *(u8 *)(PC_E(0) + 0xB8));
+    for (i = 0; i < 0x88; i++) bucket[i] = 0;
+    D_8009F9FC = 1;
+}
+
+/* func_80062FB4 on a generated entity list: the unchanged clip rectangle, single/dual gather, bucket
+ * clear, sweep, pair traversals and func_800620D8. The layout comes from the case seed through the
+ * retail-independent generator below, which PlayerCollisionCandidateTests.GridCase repeats. Handlers
+ * answer message 10 with 0 when (id & 7) == 5 and record nothing else. */
+#define GRID_MAX 300
+static u32 grid_ent[GRID_MAX][0xB0 / 4];
+static u8 grid_map[0x4000];
+static void *grid_list0[256], *grid_list1[256];
+static u32 grid_seed;
+static s32 grid_next(s32 n) { grid_seed = grid_seed * 1103515245u + 12345u; return (s32)((grid_seed >> 16) & 0x7FFF) % n; }
+/* -spread/2 .. spread/2 in steps of spread >> 15 */
+static s32 grid_offset(s32 spread) { return ((grid_next(0x8000) * (spread >> 8)) >> 7) - spread / 2; }
+static s32 grid_callback(s32 msg, void *self, void *other, s32 arg)
+{
+    (void)other; (void)arg;
+    return msg == 10 && (*(s32 *)((u8 *)self + 8) & 7) == 5 ? 0 : 1;
+}
+static void grid_case(void)
+{
+    static const char *n0[8] = { "a0", "a1", "a2", "a3", "a4", "a5", "a6", "a7" };
+    static const char *n1[8] = { "b0", "b1", "b2", "b3", "b4", "b5", "b6", "b7" };
+    s32 header[8];
+    s32 *old_header = D_8009F80C;
+    s32 count = pc_in("n", 0), players = pc_in("pc", 1), spread = pc_in("spread", 0x18000);
+    s32 old4 = D_800A2970[4], old5 = D_800A2970[5];
+    int i, j;
+    if (named == 0 || count < 3 || count > GRID_MAX) die("GRID needs named inputs");
+    grid_seed = (u32)pc_in("seed", 1);
+    session_w[0x5C / 4] = (u32)pc_in("mode", 0);
+    D_8009FA94 = (u8 *)session_w;
+    D_8009FA0C = players;
+    for (i = 0; i < 8; i++) header[i] = 0;
+    header[6] = 2;
+    D_8009F80C = header;
+    D_800A2970[4] = 60; D_800A2970[5] = 60;
+    D_8009F820 = grid_map; D_8009F818 = grid_list0; D_8009F81C = grid_list1;
+    D_800A3190[0] = 0x108000 + grid_next(0x8000);
+    D_800A3190[1] = 0x108000 + grid_next(0x8000);
+    D_800A3190[2] = D_800A3190[0] + pc_in("vz", 0);
+    D_800A3190[3] = D_800A3190[1] + pc_in("vx", 0);
+    for (i = 0; i < 4; i++) D_8009F834[i] = (u8)((D_800A3190[i] >> 17) - 2);
+    for (i = 0; i < 25; i++) {
+        D_800AB3B8[i * 4] = D_800AB548[i * 4] = 0xFFFF;
+        if (pc_in("holes", 0)) {
+            D_800AB3B8[i * 4] = (u32)grid_next(0x8000) << 1;
+            D_800AB548[i * 4] = (u32)grid_next(0x8000) << 1;
+        }
+    }
+    for (i = 0; i < 2 * 0x44; i++) D_800A8DC0[i] = 0xEE;
+    j = grid_next(count - 1);
+    for (i = 0; i < count; i++) {
+        u32 *e = grid_ent[i];
+        int k, slot = i == j ? 0 : i == j + 1 && players == 2 ? 1 : -1;
+        for (k = 0; k < 0xB0 / 4; k++) e[k] = 0;
+        e[1] = (u32)grid_callback;
+        e[2] = (u32)(i + 1);
+        *(s16 *)((u8 *)e + 0x90) = 0x7F00;
+        if (slot >= 0) {
+            static u8 info[2][0xC4];
+            info[slot][0xC1] = (u8)slot;
+            *((u8 *)e + 0x16) = 1;
+            e[0x24 / 4] = 0x40000308u;
+            e[0xAC / 4] = (u32)info[slot];
+            e[0x5C / 4] = (u32)(D_800A3190[slot * 2 + 1] + grid_next(0x4000));
+            e[0x60 / 4] = 0;
+            e[0x64 / 4] = (u32)(D_800A3190[slot * 2] + grid_next(0x4000));
+            e[0x68 / 4] = 1760;
+        } else {
+            static const u32 bits[8] = { 0x40, 0x40, 0x40, 0x800040, 0x140, 0x44, 0x2000, 0x200 };
+            s32 view = players == 2 ? grid_next(2) : 0;
+            *((u8 *)e + 0x16) = 11;
+            e[0x24 / 4] = bits[grid_next(8)];
+            e[0x5C / 4] = (u32)(D_800A3190[view * 2 + 1] + grid_offset(spread));
+            e[0x60 / 4] = (u32)(grid_next(0x2000) - 0x1000);
+            e[0x64 / 4] = (u32)(D_800A3190[view * 2] + grid_offset(spread));
+            e[0x68 / 4] = (u32)grid_next(pc_in("rad", 0x1000));
+            if (grid_next(16) == 0) e[2] = 0;
+        }
+        D_800A8F90[2 + i] = (s32)e;
+    }
+    D_800A8F90[0] = count;
+    func_80062FB4();
+    for (i = 0; i < 4; i++) {
+        static const char *rect[4] = { "rx", "ry", "rw", "rh" };
+        putn(rect[i], D_800A2970[i]);
+    }
+    putn("c0", D_800A8DC0[0]);
+    for (i = 0; i < 8; i++) putn(n0[i], i < D_800A8DC0[0] ? *(s32 *)(D_800A8DC0 + 4 + i * 8) : 0);
+    putn("c1", D_800A8DC0[0x44]);
+    for (i = 0; i < 8; i++) putn(n1[i], i < D_800A8DC0[0x44] ? *(s32 *)(D_800A8DC0 + 0x48 + i * 8) : 0);
+    for (i = 0; i < 2 * 0x44; i++) D_800A8DC0[i] = 0;
+    D_800A8F90[0] = 0;
+    D_8009F80C = old_header;
+    D_800A2970[4] = old4; D_800A2970[5] = old5;
+    D_8009FA0C = 1;
+}
 static void put_all_fields(void)
 {
     int i, j;
@@ -841,6 +1002,20 @@ static void run_case(const char *kind)
         contact_case();
     } else if (named && streq(kind, "HITMIRROR")) {
         hitmirror_case();
+    } else if (named && streq(kind, "ACTOR")) {
+        actor_case();
+    } else if (named && streq(kind, "GRID")) {
+        grid_case();
+    } else if (named && streq(kind, "HOVER")) {
+        /* func_80053A74(self, a0 gFrameDelta, steps, flags); a1 = bank (state +0xC2), a2 = idle
+         * throttle (state +0xDC), both returned in o0/o1 */
+        apply_named_inputs();
+        *(s16 *)(SUB + 0xC2) = (s16)special[27];
+        *(s16 *)(SUB + 0xDC) = (s16)special[28];
+        special[11] = func_80053A74(SELF, special[26], special[2], (u32)special[1]);
+        special[30] = *(s16 *)(SUB + 0xC2);
+        special[31] = *(s16 *)(SUB + 0xDC);
+        put_all_fields();
     } else if (named && streq(kind, "SURF")) {
         apply_named_inputs();
         func_80053188(SELF, (u32)special[26]);

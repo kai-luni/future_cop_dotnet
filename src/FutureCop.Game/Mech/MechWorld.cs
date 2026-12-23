@@ -13,6 +13,12 @@ public readonly record struct MechMessage(int Code, int Id, int Value, int Kind)
 public readonly record struct MechEntityWords(int Id, int Word1A, int Flags);
 
 /// <summary>
+/// A candidate of D_800A8DC0 as func_8005220C:128-133 dereferences it: the live header words and the
+/// entity's own instance coord (obj + 0x28).
+/// </summary>
+public readonly record struct MechContactTarget(MechEntityWords Words, CollisionCoord Coord);
+
+/// <summary>
 /// Retail PRNG: func_800197A8 gSeedPrng (LCG func_80019720 fills D_800A0480) and the additive
 /// lagged-Fibonacci draw func_80019668.
 /// </summary>
@@ -71,10 +77,24 @@ public sealed class MechWorld
     public LevelMap Map { get; }
     /// <summary>
     /// D_8009FA0C. 1 selects the solo frame, 2 the split frame of gRunSessionFrame. With 2 the
-    /// ticks run the rival branch of func_8005220C (see <see cref="MechContact"/>); the actor
-    /// candidate list D_800A8DC0 stays empty, so only the rival pair can report a contact.
+    /// ticks run the rival branch of func_8005220C (see <see cref="MechContact"/>) after the actor
+    /// candidates of <see cref="Candidates"/>.
     /// </summary>
     public int Players { get; set; } = 1;
+
+    /// <summary>D_8009F9FC gFrameDelta: the clock delta of the frame that runs the tick.</summary>
+    public int FrameDelta { get; set; }
+
+    /// <summary>
+    /// D_800A8DC0: the actor candidates the region pass of the previous frame recorded per player.
+    /// </summary>
+    public PlayerCollisionCandidates Candidates { get; } = new();
+
+    /// <summary>
+    /// The live words and coord behind a candidate's entity pointer, or null when the entity has no
+    /// instance any more. Bound by the scene, which owns the poses.
+    /// </summary>
+    public Func<LiveEntity, MechContactTarget?>? ContactTarget { get; set; }
 
     /// <summary>
     /// D_8009FA58[1 - playerIndex]: the other player's body, or null outside a two-player session.
@@ -86,7 +106,7 @@ public sealed class MechWorld
     /// <summary>obj + 0x08/+0x1A/+0x24 of a player entity (<see cref="MechEntityWords"/>).</summary>
     public Func<MechBody, MechEntityWords>? EntityWords { get; set; }
 
-    /// <summary>func_80058378 gApplyPlayerHitDamage(target, amount, source) of the rival contact.</summary>
+    /// <summary>func_80058378 gApplyPlayerHitDamage(target, amount, source) of a player contact.</summary>
     public Action<MechBody, int, int>? PlayerHit { get; set; }
     /// <summary>gGameSession + 0x08 / + 0x98 per player side (fall-damage divisor, attribute-1 rescue).</summary>
     public int[] SessionMode { get; } = new int[2];

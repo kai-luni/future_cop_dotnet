@@ -103,16 +103,23 @@ public sealed class CollisionCellGrid
     private bool Insert(LiveEntity entity, bool coverageHit)
     {
         ArgumentNullException.ThrowIfNull(entity);
+        // Port assumption: retail objects always carry the +0x5C/+0x64 words; the port's null
+        // PairCoord marks an entity that takes no part in pair collisions, so it cannot be placed.
+        return entity.PairCoord is { } coord && Insert(entity, coord, coverageHit);
+    }
+
+    /// <summary>
+    /// The grid step for an entry whose obj+0x5C words the caller resolved: the player entities keep
+    /// theirs on the walker body, not on <see cref="LiveEntity.PairCoord"/>.
+    /// </summary>
+    internal bool Insert(LiveEntity entity, in CollisionCoord coord, bool coverageHit)
+    {
         if (entity.RuntimeId <= 0) return false;                        // :99 (dual :128)
         if ((entity.Flags & 4) != 0) return false;                     // :136 (dual :257)
         if (!coverageHit && (entity.Flags & 0x100) == 0) return false; // :137-143 (dual :258)
-        // Port assumption: retail objects always carry the +0x5C/+0x64 words; the port's null
-        // PairCoord marks an entity that takes no part in pair collisions, so it cannot be placed.
-        var coord = entity.PairCoord;
-        if (coord is null) return false;
-        int col = (coord.Value.Z >> 15) - X;   // :138,140  C: col = (x >> 15) - bx, x = obj+0x64
+        int col = (coord.Z >> 15) - X;         // :138,140  C: col = (x >> 15) - bx, x = obj+0x64
         if (col < 0 || col >= Width) return false;                      // :144 (dual :263)
-        int row = (coord.Value.X >> 15) - Z;   // :145      C: row = (z >> 15) - bz, z = obj+0x5C
+        int row = (coord.X >> 15) - Z;         // :145      C: row = (z >> 15) - bz, z = obj+0x5C
         if (row < 0 || row >= Height) return false;                     // :146 (dual :269)
         int index = col + row * Width;         // :150 (dual :270)
         int old = _cellMap[index];             // :152 (dual :272)
@@ -228,12 +235,44 @@ public static class CollisionGridPairs
     }
 
     /// <summary>
+    /// func_80062614 (gSweepCollisionGridPairs.c:47-122): every nonempty cell in row order pairs its
+    /// own list, then the right, below and below-right neighbours and last the below-left one. The
+    /// first column has no below-left, the last column neither right nor below-right, and the last row
+    /// only the right neighbour.
+    /// </summary>
+    public static void SweepCollisionGridPairs(CollisionCellGrid grid, EntityWorld world, CollisionPairTest pairTest)
+    {
+        ArgumentNullException.ThrowIfNull(grid);
+        for (int row = 0; row < grid.Height; row++)
+        {
+            bool below = row + 1 < grid.Height;
+            for (int column = 0; column < grid.Width; column++)
+            {
+                if (grid.CellHead(column, row) is not { } node) continue;
+                bool right = column + 1 < grid.Width;
+                ProcessCellCollisionPairs(node, world, pairTest);
+                if (right) Adjacent(node, column + 1, row);              // :76, :89, :116
+                if (!below) continue;
+                Adjacent(node, column, row + 1);                         // :77, :90, :102
+                if (right) Adjacent(node, column + 1, row + 1);          // :78, :91
+                if (column > 0) Adjacent(node, column - 1, row + 1);     // :92, :103
+            }
+        }
+
+        void Adjacent(CollisionGridNode node, int column, int row)
+        {
+            if (grid.CellHead(column, row) is { } other)
+                ProcessAdjacentCellCollisionPairs(node, other, world, pairTest);
+        }
+    }
+
+    /// <summary>
     /// The production func_800620D8 adapter (gTestEntityPairCollision.c:35-108) as the port models
     /// it: the :75 flag gate, the :91-96 narrow phase through <see cref="EntityPairCollision"/>
     /// (no math duplicated here) and the :98-100 message-11 exchange, which the port delivers with
     /// the partner as the message data, as <see cref="LiveEntity.ApplyBaseDamage"/> reads it.
-    /// The :76-90 player-candidate bucket (D_800A8DC0) and the :101-105 closest/distance update
-    /// are not modelled - no ported subsystem owns those words yet.
+    /// The :76-90 player-candidate append belongs to <see cref="PlayerCollisionCandidates"/>. The
+    /// :101-105 closest/distance update is not modelled - no ported subsystem owns those words yet.
     /// </summary>
     public static void TestEntityPairCollision(EntityWorld world, LiveEntity a, LiveEntity b, uint combinedFlags)
     {
