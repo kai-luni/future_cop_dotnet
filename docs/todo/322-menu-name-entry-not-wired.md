@@ -149,6 +149,7 @@ Landed on `task/1224-322b` (one commit, not pushed):
 
 ## Open
 
+- **Round-8 parity addition (audit base `8e01ee034052e67ad08fae648d2911ea24845d9c`):** when implementing the save-to-card copy below, also port `gEncodeProfileNameGlyphs` (`func_800822CC`, `src/game/boot-frontend/gEncodeProfileNameGlyphs.c:32-47`) and transfer `tests/host/leaf_queue_r8_harness.c:919`. It clears 0x40 bytes at save-image `+4` and writes one mapped s16 glyph per source byte; this is distinct from `NameEntryGlyphs.Encode`. Preserve the C extent behavior and escalate unsafe overlong input rather than inventing different retail semantics. The card directory slot scan is tracked separately in todo 340 and should share the same production card adapter.
 - No ported consumer beyond the loadout panel yet: the profile slot widget name reader
   (`gHandleProfileSlotWidget.c:271`), the vehicle schematic header
   (`gDrawVehicleSchematic.c:119`), HUD/results and the save-to-card copy
