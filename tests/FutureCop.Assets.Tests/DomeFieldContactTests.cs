@@ -228,16 +228,48 @@ public sealed class DomeFieldContactTests
         Assert.True(best >= 8, $"only {best} of the twelve lobe arcs reached the draw queue");
     }
 
+    [ConftFact]
+    public void ShippedDomeLobeArcDrainsOnListPassesAndUnlinksAfterItsBlackFrame()
+    {
+        var scene = NewScene(out var weapons, out _);
+        weapons.Equip(new byte[] { 0x05, 1, 0 });
+        scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, WeaponInput.PrimaryMask, AnalogPad.Digital);
+        Assert.True(weapons.DomeActive);
+        scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital);
+        var arcs = weapons.BeamPrimitives.OfType<RibbonBeam>()
+            .Where(a => a.Params == BeamGeometry.LobeArcParams).ToArray();
+        Assert.Equal(12, arcs.Length);
+        var arc = arcs[0];
+        // gSpawnLobeArc.c:108 -> gCreateRibbonBeam.c:142-152 ->
+        // gStepBeamNode.c:118-120: (0x180 * 5) >> 8 = 7 and (0x200 * 5) >> 8 = 10.
+        // Creation is activated by the same frame's list pass (gRunEntityWorldTick.c:75,103).
+        var colours = new (byte R, byte G, byte B)[]
+        {
+            (48, 48, 64), (41, 41, 54), (34, 34, 44), (27, 27, 34),
+            (20, 20, 24), (13, 13, 14), (6, 6, 4), (0, 0, 0),
+        };
+        for (int frame = 0; frame < colours.Length; frame++)
+        {
+            if (frame != 0)
+                scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital);
+            Assert.Contains(weapons.BeamPrimitives, p => ReferenceEquals(p, arc));
+            Assert.Equal(colours[frame], arc.EntryColour);
+            Assert.Equal(colours[frame], (arc.DrawParams.R, arc.DrawParams.G, arc.DrawParams.B));
+            Assert.Equal(frame == 7, arc.Retiring);
+        }
+        scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital);
+        Assert.DoesNotContain(weapons.BeamPrimitives, p => ReferenceEquals(p, arc));
+    }
+
     /// <summary>
     /// The schedule of gSpawnLobeArc.c:55-58 and the life of the node it creates. A lobe steps only
     /// once <c>D_8009FAA4</c> has passed its own word, which then becomes
     /// <c>D_8009FAA4 + (rand &amp; 0x7F) + 0x3F</c>: 63..190 ticks, i.e. 13..38 of the port's
-    /// five-tick frames. The node is drawn on its creation frame and on the two passes that follow
-    /// (gTickBeamNodeList.c:59-77: one pass sets the 0x800 bit, the next steps and retires it, the
-    /// third unlinks it).
+    /// five-tick frames. The creation pass activates the node, seven colour-drain passes leave it
+    /// black and mark it for retirement, and the following pass unlinks it (gTickBeamNodeList.c:58-73).
     /// </summary>
     [ConftFact]
-    public void DomeLobeArcsKeepTheirScheduleAndTheirThreeFrameLife()
+    public void DomeLobeArcsKeepTheirScheduleAndTheirColourDrainedLife()
     {
         var scene = NewScene(out var weapons, out _);
         weapons.Equip(new byte[] { 0x05, 1, 0 });
@@ -259,8 +291,8 @@ public sealed class DomeFieldContactTests
         Assert.True(spans.Count >= 24, $"only {spans.Count} lobe ribbons were created");
         foreach (var span in spans.Values)
         {
-            Assert.InRange(span.Last - span.First, 0, 2);    // never more than three draws
-            if (span.First <= 40) Assert.Equal(2, span.Last - span.First);
+            Assert.InRange(span.Last - span.First, 0, 7);
+            if (span.First <= 35) Assert.Equal(7, span.Last - span.First);
         }
     }
 
@@ -367,6 +399,11 @@ public sealed class DomeFieldContactTests
             Assert.Equal(lobeTip, sprite.Start);
         }
         Assert.True(block.Radius > 0);
+        // The same list also contains the armed sprite (:372-374, arg10 = -0x3000).
+        // Preserve the constructor's velocity buffer and integrate it on later list passes.
+        var spriteNode = sprites[0];
+        var initialPoints = spriteNode.Rings.ToArray();
+        var velocities = Assert.IsType<(short X, short Y, short Z)[]>(spriteNode.Velocities);
         // The later candidates of the frame get none: the twelve armed bits are spent.
         Assert.DoesNotContain(sprites, arc =>
             arc.End == (second.Coord!.Value.X, second.Coord.Value.Y, second.Coord.Value.Z)
@@ -377,6 +414,17 @@ public sealed class DomeFieldContactTests
         for (int f = 0; f < 40; f++)
         {
             scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital);
+            if (f == 0)
+            {
+                Assert.Contains(weapons.BeamPrimitives, p => ReferenceEquals(p, spriteNode));
+                Assert.Equal(((byte)113, (byte)113, (byte)226), spriteNode.EntryColour);
+                Assert.Equal(initialPoints[0], spriteNode.Rings[0]);
+                Assert.Equal(initialPoints[^1], spriteNode.Rings[^1]);
+                for (int j = 1; j < initialPoints.Length - 1; j++)
+                    Assert.Equal((initialPoints[j].X + ((velocities[j].X * 5) >> 3),
+                        initialPoints[j].Y + ((velocities[j].Y * 5) >> 3),
+                        initialPoints[j].Z + ((velocities[j].Z * 5) >> 3)), spriteNode.Rings[j]);
+            }
             perFrame = Math.Max(perFrame, weapons.BeamPrimitives.OfType<RibbonBeam>()
                 .Count(arc => arc.Params == BeamGeometry.ArmedLobeParams));
             if (hitFrame < 0 && front.Hits.Count > 0) hitFrame = f;
