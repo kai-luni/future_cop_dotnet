@@ -1,4 +1,9 @@
-Status: OPEN — pkg 1226 delivered (pkg/1226; task/1226-167: VAGM repositioned read); the Open items below stay open.
+Status: OPEN — pkg 1227 delivered (Crime War portrait playback regression test; pkg 1227; task/1227-167 331a477, merge a9c0c96); the Open items below stay open.
+
+## Status (pkg 1227)
+
+Delivered on `task/1227-167` (commit `331a477`, merge `a9c0c96`): Crime War portrait playback
+regression test.
 
 ## Status (2026-12-21, base cd239d69c22711c6c4d7119d9b3da73d3b042e10, task/1225-167)
 

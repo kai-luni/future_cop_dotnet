@@ -1,3 +1,10 @@
+Status: OPEN — pkg 1227 delivered (module-read ring scheduler, full scheduler scope; pkg 1227; task/1227-337b 0f0aebb, merge 1a23302); the Acceptance items not named above stay open.
+
+## Status (pkg 1227)
+
+Delivered on `task/1227-337b` (commit `0f0aebb`, merge `1a23302`): module-read ring scheduler (full
+scheduler scope). Any Task or Acceptance item not named above stays open.
+
 ## Problem
 
 Portrait/module playback loads data through a host-specific whole-read path. Retail's reusable-buffer rings, asynchronous read scheduling and completed-asset pop are not represented, leaving queue timing and ownership behavior untested in the port.

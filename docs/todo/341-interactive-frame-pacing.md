@@ -1,3 +1,10 @@
+Status: OPEN — pkg 1227 delivered (gWaitForInteractiveFrameTicks pacing boundary; pkg 1227; task/1227-341b 3ccebf5, merge ea3ac06); the Acceptance items not named above stay open.
+
+## Status (pkg 1227)
+
+Delivered on `task/1227-341b` (commit `3ccebf5`, merge `ea3ac06`): `gWaitForInteractiveFrameTicks`
+pacing boundary. Any Task or Acceptance item not named above stays open.
+
 ## Problem
 
 The host advances frames with its own clock, but retail's interactive-loop pacing function is absent. Its repeated input poll, five-tick wait, full current-tick publication and capped delta are not pinned in the port.

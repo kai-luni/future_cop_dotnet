@@ -1,3 +1,15 @@
+Status: OPEN — pkg 1227 delivered (ProfileCardAdapter.cs memory-card directory slot lookup with 114 lines of tests; pkg 1227; task/1227-340b b1e540f, merge c8085fd); the Acceptance items not named above stay open.
+
+## Status (pkg 1227)
+
+Delivered on `task/1227-340b` (commit `b1e540f`, merge `c8085fd`): `ProfileCardAdapter.cs` —
+memory-card directory slot lookup (`gFindCardFileSlot.c:45-67`, `func_80020C90`), 114 lines of
+tests.
+
+Residual: the port has no save-profile UI/writer (`gSaveSelectedProfileToCard` path), so the adapter
+is not reachable from a production save flow yet. Any Task or Acceptance item not named above stays
+open.
+
 ## Problem
 
 The save/profile path lacks retail's memory-card directory slot scan. Name entry and profile-image glyph encoding are owned by todo 322; this entry covers only the card directory boundary.

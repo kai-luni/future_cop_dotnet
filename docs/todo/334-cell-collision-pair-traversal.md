@@ -1,3 +1,11 @@
+Status: OPEN — pkg 1227 delivered (CollisionGridPairs.cs cell collision pair traversals with traversal-boundary vectors, 20 tests, 12 mutation arms; pkg 1227; task/1227-334b e9287db, merge 13f0eb8); the Acceptance items not named above stay open.
+
+## Status (pkg 1227)
+
+Delivered on `task/1227-334b` (commit `e9287db`, merge `13f0eb8`): `CollisionGridPairs.cs` — cell
+collision pair traversals with traversal-boundary vectors; 20 tests, 12 mutation arms. Any Task or
+Acceptance item not named above stays open.
+
 ## Problem
 
 The round-8 C tests pin both collision-list traversals, but the .NET port only has selected pair/contact paths. Same-cell unordered pairs and adjacent-cell Cartesian pairs are not reproduced as production traversals.

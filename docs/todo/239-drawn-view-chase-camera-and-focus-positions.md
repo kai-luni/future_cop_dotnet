@@ -1,4 +1,14 @@
-Status: OPEN — pkg 1225 delivered (pkg/1225; task/1225-239); the Open items below stay open.
+Status: OPEN — pkg 1227 delivered (comment-only correction of the camera-override census and the drawn-yaw/focus/eye-focus state; pkg 1227; task/1227-239 85f59ac, merge de9dda1); the Open items below stay open.
+
+## Status (pkg 1227)
+
+Delivered on `task/1227-239` (commit `85f59ac`, merge `de9dda1`): comment-only correction of the
+camera-override census and the drawn-yaw/focus/eye-focus state that base already had. It refutes
+"never set" for `D_8009F9A0`: `$gp = 0x8009F214` (set at `0x8009659C`), `0x78C($gp) == 0x8009F9A0`,
+take `sw $s0, 0x78C($gp)` at `0x80039D7C`, drops `sw $zero` at `0x80039E38` and `0x80039E54` inside
+`func_80039C58`, the type-80 (`0x50`) entity handler reached from `func_8002AE54` via
+`jtbl_80010E6C` entry `0x4F` (word `0x80010FA8`) -> `0x8002AE80`. gp-relative operands are
+unannotated by the disassembler.
 
 ## Problem
 

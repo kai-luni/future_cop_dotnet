@@ -1,4 +1,14 @@
-Status: OPEN — pkg 1226 delivered (pkg/1226; task/1226-127: rival-player projectile contact and PlayerUnit lock motion); the Open items below stay open.
+Status: OPEN — pkg 1227 delivered (PlayerProjectileContactTests extended to actions 3 and 0x12 from both players through the production split-frame shot path, exactly 25 health lost; pkg 1227; task/1227-127 58749e6, merge b60c0eb); the Open items below stay open.
+
+## Status (pkg 1227)
+
+Delivered on `task/1227-127` (commit `58749e6`, merge `b60c0eb`):
+`tests/FutureCop.Assets.Tests/PlayerProjectileContactTests.cs` was extended to cover actions `3` and
+`0x12` from both players through the production split-frame shot path (exactly 25 health lost). No
+production change: the lead solver is only called for action 2 (`gWeaponFireDispatch.c:198-209`);
+the other listed actions use the lock line. Mutation of the damage word fails all four contact rows.
+
+Residual: visible-hit playtest and hover-lock reachability unverified.
 
 ## Problem
 

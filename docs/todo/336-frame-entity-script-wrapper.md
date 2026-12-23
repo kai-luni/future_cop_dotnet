@@ -1,3 +1,10 @@
+Status: OPEN — pkg 1227 delivered (frame entity script wrapper; pkg 1227; task/1227-336, merge 0c92339); the Acceptance items not named above stay open.
+
+## Status (pkg 1227)
+
+Delivered on `task/1227-336` (merge `0c92339`): frame entity script wrapper. Any Task or Acceptance
+item not named above stays open.
+
 ## Problem
 
 The port executes RPNS scripts for several explicit events, but the per-frame `gRunEntityScript` wrapper and its cull-path call are not reproduced. That wrapper has distinct null/empty-script and health-argument behavior.

@@ -1,4 +1,10 @@
-Status: OPEN — pkg 1226 delivered the kind-0x59 child-spawn work (pkg/1226; task/1226-313 kind-0x59 child re-spawn, task/1226-313b factory/anchor/linked spawn in the production scene, task/1226-313d `aef6d89` closing the round-2 delivery review: immediate-child consumption with `gSpawnObjectFromTable.c:501-502` on rejection, timed kind-0x5A fracture/debris child from player retirement, placement resolved before the distance gate and reused, selectable-producer regression with link-sensitive cases). Still open: timed child spawns for parent kinds other than 0x59 (for example 06(57)→07(5C) in the player column 3 chain), the burst and bone-piece 0x5A variants, faction/entity-slot bank-0 effects, and a playtest. The remaining Open items below stay open.
+Status: OPEN — pkg 1227 delivered an explicitly partial scope (debris fragment free-list allocation and release; pkg 1227; task/1227-313, merge ee0a543); the Open items below stay open.
+
+## Status (pkg 1227)
+
+Delivered on `task/1227-313` (merge `ee0a543`): explicitly partial — debris fragment free-list
+allocation and release only. The residual list is otherwise unchanged from the prior Status blocks,
+and the Open items below stay open.
 
 ## Problem
 
