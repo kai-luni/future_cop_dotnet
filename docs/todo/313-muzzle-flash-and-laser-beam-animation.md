@@ -401,6 +401,22 @@ made on that exact state):
   example `06(57)→07(5C)` in the player column 3 chain), the burst and bone-piece `0x5A` variants,
   `gSpawnEntitySlotTypes` bank-0 effects (still occupancy only), unlit fragment shading, and a
   playtest.
+- **Round-3 review residuals (`a71d9eb`, APPROVE; all pre-existing at the base):**
+  (1) the detached companion copy of a retired owner is never drawn: retail draws it on ticks
+  1-30 (`gSyncAttachedNodes.c:118-126`, `gDrawNodeListModels.c:72-89`) while the port shows
+  nothing until the fragments appear at tick 31 (`SpawnAnchorNode.cs` models the copy but nothing
+  submits it; `LevelScene.cs:3615-3617,5527-5529` overstate "retail hides the corpse" for the
+  entity's own submit only); (2) the spawn camera shake of `gSpawnObjectFromTable.c:388-406`
+  (record flags `0x2010`) has no counterpart at `SpawnTableFactory.cs:634-646`; (3) muzzle
+  chains omit the shot model's centre offset of `gBuildNodePlacement.c:264-304` because
+  `LevelWeapons.cs:2541-2543` passes no `SpawnAnchorNode` (MG dome `0x51` and glow `0x52` sit
+  about 65 model units off; the glow offset is old, the dome placement is newly visible);
+  (4) fracture launch speed range and gravity sign in `MeshFractureEntity.cs:109` are correct
+  but unpinned (mutations I and L survived; vectors in
+  `~/.hermes/cache/scratch/pkg1226/leaf-313-review/oracle/v3.json`); (5) the player's column 3
+  death dome is never drawn because `LevelEnemyFire.cs:446` and `LevelSceneEnemyVisuals.cs:217`
+  look up bank 0 for a bank-1 request. Also unverified: whether any test pins the first tick of
+  an immediate dome (mutation E survived).
 - **Projectile impact spawn for non-contact retirements:** `LevelScene.DeliverShotContacts`
   and `OnRetireFootprint` cover entity contact, but `LevelWeapons.AdvanceKind15` and
   `AdvanceShots` (`src/FutureCop.View/LevelWeapons.cs:1642-1769,2167-2174`) remove shots without
