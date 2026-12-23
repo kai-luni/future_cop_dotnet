@@ -657,7 +657,18 @@ public sealed class ChaseCameraState
         return r <= 0x8FFF ? 0x9000 : r;
     }
 
-    private static int EaseAngleShortest(int current, int target, int steps)
+    /// <summary>
+    /// <c>gEaseAngleShortest</c> (<c>func_8005605C</c>,
+    /// <c>src/game/gpu-2d-hud/gEaseAngleShortest.c:49-83</c>): folds both angles to signed
+    /// <c>-0x800..0x7FF</c>, shifts <paramref name="current"/> by <c>+/-0x1000</c> when the absolute
+    /// signed gap is <c>&gt;= 0x800</c> (exactly half a turn included), applies
+    /// <c>current = (current * 31 + target) / 32</c> <paramref name="steps"/> times, then breaks an
+    /// integer-rounding stall with a linear step of at most <c>|difference|</c> capped by
+    /// <paramref name="steps"/>. The result is returned signed-folded, not re-masked. Called before
+    /// the rate limits at <c>gUpdateChaseCamera.c:438-450</c>. Internal only to pin the arithmetic
+    /// from tests.
+    /// </summary>
+    internal static int EaseAngleShortest(int current, int target, int steps)
     {
         current &= 0xFFF;
         if (current >= 0x800) current -= 0x1000;
