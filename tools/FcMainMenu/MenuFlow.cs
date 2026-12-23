@@ -5,6 +5,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using FutureCop.Assets;
+using FutureCop.Game;
 using FutureCop.Game.Mech;
 using FutureCop.View;
 
@@ -205,6 +206,38 @@ public sealed class MenuFlow
     /// this from each wait (<see cref="FrameTickMovieClock"/>).
     /// </summary>
     public void AdvanceMovieWaitFrame() => FrameTickCounter += FrameTickStep;
+
+    // ---- interactive-loop frame pacing (func_80027E68, gWaitForInteractiveFrameTicks.c:37-55) ----
+
+    private InteractiveFramePacing? _framePacing;
+
+    /// <summary>
+    /// Wires the retail interactive-loop pacing boundary (gWaitForInteractiveFrameTicks,
+    /// func_80027E68, gWaitForInteractiveFrameTicks.c:37-55) into the host loop with the host's
+    /// game-clock reader and mapped-pad poll. The desktop host waits every frame through
+    /// <see cref="WaitForInteractiveFrameTicks"/> (tools/FcMainMenu/Program.cs); the TV host runs
+    /// one <see cref="PollInteractiveFrameTick"/> per NUI timer tick
+    /// (tools/FcMainMenu.Tizen/TvLevelControl.cs), the timer repeating the poll that retail's
+    /// do-while repeats internally.
+    /// </summary>
+    public void UseInteractiveFramePacing(Func<int> gameClock, Action pollMappedPads) =>
+        _framePacing = new InteractiveFramePacing(gameClock, pollMappedPads);
+
+    /// <summary>The wired pacing boundary; null until <see cref="UseInteractiveFramePacing"/> ran.</summary>
+    public InteractiveFramePacing? FramePacing => _framePacing;
+
+    /// <summary>
+    /// One whole gWaitForInteractiveFrameTicks wait of the interactive screen loop: polls the
+    /// mapped pads until five ticks passed since the base, publishing the frame time on every
+    /// poll and capping only the stored delta. Returns 0 when no boundary is wired.
+    /// </summary>
+    public int WaitForInteractiveFrameTicks() => _framePacing?.WaitForInteractiveFrameTicks() ?? 0;
+
+    /// <summary>
+    /// One poll iteration of the pacing boundary for timer-driven hosts; false when the wait did
+    /// not complete on this poll or no boundary is wired.
+    /// </summary>
+    public bool PollInteractiveFrameTick() => _framePacing?.PollInteractiveFrameTick() ?? false;
 
     /// <summary>
     /// D_8009F870: the front-end idle deadline. Retail resets it to the frame counter + 9000 on a

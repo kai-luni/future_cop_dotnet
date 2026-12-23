@@ -109,24 +109,38 @@ flow.WeaponSoundTriggered += ev => levelAudio?.HandleWeaponSound(ev);
 // The level mixer gets no LevelTicksAdvanced step: LevelScene (SfxMixer above) runs func_800462D0
 // once per frame itself (gRunGameFrameLoop.c:172); a second step doubles timers and priority decay.
 Console.WriteLine("Arrows: navigate / move and turn in the level; Space: jump; Tab: camera; Enter: accept; Escape: back; Q: quit.");
-// The loop holds a 60 Hz frame budget instead of sleeping a fixed 16 ms after the work: that sleep
-// used to add its full length to the render time (a 10-12 ms level frame became a 28 ms frame, i.e.
-// 36 fps). FC_FRAME_LOG=<file> writes one CSV line per frame so pacing is measured, not guessed.
-const double TargetFrameMs = 1000.0 / 60.0;
+// FC_FRAME_LOG=<file> writes one CSV line per frame so pacing is measured, not guessed.
 MenuFlow.Profile = Environment.GetEnvironmentVariable("FC_FRAME_LOG") is { Length: > 0 };
 using var frameLog = MenuFlow.Profile
     ? new StreamWriter(Environment.GetEnvironmentVariable("FC_FRAME_LOG")!) { AutoFlush = false }
     : null;
 frameLog?.WriteLine("frame,period_ms,draw_ms,render_ms,present_ms,level_ms,hud_ms,blit_ms,alloc_lvl_kb,alloc_hud_kb,alloc_blit_kb,packets,cells,alloc_mb,gc0,gc2,scene");
+// The frame wait is retail's interactive-loop pacing function gWaitForInteractiveFrameTicks
+// (func_80027E68, gWaitForInteractiveFrameTicks.c:37-55) instead of a fixed sleep budget: it polls
+// the input until the game clock advanced five ticks since the base, publishes gFrameTime on every
+// poll and caps only the stored delta at 0x12C. The host clock is the Stopwatch projected onto the
+// retail 300 ticks/s clock (RetailClock.TicksPerSecond, one tick is a 1/300 s unit); the
+// mapped-pad poll is the X11 event pump, which dispatches the keys the way gUpdateMappedPadWords
+// refreshes gPadWords. The 1 ms yield between polls is a host adaptation (the PS1 polls
+// back-to-back on hardware); the poll mechanics are the retail ones. Five ticks at 300 ticks/s is
+// the same 60 Hz frame budget the fixed sleep used to hold.
+long pacingEpoch = Stopwatch.GetTimestamp();
+bool windowClosed = false;
+flow.UseInteractiveFramePacing(
+    () => (int)(long)(Stopwatch.GetElapsedTime(pacingEpoch).TotalSeconds * RetailClock.TicksPerSecond),
+    () => { if (!window.Pump(flow)) windowClosed = true; Thread.Sleep(1); });
 long frameIndex = 0;
 long lastFrame = Stopwatch.GetTimestamp();
 long previousFrameStart = lastFrame;
+// The scene identity the entry-frame guard compares against, captured before the pacing wait: the
+// wait's input poll dispatches keys like retail's gUpdateMappedPadWords, and a key that enters the
+// scene during the wait must still leave that entry frame unadvanced.
+var priorLevel = flow.Level;
+var priorPreview = flow.Preview;
 while (true) {
     long now = Stopwatch.GetTimestamp();
     double periodMs = Stopwatch.GetElapsedTime(previousFrameStart, now).TotalMilliseconds;
     previousFrameStart = now;
-    var priorLevel = flow.Level;
-    var priorPreview = flow.Preview;
     if (!window.Pump(flow)) break;
     if (flow.Screen == MenuScreen.Scene &&
         ReferenceEquals(priorLevel, flow.Level) && ReferenceEquals(priorPreview, flow.Preview))
@@ -153,10 +167,11 @@ while (true) {
         if ((++frameIndex % 60) == 0) frameLog.Flush();
     }
     lastFrame = now;
-    // Wait only for the rest of the budget. An overrun skips the wait and starts the next frame.
-    double busyMs = Stopwatch.GetElapsedTime(now).TotalMilliseconds;
-    if (busyMs < TargetFrameMs - 1.0) Thread.Sleep((int)(TargetFrameMs - busyMs - 1.0));
-    while (Stopwatch.GetElapsedTime(now).TotalMilliseconds < TargetFrameMs) Thread.SpinWait(200);
+    priorLevel = flow.Level;
+    priorPreview = flow.Preview;
+    // gWaitForInteractiveFrameTicks: poll the input until five retail ticks passed since the base.
+    flow.WaitForInteractiveFrameTicks();
+    if (windowClosed) break;
 }
 frameLog?.Flush();
 levelAudio?.Dispose();
