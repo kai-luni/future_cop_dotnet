@@ -2601,15 +2601,23 @@ public sealed class LevelWeapons
     /// Port of a player projectile's message-4 impact spawn (<c>gRetireEntityBase.c:112-132</c> -&gt;
     /// <c>gSpawnEntitySlotTypes.c:75-76</c> with <c>entity-&gt;flags &amp; 0x40000</c> and
     /// <c>gGetEntitySpawnBank</c> = 1): spawns <paramref name="column"/> (e.g. MG col <c>0x53</c>,
-    /// kind <c>0x59</c> + child <c>0x54</c> kind <c>0x5D</c>) at the projectile impact position.
+    /// kind <c>0x59</c> + child <c>0x54</c> kind <c>0x5D</c>) at the projectile impact position. The
+    /// projectile's own instance is the holder of the anchor node, so every object of the chain is
+    /// placed at the model's effect point (<c>gBuildNodePlacement.c:264-309</c>).
     /// </summary>
     internal bool SpawnProjectileImpact(byte column, (int X, int Y, int Z) position,
-        int[] flightBasis, short anchorScale)
+        int[] flightBasis, short anchorScale, Model? model = null)
     {
         if (column == 0) return false;
         if (!_spawnRow1.TryGetValue(column, out var record)) return false;
+        var anchorNode = model is { FrameBounds.Count: > 0 }
+            ? new SpawnAnchorNode(new SpawnModelInstance(model, flightBasis, position.X, position.Y, position.Z, 0))
+            : null;
         var outcome = CreateFromTable(column, position, position, owner: position,
-            ownerBlock: flightBasis, anchorScale: anchorScale, row: PlayerSpawnBank);
+            ownerBlock: flightBasis, anchorScale: anchorScale, row: PlayerSpawnBank, anchorNode: anchorNode);
+        // gRetireEntityBase.c:140-142 clears the projectile's id in the same call, so the frame's
+        // gSyncAttachedNodes detaches the node before any timer of the chain can run.
+        if (anchorNode is not null) SpawnFactory?.DetachAnchorOwner(anchorNode, column, PlayerSpawnBank);
         if (!SpawnTableFactory.IsCreated(outcome) || _created.Count == 0) return false;
 
         var primary = _created[0];
@@ -2619,12 +2627,14 @@ public sealed class LevelWeapons
         {
             if (created.Record.Kind != LightObjectEffect.SpawnKind) continue;
             var light = new LightObjectEffect(created.Record);
-            var request = light.BuildLightRequest(position);
+            // gSpawnObjectFromTable.c:368-381: the light object sits at its own resolved placement.
+            var at = created.Position;
+            var request = light.BuildLightRequest(at);
             var node = new ParticleLight
             {
                 ObjectLightRequest = request,
                 ObjectLight = light,
-                X = position.X, Y = position.Y, Z = position.Z,
+                X = at.X, Y = at.Y, Z = at.Z,
                 Red = request.Red, Green = request.Green, Blue = request.Blue,
                 Radius = request.Width << 4,
                 Angle = request.Angle,
@@ -2633,8 +2643,8 @@ public sealed class LevelWeapons
             };
             LightObjectNodes.Add(node);
             // Todo 323: the impact request materializes as a D_8009F780 grid node like the
-            // muzzle path above (MapLightGrid.SpawnFromRequest at the impact position).
-            node.MapLightNode = MapLightGrid?.SpawnFromRequest(request, position);
+            // muzzle path above (MapLightGrid.SpawnFromRequest at the resolved position).
+            node.MapLightNode = MapLightGrid?.SpawnFromRequest(request, at);
             (lightNodes ??= new List<ParticleLight>()).Add(node);
             if (created.Depth == 0) lightObject = light;
         }
@@ -2676,14 +2686,15 @@ public sealed class LevelWeapons
 
     private SpawnAtOwnerOutcome CreateFromTable(byte column, (int X, int Y, int Z) position,
         (int X, int Y, int Z) soundAnchor, (int X, int Y, int Z)? owner = null, int[]? ownerBlock = null,
-        short? anchorScale = null, int row = PlayerSpawnBank, PeriodicPlacementAnchor? placementAnchor = null)
+        short? anchorScale = null, int row = PlayerSpawnBank, PeriodicPlacementAnchor? placementAnchor = null,
+        SpawnAnchorNode? anchorNode = null)
     {
         if (SpawnFactory is not { } factory) return SpawnAtOwnerOutcome.Rejected;
         _created.Clear();
         var anchors = ViewGroundAnchors?.Invoke()
             ?? (_lastBody is { } body ? new[] { (body.X, body.Z) } : Array.Empty<(int X, int Z)>());
         var outcome = factory.SpawnTypeAtOwner(column, row, position, anchors, _created,
-            owner, ownerBlock, anchorScale, placementAnchor);
+            owner, ownerBlock, anchorScale, placementAnchor, anchorNode);
         if (!SpawnTableFactory.IsCreated(outcome)) return outcome;
         foreach (var created in _created)
             OnSpawnCreated?.Invoke(created.Type, created.SoundId, soundAnchor.X, soundAnchor.Y, soundAnchor.Z);

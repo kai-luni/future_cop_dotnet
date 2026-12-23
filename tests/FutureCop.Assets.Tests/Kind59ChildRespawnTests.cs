@@ -225,83 +225,409 @@ public sealed class Kind59ChildRespawnTests
         Assert.Empty(gatedEvents);
     }
 
-    [ConftFact]
-    public void Weapon21ImpactCreatesTimedGlowCloneInSceneAndTicksItNextFrame()
+    private static SpawnTableFactory FactoryOf(LevelScene scene) =>
+        (SpawnTableFactory)typeof(LevelScene).GetProperty("SpawnFactory",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(scene)!;
+
+    private static List<T> SceneList<T>(LevelScene scene, string field) =>
+        (List<T>)typeof(LevelScene).GetField(field,
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(scene)!;
+
+    private static void Step(LevelScene scene, uint input = 0)
+    {
+        if (scene.PlayerUnit is { } p) p.Health = p.MaxHealth;
+        scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, input, AnalogPad.Digital);
+    }
+
+    /// <summary>
+    /// Fires the special weapon the mission loadout can really hold (slot 2,
+    /// <c>gFinalizeMissionLoadout.c:82-88</c>: the primary slot never takes a special row) with Circle at
+    /// the burst-spawned Csac 21 and returns after the frame that ran the impact spawn. The turret is
+    /// moved onto the shot; the contact, message 4 and the spawn run through the production frame.
+    /// <paramref name="beforeImpact"/> sees the scene before the shot reaches it.
+    /// </summary>
+    private static (LevelScene Scene, WeaponEffectSpawn Impact, Model ShotModel) FireSpecialAtTurret(
+        byte weapon, int split, byte column, Action<LevelScene>? beforeImpact = null)
     {
         var scene = new LevelScene(Mission()) { EnableCsacSpawner = true };
         scene.EnableMechMovement();
-        var session = new PrecinctAssaultSession { PlayerOption = 0, PlayerOption2 = 0, Split = 1 };
-        session.Loadout[0] = 0x21;
+        var session = new PrecinctAssaultSession { PlayerOption = 0, PlayerOption2 = 0, Split = split };
+        session.Loadout[0] = 0x00;
         session.Loadout[1] = 0x10;
-        session.Loadout[2] = 0x20;
+        session.Loadout[2] = weapon;
         scene.EnableFiring(session);
         var weapons = scene.Weapons!;
         var walker = scene.Walker!;
-        var pickup = scene.Pickups!.Items.Single(i => i.SectionId == 285);
-        for (int i = 0; i < 40 && weapons.Slots.Reserve[0] <= 0; i++)
+        Assert.Equal(weapon, weapons.Slots.SlotIds[2]);
+        var pickup = scene.Pickups!.Items.Single(i => i.SectionId == 294);
+        for (int i = 0; i < 40 && weapons.Slots.Reserve[2] <= 0; i++)
         {
             walker.X = pickup.X; walker.Y = pickup.Y; walker.Z = pickup.Z;
             scene.AttachWalker(walker);
-            if (scene.PlayerUnit is { } p) p.Health = p.MaxHealth;
-            scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital);
+            Step(scene);
         }
-        Assert.True(weapons.Slots.Reserve[0] > 0);
-        Assert.Equal(0x9E, weapons.RecordOf(0)!.HalfB!.ObjWord0E);
+        Assert.True(weapons.Slots.Reserve[2] > 0);
         Assert.True(scene.CsacSpawner!.ApplyCommandById(21, CsacUnitSpawner.CommandQueueBurst, 1));
-        scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital);
+        Step(scene);
         var turret = Assert.Single(scene.CsacSpawner.SpawnedUnits, u => u.RecordId == 21);
         var gun = turret.PairCoord!.Value;
         (walker.X, walker.Y, walker.Z) = (gun.X - 0x3000, gun.Y, gun.Z - 0x10000);
         walker.Angle = 0;
         walker.AxisX = 0;
         walker.AxisZ = 0x10000;
-        for (int i = 0; i < 3; i++)
-            scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital);
+        for (int i = 0; i < 3; i++) Step(scene);
         Assert.NotNull(scene.HudLockedTarget);
-        weapons.Slots.Timers[0] = 0;
-        scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, WeaponInput.PrimaryMask, AnalogPad.Digital);
-        var shot = Assert.Single(weapons.Shots, s => s.Definition.ObjWord0E == 0x9E);
+        weapons.Slots.Timers[2] = 0;
+        // gWeaponSlotInput.c:55-80: slot 2 fires on a phase of the held button, not on its first frame.
+        for (int i = 0; i < 4 && weapons.Shots.All(s => s.Definition.ObjWord0E != column); i++)
+            Step(scene, WeaponInput.WeaponMask);
+        var shot = Assert.Single(weapons.Shots, s => s.Definition.ObjWord0E == column);
         (turret.X, turret.Y, turret.Z) = (shot.X, shot.Y, shot.Z);
-        for (int i = 0; i < 120 && weapons.Shots.Contains(shot); i++)
-        {
-            if (scene.PlayerUnit is { } p) p.Health = p.MaxHealth;
-            scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital);
-        }
-        Assert.True(!weapons.Shots.Contains(shot), $"match={scene.MatchResult}, pos=({shot.X},{shot.Y},{shot.Z}), turret={turret.Health}, player={scene.PlayerUnit?.Health}, other={weapons.Shots.Count}");
-        scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital);
+        beforeImpact?.Invoke(scene);
+        for (int i = 0; i < 120 && weapons.EffectSpawns.All(e => e.Column != column); i++) Step(scene);
+        Assert.DoesNotContain(shot, weapons.Shots);
+        return (scene, Assert.Single(weapons.EffectSpawns, e => e.Column == column), shot.Model!);
+    }
+
+    // gResolveModelEffectPoint.c:83-95 for id -1: the frame's bounding centre, not rotated.
+    private static (int X, int Y, int Z) CentreAt(WeaponEffectSpawn at, Model model)
+    {
+        var bounds = model.FrameBounds[0];
+        return (at.X + (bounds[0] << 4), at.Y + (bounds[1] << 4), at.Z + (bounds[2] << 4));
+    }
+
+    /// <summary>
+    /// The timed half of the special weapon <c>0x21</c>: impact column 0x9E clones itself once and then
+    /// spawns the dome 0x9F through its link. The dome stands at the anchor node, not at the glow:
+    /// record 0x9E carries flag 0x40, so gSyncAttachedNodes.c:129-168 froze the node at the projectile's
+    /// position plus its unrotated bounding centre when the projectile left the list.
+    /// </summary>
+    [ConftFact]
+    public void Weapon21ImpactCreatesTimedGlowCloneInSceneAndTicksItNextFrame()
+    {
+        var (scene, impact, model) = FireSpecialAtTurret(0x21, split: 0, column: 0x9E);
         var root = Assert.Single(scene.GlowActors, a => a.Column == 0x9E);
-        for (int i = 0; i < 10; i++)
-            scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital);
-        Assert.True(scene.GlowActors.Count(a => a.Column == 0x9E) == 2);
+        Assert.Same(impact.GlowActor, root);
+        for (int i = 0; i < 10; i++) Step(scene);
+        Assert.Equal(2, scene.GlowActors.Count(a => a.Column == 0x9E));
         var clone = Assert.Single(scene.GlowActors, a => a.Column == 0x9E && !ReferenceEquals(a, root));
         Assert.Equal((short)-1, clone.Unk04);
         Assert.Equal((sbyte)-1, clone.Unk07);
         Assert.Equal((short)0, clone.IntervalTicks);
-        Assert.Equal((uint)0x9191C200, clone.Color0Word);
+        // Admitted at the end of the frame, so still in its record's colour; the first tick is the next one.
+        Assert.Equal(0x9696C800u, clone.Color0Word);
         Assert.Equal((uint)0, clone.Color1Word);
         Assert.Equal(new short[] { -400, -300, -300, 0, 0, 0 }, clone.ColourSlopes);
         Assert.Equal(0, clone.Flags1A & 0x800);
         Assert.NotEqual(0, clone.Flags0F & 2);
-        scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital);
+        Step(scene);
         Assert.Contains(clone, scene.GlowActors);
+        Assert.Equal(0x9191C200u, clone.Color0Word);
+        Step(scene);
         Assert.Equal(0x8C8CBC00u, clone.Color0Word);
-        for (int i = 0; i < 6; i++)
-            scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital);
-        var nodes = (List<DomeMuzzleEffect>)typeof(LevelScene).GetField("_domeMuzzleEffects",
-            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(scene)!;
+        for (int i = 0; i < 6; i++) Step(scene);
+        var nodes = SceneList<DomeMuzzleEffect>(scene, "_domeMuzzleEffects");
         var dome = Assert.Single(nodes, n => n.Column == 0x9F);
-        Assert.Equal(root.ResolveWorldPosition(), (dome.X, dome.Y, dome.Z));
+        Assert.Equal(CentreAt(impact, model), (dome.X, dome.Y, dome.Z));
+        Assert.NotEqual((impact.X, impact.Y, impact.Z), (dome.X, dome.Y, dome.Z));
+        Assert.NotEqual(root.ResolveWorldPosition(), (dome.X, dome.Y, dome.Z));
         Assert.Equal(1, dome.Row);
         Assert.Equal(38, dome.Size);
         Assert.Equal(0u, dome.InnerColour);
         Assert.Equal(0x0020007Fu, dome.OuterColour);
-        scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital);
+        Step(scene);
         Assert.Contains(dome, nodes);
         Assert.Equal(198, dome.Size);
         Assert.Equal(0u, dome.InnerColour);
         Assert.Equal(0x001A0079u, dome.OuterColour);
     }
 
+    /// <summary>
+    /// The immediate half, special weapon <c>0x24</c>: impact column 0xBB has no delay, so its dome 0xBC
+    /// is created inside the parent's own request (<c>gSpawnObjectFromTable.c:486-500</c>), joins the list
+    /// in the impact frame, and <c>:501-502</c> consumes it - gStepSpawnNodeTimers.c:72-89 must not ask
+    /// for it again in the next frame.
+    /// </summary>
+    [ConftFact]
+    public void Weapon24ImmediateDomeIsRequestedOnceInTheImpactFrame()
+    {
+        var domes = new List<SpawnedTableObject>();
+        var (scene, impact, model) = FireSpecialAtTurret(0x24, split: 1, column: 0xBB, s =>
+        {
+            var factory = FactoryOf(s);
+            var register = factory.OnChildDomeSpawned!;
+            factory.OnChildDomeSpawned = item =>
+            {
+                if (item.Type == 0xBC) domes.Add(item);
+                register(item);
+            };
+        });
+
+        Assert.Single(domes);
+        var node = Assert.Single(SceneList<DomeMuzzleEffect>(scene, "_domeMuzzleEffects"), n => n.Column == 0xBC);
+        Assert.Equal(CentreAt(impact, model), (node.X, node.Y, node.Z));
+        var root = Assert.Single(scene.GlowActors, a => a.Column == 0xBB);
+        Assert.Equal(0, root.Unk06);
+        Assert.NotEqual(0, root.Flags0F & 2);
+
+        for (int i = 0; i < 40; i++)
+        {
+            Step(scene);
+            Assert.Single(domes);
+            Assert.True(SceneList<DomeMuzzleEffect>(scene, "_domeMuzzleEffects").Count(n => n.Column == 0xBC) <= 1);
+        }
+    }
+
+    /// <summary>
+    /// <c>gSpawnObjectFromTable.c:296-313</c> gates an object at its resolved placement: the child's record
+    /// offset (scale 0x7FFF along +z) puts it 0x7FFF0 units away from a parent that stands on the view
+    /// anchor, so the child alone is rejected. <c>:501-502</c> still consumes it: the next frame's timer
+    /// pass asks for nothing, although the view anchor has moved to where the child would stand.
+    /// </summary>
+    [Fact]
+    public void RejectedImmediateChildIsGatedAtItsOwnPlacementAndStillConsumed()
+    {
+        var childPayload = MakeKind59Payload(0x11);
+        BinaryPrimitives.WriteInt16LittleEndian(childPayload.AsSpan(0x1C), 0x7FFF);
+        var factory = new SpawnTableFactory(new[]
+        {
+            new SpawnTableRecord(Kind59GlowActor.SpawnKind, 0x10, 0x11, 0, MakeKind59Payload(0x10, childColumn: 0x11)),
+            new SpawnTableRecord(Kind59GlowActor.SpawnKind, 0x11, 0x00, 0, childPayload),
+        });
+        var created = new List<SpawnedTableObject>();
+        Assert.Equal(SpawnAtOwnerOutcome.Created,
+            factory.SpawnTypeAtOwner(0x10, 0, (0, 0, 0), new[] { (0, 0) }, created));
+        var root = Assert.Single(created).GlowActor!;
+        Assert.Equal(0, root.Unk06);
+        Assert.NotEqual(0, root.Flags0F & 2);
+        Assert.Empty(StepUntilAllRetired(root, factory, new[] { (0, 0x7FFF0) }, RetailClock.TicksPerFrame, 60));
+
+        // The same child does pass with an anchor near its own placement and is placed there.
+        created.Clear();
+        Assert.Equal(SpawnAtOwnerOutcome.Created,
+            factory.SpawnTypeAtOwner(0x11, 0, (0, 0, 0), new[] { (0, 0x7FFF0) }, created));
+        Assert.Equal((0, 0, 0x7FFF0), Assert.Single(created).GlowActor!.ResolveWorldPosition());
+    }
+
+    /// <summary>
+    /// The link argument of <c>gUpdateSpawnNodeLifecycle.c:65</c>: a timed child with record flag 8 copies
+    /// the live block of the object that spawned it (<c>gBuildNodePlacement.c:176-191</c>), which has
+    /// moved off the anchor by then, and with it the link's width.
+    /// </summary>
+    [Fact]
+    public void TimedChildWithFlag8CopiesTheLiveBlockOfItsLink()
+    {
+        var factory = new SpawnTableFactory(new[]
+        {
+            new SpawnTableRecord(Kind59GlowActor.SpawnKind, 0x10, 0x11, 0,
+                MakeKind59Payload(0x10, childColumn: 0x11, unk24: 4369)),
+            new SpawnTableRecord(Kind59GlowActor.SpawnKind, 0x11, 0x00, 0, MakeKind59Payload(0x11, flags32: 8)),
+        });
+        var anchors = new[] { (0x1000, 0x3000) };
+        var created = new List<SpawnedTableObject>();
+        Assert.Equal(SpawnAtOwnerOutcome.Created,
+            factory.SpawnTypeAtOwner(0x10, 0, (0x1000, 0x200, 0x3000), anchors, created));
+        var root = Assert.Single(created).GlowActor!;
+        root.Matrix[0] = 0x8000;
+        root.Matrix[9] += 0x340;
+        root.Matrix[10] += 0x120;
+        root.Unk12 = 0x55;
+        int[] live = root.Matrix.ToArray();
+        SpawnedTableObject? child = null;
+        root.SpawnFactory = factory;
+        root.ViewGroundAnchors = anchors;
+        root.OnLifecycleSpawned = (spawned, _) => child = spawned[0];
+        for (int i = 0; i < 4; i++) root.UpdateLifecycle(RetailClock.TicksPerFrame, factory.ParticlePoolState);
+        Assert.Equal(live, child!.Value.GlowActor!.Matrix);
+        Assert.Equal(0x55, child.Value.NodeWidth);
+    }
+
+    /// <summary>
+    /// The kind-<c>0x5A</c> child of the player's retirement: gRetirePlayerUnit.c:99 spawns bank-1 column 9
+    /// on the companion part, its delay of 150 ticks requests column 8
+    /// (<c>gUpdateSpawnNodeLifecycle.c:63-75</c>), and message 0 breaks the companion's model into
+    /// polygons (<c>gHandleDebrisObjectMessage.c:103-128</c>, <c>gSpawnMeshFractureDebris.c:243-512</c>) at the
+    /// pose it died in. The count is the C's own: the record's cap, or every polygon if there are fewer
+    /// (<c>:255-259</c>), while the shared budget of 200 holds.
+    /// </summary>
+    [ConftFact]
+    public void PlayerRetirementFracturesTheCompanionAfter150Ticks()
+    {
+        var scene = new LevelScene(Mission());
+        scene.EnableMechMovement();
+        scene.EnableFiring();
+        for (int i = 0; i < 4; i++) Step(scene);
+        var walker = scene.Walker!;
+        var companion = scene.Parts[1];
+        var record = EnemySpawnTable.ResolveRecord(File.ReadAllBytes(Mission()), 1, 0x08)!;
+        Assert.Equal(MeshFractureEntity.SpawnKind, record.Kind);
+        int expected = Math.Min(record.Payload[0x49], companion.Model.Polygons.Count);
+        Assert.InRange(expected, 1, 50);
+
+        Assert.Equal(1, scene.PlayerUnit!.HandleMessage(4, scene.Entities!, null));
+        int deathY = walker.Y + companion.Matrix.Ty;
+        void Advance() => scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital);
+        Advance();
+        var glow = Assert.Single(scene.GlowActors, a => a.Column == LevelScene.RetireDebrisColumnChild);
+        Assert.Equal((short)150, glow.Unk04);
+        for (int i = 0; i < 29; i++) Advance();
+        Assert.Equal((short)5, glow.Unk04);
+        Assert.Empty(scene.MeshFractures);
+        Assert.Equal(0, FactoryOf(scene).DebrisFragments.LiveCount);
+
+        // The thirtieth step requests the child; the pending list admits it at the end of the frame,
+        // so its fragments still stand where the constructor put them.
+        Advance();
+        var fracture = Assert.Single(scene.MeshFractures);
+        Assert.Equal(expected, fracture.Fragments.Count);
+        Assert.Equal(expected, FactoryOf(scene).DebrisFragments.LiveCount);
+        Assert.Same(companion.Model, fracture.Model);
+        Assert.True(fracture.Anchor.Detached);
+        var holder = fracture.Anchor.Holder!;
+        Assert.Equal(new[] { holder.X, holder.Y, holder.Z }, fracture.Matrix[9..12]);
+        Assert.Equal(deathY, holder.Y);
+        int reach = companion.Model.FrameBounds[0][6] << 5;
+        Assert.All(fracture.Fragments, f =>
+        {
+            Assert.InRange(f.Position[0] - holder.X, -reach, reach);
+            Assert.InRange(f.Position[1] - holder.Y, -reach, reach);
+            Assert.InRange(f.Position[2] - holder.Z, -reach, reach);
+            Assert.InRange(f.Life, (short)1200, (short)(1200 + 0xFF));
+        });
+        var first = fracture.Fragments.First!.Value;
+        int[] start = first.Position.ToArray();
+
+        // Drawn: the frame differs from the same frame without the node.
+        var list = SceneList<MeshFractureEntity>(scene, "_meshFractures");
+        int faces = 0, changed = 0;
+        for (int yaw = 0; yaw < 360; yaw += 45)
+        {
+            var camera = new LevelCamera(yaw, 25.0, 0x900);
+            scene.Render(camera);
+            faces = Math.Max(faces, scene.DebrisFragmentFaces);
+            byte[] with = (byte[])scene.Rgb.Clone();
+            list.Clear();
+            scene.Render(camera);
+            Assert.Equal(0, scene.DebrisFragmentFaces);
+            changed = Math.Max(changed, with.Where((b, i) => b != scene.Rgb[i]).Count());
+            list.Add(fracture);
+        }
+        Assert.InRange(faces, 1, expected);
+        Assert.True(changed > 0, "the fragments change no pixel");
+
+        // gStepFracturedMeshDebris moves them and lands them; the emptied object leaves the bucket and
+        // every fragment is back in the pool.
+        Advance();
+        Assert.NotEqual(start, first.Position);
+        for (int i = 0; i < 320 && scene.MeshFractures.Count > 0; i++) Advance();
+        Assert.Empty(scene.MeshFractures);
+        Assert.Equal(0, FactoryOf(scene).DebrisFragments.LiveCount);
+    }
+
+    /// <summary>
+    /// <c>gSpawnMeshFractureDebris.c:263-278,509-512</c>: the fragments left in the shared budget bound the
+    /// request, and an exhausted budget - or a missing holder model, <c>:247-253</c> - fails the spawn.
+    /// </summary>
+    [ConftFact]
+    public void MeshFractureTakesWhatTheSharedBudgetLeavesAndFailsWithoutAnyOrWithoutAModel()
+    {
+        var mis = new MisFile(Mission());
+        var record = EnemySpawnTable.ResolveRecord(File.ReadAllBytes(Mission()), 1, 0x08)!;
+        var model = mis.Models.First(m => m.FrameBounds.Count > 0 && m.Polygons.Count >= 60
+            && m.Polygons.All(p => p.PrimitiveType is 3 or 4));
+        int[] basis = { 0x10000, 0, 0, 0, 0x10000, 0, 0, 0, 0x10000 };
+        SpawnAnchorNode Node(Model? m) => new(new SpawnModelInstance(m, basis, 0x1000, 0x2000, 0x3000, 0));
+        MeshFractureEntity? Make(DebrisFragmentPool pool, Model? m)
+        {
+            uint seed = 7;
+            return MeshFractureEntity.Create(record, Node(m), new int[12], () => seed = seed * 69069 + 1 >> 1,
+                pool, new PeriodicParticlePoolState(), lowDetail: false);
+        }
+
+        var pool = new DebrisFragmentPool { LiveCount = 190 };
+        var last = Make(pool, model)!;
+        Assert.Equal(DebrisFragmentPool.Capacity - 190, last.Fragments.Count);
+        Assert.Null(Make(pool, model));
+        last.Release();
+        Assert.Equal(190, pool.LiveCount);
+        Assert.Null(Make(new DebrisFragmentPool(), null));
+    }
+
+    // Everything a request of `roots` constructs, at once or by a timer.
+    private static HashSet<byte> Closure(SpawnTableFactory factory, int row, IEnumerable<byte> roots)
+    {
+        var seen = new HashSet<byte>();
+        var open = new Stack<byte>(roots.Where(c => c != 0));
+        while (open.Count > 0)
+        {
+            byte column = open.Pop();
+            if (factory.Resolve(row, column) is { } record && seen.Add(column) && record.ChildColumn != 0)
+                open.Push(record.ChildColumn);
+        }
+        return seen;
+    }
+
+    private static bool HasTimedChild(SpawnTableRecord r) => r.ChildColumn != 0
+        && (BinaryPrimitives.ReadInt32LittleEndian(r.Payload.AsSpan(0x24)) != 0
+            || (BinaryPrimitives.ReadUInt16LittleEndian(r.Payload.AsSpan(0x32)) & 0x800) != 0);
+
+    /// <summary>
+    /// Census of every shipped mission over the children a kind-0x59 timer can request
+    /// (<c>gStepSpawnNodeTimers.c:72-112</c>). Bank 1, the player's, holds three: 0x9A and 0x9F (domes) and
+    /// 0x08 (the fracture). Bank 0 also ships 0x59 -&gt; 0x57 and further 0x59 -&gt; 0x5A cells, but its
+    /// requests in the port are the two columns of the attack definitions
+    /// (<c>gFireEntityWeapon.c:431-448</c>) and none of them reaches such a parent.
+    /// </summary>
+    [ConftFact]
+    public void ShippedTimedChildrenOfLiveGlowsAreAllOfAPortedKind()
+    {
+        string disc = LevelTerrainTests.FindDisc()!;
+        var missions = new[] { "PA", "CW" }.Select(d => Path.Combine(disc, d)).Where(Directory.Exists)
+            .SelectMany(d => Directory.GetFiles(d, "*.MIS")).ToArray();
+        Assert.True(missions.Length >= 14, $"only {missions.Length} missions found");
+        var bank1 = new HashSet<(byte Parent, byte Child, byte Kind)>();
+        int unported = 0, roots0 = 0, withBank1 = 0;
+        foreach (string path in missions)
+        {
+            byte[] bytes = File.ReadAllBytes(path);
+            var factory = SpawnTableFactory.FromMission(bytes);
+            var requested = AttackDefinitionLoader.LoadFromMission(bytes).Entries
+                .SelectMany(e => new[] { e.W1A, e.W1B }).Select(c => (byte)c).ToArray();
+            var live = Closure(factory, 0, requested);
+            roots0 += live.Count;
+            for (int c = 1; c < 256; c++)
+            {
+                if (factory.Resolve(1, (byte)c) is { Kind: Kind59GlowActor.SpawnKind } r1 && HasTimedChild(r1)
+                    && factory.Resolve(1, r1.ChildColumn) is { } child1)
+                    bank1.Add((r1.Column, child1.Column, child1.Kind));
+                if (factory.Resolve(0, (byte)c) is { Kind: Kind59GlowActor.SpawnKind } r0 && HasTimedChild(r0)
+                    && factory.Resolve(0, r0.ChildColumn) is { Kind: not (0x59 or 0x5C or 0x5E) } child0)
+                {
+                    unported++;
+                    Assert.True(child0.Kind is 0x57 or 0x5A, $"{path} 0:{c:X2} -> kind {child0.Kind:X2}");
+                    Assert.False(live.Contains((byte)c), $"{path}: an attack definition reaches 0:{c:X2}");
+                }
+            }
+
+            // The instance-carrying requests - impact columns and the companion's column 9 - never
+            // construct a record of the random-vertex arm (gResolveModelEffectPoint.c:67-76).
+            if (factory.Resolve(1, 9) is not { } retire) continue;
+            withBank1++;
+            Assert.Equal((byte)8, retire.ChildColumn);
+            var impacts = WeaponCatalog.LoadRegistry(new MisFile(path)).Values
+                .SelectMany(w => new[] { w.HalfA.ObjWord0E, w.HalfB?.ObjWord0E ?? 0 }).Select(c => (byte)c);
+            foreach (byte c in Closure(factory, 1, impacts.Append((byte)9)))
+                Assert.Equal(0, BinaryPrimitives.ReadUInt16LittleEndian(
+                    factory.Resolve(1, c)!.Payload.AsSpan(0x32)) & 0x80);
+            // The fracture of column 8 is the ported variant once its anchor is detached.
+            Assert.Equal(0, factory.Resolve(1, 8)!.Payload[0x34] | factory.Resolve(1, 8)!.Payload[0x35]
+                | (factory.Resolve(1, 8)!.Payload[0x4A] & 8));
+        }
+        Assert.Equal(new (byte, byte, byte)[] { (0x09, 0x08, 0x5A), (0x99, 0x9A, 0x5C), (0x9E, 0x9F, 0x5C) },
+            bank1.OrderBy(t => t.Parent).ToArray());
+        Assert.True(withBank1 >= 14 && roots0 > 0 && unported > 0,
+            $"census reached nothing: bank1={withBank1}, roots={roots0}, unported={unported}");
+    }
     /// <summary>
     /// Exercises shipped CONFT bank 0 col <c>0x3D</c> (child <c>0x3E</c>, delay 300, interval 29,
     /// repeat 20 -&gt; grandchild <c>0x3F</c> kind <c>0x5C</c>) and bank 1 col <c>0x9E</c> (child

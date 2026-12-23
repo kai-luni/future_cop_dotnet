@@ -437,8 +437,12 @@ public sealed class LevelEnemyFire
                 // the effect nor its creation sound exists.
                 _created.Clear();
                 var position = (spawn.Position[0], spawn.Position[1], spawn.Position[2]);
-                if (!SpawnTableFactory.IsCreated(SpawnFactory.SpawnTypeAtOwner((byte)spawn.Column, spawn.Row,
-                        position, anchors, _created, spawn.OwnedByEntity ? position : null))) continue;
+                var outcome = SpawnFactory.SpawnTypeAtOwner((byte)spawn.Column, spawn.Row,
+                    position, anchors, _created, spawn.OwnedByEntity ? position : null, anchorNode: spawn.Anchor);
+                // The only request with a node comes from gRetirePlayerUnit.c:99; :102-103 changes the
+                // owner's id word right after it, so the frame's gSyncAttachedNodes detaches the node.
+                if (spawn.Anchor is { } node) SpawnFactory.DetachAnchorOwner(node, (byte)spawn.Column, spawn.Row);
+                if (!SpawnTableFactory.IsCreated(outcome)) continue;
                 _spawnRow0.TryGetValue((byte)spawn.Column, out var record);
                 _muzzleEffects.Add(new MuzzleEffect
                 {

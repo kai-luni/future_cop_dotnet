@@ -120,13 +120,23 @@ public sealed class Kind59GlowActorTests
         // gInitGlowColorChannelSlopes.c:28-48 on shipped col 0x53 (d0=1638, R 255->0, G 111->0).
         Assert.Equal(new byte[] { 255, 111, 0, 0, 0, 0 }, actor.ColourValues);
         Assert.Equal(new short[] { -637, -277, 0, 0, 0, 0 }, actor.ColourSlopes);
-        // Child col 0x54 (kind 0x5D) materialized into LightObjectNodes at the impact point.
+        // Child col 0x54 (kind 0x5D) materialized into LightObjectNodes at its own placement: the
+        // projectile's position plus the centre of its bounding record (gBuildNodePlacement.c:277,
+        // 306-309, gResolveModelEffectPoint.c:83-95), unrotated because the record has no flag 4. The
+        // glow's record 0x53 has it, so its own offset turns with the projectile (:283-298).
+        var bounds = shot.Model!.FrameBounds[0];
+        var centre = (X: bounds[0] << 4, Y: bounds[1] << 4, Z: bounds[2] << 4);
+        Assert.NotEqual((0, 0, 0), centre);
+        var turned = ScriptRender.ComposeTranslation(centre.X, centre.Y, centre.Z,
+            new Gte.Mat(ShotMotion.FlightBasis(shot.Direction), 0, 0, 0));
+        Assert.Equal((impactSpawn.X + turned.Item1, impactSpawn.Y + turned.Item2, impactSpawn.Z + turned.Item3),
+            actor.ResolveWorldPosition());
         Assert.NotNull(impactSpawn.LightNodes);
         Assert.Single(impactSpawn.LightNodes!);
         Assert.Contains(impactSpawn.LightNodes![0], weapons.LightObjectNodes);
         var childRecord = EnemySpawnTable.ResolveRecord(File.ReadAllBytes(Mission()), 1, 0x54)!;
         var request = new LightObjectEffect(childRecord).BuildLightRequest(
-            (impactSpawn.X, impactSpawn.Y, impactSpawn.Z));
+            (impactSpawn.X + centre.X, impactSpawn.Y + centre.Y, impactSpawn.Z + centre.Z));
         Assert.Equal(request, impactSpawn.LightNodes[0].ObjectLightRequest);
 
         // Render on spawn frame: gDrawGlowNodeList emits 8 Gouraud disc triangles, 0 debug crosses.
@@ -433,6 +443,10 @@ public sealed class Kind59GlowActorTests
         scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, 0x00400000, AnalogPad.Digital);
         Assert.NotEmpty(scene.GlowActors);
         Assert.NotEmpty(scene.PeriodicEmitters);
+        // The MG muzzle chain also creates the kind-0x5C dome 0x51 (gSpawnObjectFromTable.c:500). Its
+        // quads are the same 0x3E packet as a ribbon's but belong to bucket 2, drawn before the tiles
+        // (gRunViewScenePasses.c:91), so they are taken out before the ribbon packets are ordered.
+        ((IList)typeof(LevelScene).GetField("_domeMuzzleEffects", SceneMembers)!.GetValue(scene)!).Clear();
 
         int maxTileOrder = -1, minGlowOrder = int.MaxValue, maxGlowOrder = -1, minRibbonOrder = int.MaxValue;
         int bestTiles = 0, bestGlows = 0, bestRibbons = 0;

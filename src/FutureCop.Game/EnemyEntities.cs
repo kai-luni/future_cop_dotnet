@@ -180,6 +180,13 @@ public sealed record TypeAtOwnerSpawn(int Column, int Kind, int OwnerRet, int[] 
     /// then reaches the stream pass (gSpawnTypeAtOwner.c:88-90, <see cref="SpawnTableFactory"/>).
     /// </summary>
     public bool OwnedByEntity { get; init; }
+
+    /// <summary>
+    /// The call's anchor node with the owner's model instance (<c>gCreateModelNode.c:174-184</c>), or null
+    /// when only <see cref="Position"/> is known. Set for the companion's column 9 of
+    /// gRetirePlayerUnit.c:99, whose timed child fractures that instance.
+    /// </summary>
+    public SpawnAnchorNode? Anchor { get; init; }
 }
 
 /// <summary>
