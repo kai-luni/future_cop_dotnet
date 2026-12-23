@@ -201,19 +201,15 @@ public sealed class LevelWeapons
     public Func<IReadOnlyList<(int X, int Z)>>? ViewGroundAnchors { get; set; }
 
     /// <summary>
-    /// A kind-<c>0x5C</c> object a player spawn created: (column, X, Y, Z). The object is a node of
-    /// the effect list <c>D_800A1070[2]</c> (gSpawnObjectFromTable.c:322-324,
-    /// gPrependSpawnNodeByKind.c:41-49), which the scene ticks with gTickEffectNodes; the scene's
-    /// handler builds the node from the installed record.
+    /// Kind-<c>0x5C</c> effect node spawned into <c>D_800A1070[2]</c>: column, spawn position, the
+    /// <c>gBuildNodePlacement</c> width (<c>object-&gt;unk12</c>, <c>gSpawnObjectFromTable.c:380</c>),
+    /// the node's <c>+0x10</c> team bits (<c>res-&gt;flags</c>), and the optional owner entity passed
+    /// to <c>gSpawnTypeAtOwner</c> (<c>gWriteCellEventValue.c:58</c> -&gt; <c>gCreateModelNode.c:174-180</c>
+    /// storing owner at anchor <c>+0x04</c> with <c>+0x38 = 0</c>, stored at marker <c>+0x1C</c> by
+    /// <c>gSpawnObjectFromTable.c:352</c>; beam-impact spawns pass <c>null</c> per
+    /// <c>gSpawnBeamContactImpact.c:101</c> / <c>gSweepBeamSegments.c:325</c> and tag <c>res-&gt;flags</c>).
     /// </summary>
-    /// <summary>
-    /// Kind-<c>0x5C</c> effect node spawned by <c>gWriteCellEventValue</c>: column, spawn position,
-    /// the <c>gBuildNodePlacement</c> width (<c>object-&gt;unk12</c>, <c>gSpawnObjectFromTable.c:380</c>)
-    /// and the node's <c>+0x10</c> team bits (<c>res-&gt;flags</c>). Only the beam-impact spawns tag
-    /// them (<c>gSpawnBeamContactImpact.c:102-125</c>, <c>gSweepBeamSegments.c:327-354</c>); every
-    /// other spawn passes 0.
-    /// </summary>
-    public Action<byte, int, int, int, short, byte>? OnCellEventNode { get; set; }
+    public Action<byte, int, int, int, short, byte, LiveEntity?>? OnCellEventNode { get; set; }
 
     /// <summary>
     /// The creation-sound tail of gSpawnObjectFromTable (<c>:424-478</c>) for every object a player
@@ -991,9 +987,11 @@ public sealed class LevelWeapons
         // by the same frame's stream pass - so the node is announced whichever one created it, with
         // the object->unk12 width resolved by gBuildNodePlacement.c:254-262 (:380).
         if (record.Kind == SpawnTableEntry.KindDomeMeshEffect)
-            // gAttachPartEffect tags no res->flags team bits; only the impact spawns do
-            // (gSpawnBeamContactImpact.c:102-125, gSweepBeamSegments.c:327-354).
-            OnCellEventNode?.Invoke(column, body.X, body.Y, body.Z, _created[0].NodeWidth, 0);
+            // gWriteCellEventValue.c:58 passes owner -> gCreateModelNode.c:174-180 stores owner at
+            // anchor +0x04 with +0x38 = 0 -> gSpawnObjectFromTable.c:352 stores anchor at marker
+            // +0x1C. gWriteCellEventValue tags no res->flags team bits (teamFlags = 0).
+            OnCellEventNode?.Invoke(column, body.X, body.Y, body.Z, _created[0].NodeWidth, 0,
+                OwnerOfBody?.Invoke(body));
         // The fire path's own record of the spawn: its lifetime and param word. A kind-0x5C entry is
         // no longer drawn from here - the scene's node list draws it (LevelSceneEnemyVisuals).
         EffectSpawns.Add(new WeaponEffectSpawn(column, record.Kind, 1, value, ArmSecondaryLifetime,
@@ -1424,8 +1422,11 @@ public sealed class LevelWeapons
             byte teamFlag = ComputeImpactTeamFlag(owner, linkedPlayer);
             var primary = _created[0];
             if (primary.Record.Kind == SpawnTableEntry.KindDomeMeshEffect)
+                // gSpawnBeamContactImpact.c:101 / gSweepBeamSegments.c:325 call
+                // gSpawnTypeAtOwner(0, ...), so gCreateModelNode.c:185-212 builds a source-less
+                // anchor with +0x38 = 1; team bits come from res->flags tagging (:102-125 / :327-354).
                 OnCellEventNode?.Invoke(node.ImpactColumn, pos.X, pos.Y, pos.Z, primary.NodeWidth,
-                    teamFlag);
+                    teamFlag, null);
             EffectSpawns.Add(new WeaponEffectSpawn(node.ImpactColumn, primary.Record.Kind, row,
                 arg1, BeamGeometry.ImpactEffectParam, pos.X, pos.Y, pos.Z, null, 0, false)
             {
