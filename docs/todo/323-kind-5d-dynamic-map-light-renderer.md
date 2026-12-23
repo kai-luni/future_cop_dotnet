@@ -1,4 +1,4 @@
-Status: OPEN — pkg 1226 delivered (pkg/1226; task/1226-323: object-light colour stepping); the Open items below stay open.
+Status: OPEN — pkg 1226 delivered (pkg/1226; task/1226-323: object-light colour stepping and the per-world-tick frame-delta clock plus restored frame-120 packet pins (task/1226-260b, 5afcc85)); the Open items below stay open.
 
 ## Problem
 

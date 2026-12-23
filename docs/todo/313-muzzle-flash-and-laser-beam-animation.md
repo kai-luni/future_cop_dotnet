@@ -1,4 +1,4 @@
-Status: OPEN — pkg 1226 delivered (pkg/1226; task/1226-313: kind-0x59 child re-spawn); the Open items below stay open.
+Status: OPEN — pkg 1226 delivered partial (pkg/1226; task/1226-313 kind-0x59 child re-spawn, task/1226-313b factory/anchor/linked spawn in the production scene). Still open after the delivery review: timed child consumers for kinds 0x57/0x59/0x5A/0x5C/0x5E beyond the 0x5C case (a live 0x5A producer exists: player retirement, bank 1 column 0x09), resolved child placement and distance gate per `gSpawnObjectFromTable.c:296-313`, and a link-removal mutation killed by the scene regression. The remaining Open items below stay open.
 
 ## Problem
 
