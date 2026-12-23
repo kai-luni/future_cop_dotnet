@@ -4300,6 +4300,19 @@ public sealed partial class LevelScene
     private void RegisterGlowActor(Kind59GlowActor actor)
     {
         if (_pendingGlowActors.Contains(actor) || _glowActors.Contains(actor)) return;
+        actor.ViewGroundAnchorProvider = ViewGroundAnchors;
+        actor.OnLifecycleSpawned = (created, _) =>
+        {
+            var position = actor.ResolveWorldPosition();
+            // gSpawnObjectFromTable.c:322-324,419-421: kind-5C joins bucket 2.
+            foreach (var item in created)
+            {
+                if (item.Record is not { Kind: SpawnTableEntry.KindDomeMeshEffect, Payload.Length: >= 0x54 } record)
+                    continue;
+                _domeMuzzleEffects.Add(new DomeMuzzleEffect(record, DomeMeshOf(record),
+                    position.X, position.Y, position.Z, item.NodeWidth));
+            }
+        };
         _pendingGlowActors.Add(actor);
     }
 
