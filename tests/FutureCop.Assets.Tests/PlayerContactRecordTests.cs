@@ -8,6 +8,25 @@ namespace FutureCop.Assets.Tests;
 public class PlayerContactRecordTests
 {
     [RetailFact]
+    public void BothSpawnedPlayersExposeTheirRetailContactFlags()
+    {
+        // gInitEntityBase.c:133-137 then gInitPlayerUnit.c:204-207; M2C preserves
+        // source bit 0x80000, while the player's forced mask removes source bit 0x40.
+        foreach (var (mission, expected) in new[]
+        {
+            ("CW/M2C.MIS", 0x40880308u),
+            ("CW/LAX1.MIS", 0x40800308u),
+        })
+        {
+            var scene = new LevelScene(Path.Combine(LevelTerrainTests.FindDisc()!, mission));
+            scene.EnableMechMovement();
+            scene.EnableSecondPlayer();
+            Assert.Equal(expected, scene.PlayerUnit!.Flags);
+            Assert.Equal(expected, scene.SecondPlayerUnit!.Flags);
+        }
+    }
+
+    [RetailFact]
     public void BothSpawnedPlayersExposeTheirRecordContactDamage()
     {
         // gInitEntityBase.c:131 copies src+0x1A; these two shipped missions carry 1 and 5.

@@ -3493,6 +3493,7 @@ public sealed partial class LevelScene
             Word1A = Actor.Spawn?.ContactDamage ?? 0, // gInitEntityBase.c:131
             Checkpoint = (body.X, body.Y, body.Z),
         };
+        _playerUnit.InitializeRecordFlags(Actor.Spawn?.Flags ?? 0);
         RegisterPlayerEntity(_playerUnit, Actor.Id);
         _playerEntitySlots[0] = _playerUnit;
         _playerGauges[0].CopyFrom(GaugeEdgeState.DefaultTemplateBytes);
@@ -3547,6 +3548,7 @@ public sealed partial class LevelScene
             Word1A = actor.Spawn?.ContactDamage ?? 0, // gInitEntityBase.c:131
             Checkpoint = (body.X, body.Y, body.Z),
         };
+        _secondPlayerUnit.InitializeRecordFlags(actor.Spawn?.Flags ?? 0);
         RegisterPlayerEntity(_secondPlayerUnit, actor.Id);
         _playerEntitySlots[1] = _secondPlayerUnit;
         _playerGauges[1].CopyFrom(GaugeEdgeState.DefaultTemplateBytes);

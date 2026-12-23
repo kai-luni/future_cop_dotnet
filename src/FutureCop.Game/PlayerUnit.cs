@@ -102,6 +102,14 @@ public sealed class PlayerUnit : LiveEntity
         Flags = AlwaysActiveFlag | PairGateFlag;
     }
 
+    /// <summary>gInitEntityBase.c:133-137 followed by gInitPlayerUnit.c:204-207.</summary>
+    public void InitializeRecordFlags(uint source)
+    {
+        uint flags = source & 0xFFBFFFFFu;
+        if ((flags & 0x80u) != 0) flags |= 0x01000000u;
+        Flags = (flags & 0xFEFFFFAEu) | 0x40800308u;
+    }
+
     /// <inheritdoc/>
     public override int RecordId => _recordId;
 

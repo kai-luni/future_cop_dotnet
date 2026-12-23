@@ -12,6 +12,8 @@ public readonly record struct PlayerSpawn(int X, int Z, short Heading, sbyte Gro
 {
     /// <summary>Source +0x1A, copied to entity +0x1A by gInitEntityBase.c:131.</summary>
     public short ContactDamage { get; init; } = 0;
+    /// <summary>Source +0x14, copied to entity +0x24 by gInitEntityBase.c:133.</summary>
+    public uint Flags { get; init; } = 0;
 }
 public sealed record PlayerActor(int Id, IReadOnlyList<ResourceReference> Resources)
 {
@@ -79,6 +81,7 @@ public sealed class MisFile
                     BinaryPrimitives.ReadUInt16LittleEndian(spawn[0x18..]))
                 {
                     ContactDamage = BinaryPrimitives.ReadInt16LittleEndian(spawn[0x1A..]),
+                    Flags = BinaryPrimitives.ReadUInt32LittleEndian(spawn[0x14..]),
                 } };
             }
             // gInitPlayerUnit.c:176-189: prefer the signed byte at spawn +0x27 when free;
