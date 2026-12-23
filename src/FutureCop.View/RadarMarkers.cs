@@ -249,7 +249,29 @@ public static class RadarMarkers
         }
     }
 
-    // func_8004EDC8: active entity list first, then the bit-2 lanes from the attached type-35 node.
+    // func_8004EDC8 (gDrawTargetMarkers, gDrawTargetMarkers.c:71-77; asm/us/main.s:73875-74017): the
+    // production HUD walk, called from func_80047F30 after func_8005AB8C. Retail loads the count from
+    // D_800A8F90 (main.s:73920) and walks the D_800A8F98 active-cull pointer table in index order,
+    // gating each entity on +8 > 0 (main.s:73929), +0x23 != 0 (main.s:73933), +0x24 & 0x30 == 0
+    // (main.s:73937) and (+0x23 & 31) < 23 || D_8009FAA4 & 0x80 (main.s:73942), then calls
+    // func_8005B088 with the position at +0x50 (main.s:73948), D_800A6F60[+0x23 & 31], the 0xC/0x5C
+    // size and +0x23 >> 5 (main.s:73953); the bit-2 lanes of the attached type-35 node follow
+    // (main.s:73962-73997). The loop loads no +0x28 word: unlike the map-screen walk func_8004ED18
+    // (gDrawMapRadarBlips.c:39-49; asm main.s:73823-73871), which follows the unit list D_8009FA40,
+    // gates +0x28 != 0 (main.s:73849) and calls func_80065834, the HUD path draws active-cull
+    // members whatever their geometry pointer holds. The port applies the same four gates split
+    // across LevelScene.BuildRadarFrame (id and +0x23 when the DTO is built) and this loop (+0x23
+    // re-check, +0x24 & 0x30, type index vs blink at draw); MenuFlow.BuildHud builds the frame and
+    // HudDraw.Draw consumes it back-to-back, so the per-frame result matches the retail loop.
+    //
+    // Map-screen census (todo 343): func_8004ED18 -> func_80065834 (the model-bounds renderer of
+    // gDrawRadarBlip.c:68-194) is reached retail only from func_8006680C (gDrawMapView,
+    // gDrawMapView.c:140), itself called from the front-end map screen func_800267C8
+    // (gUpdateMapScreenView.c:352). The port has no reachable consumer for that path: MenuScreen
+    // (tools/FcMainMenu/MenuFlow.cs:15) has no map screen, the only MinimapCell (func_800694C8)
+    // consumers are this file's func_8005AB8C ShowMap branch, and LevelScene.cs:4710 already
+    // records gDrawMapView's tile rebuild as unported viewer code. The model-bounds renderer path
+    // is therefore not ported and no consumer is invented for it.
     internal static void DrawBlips(IHudDevice device, HudPlayerBlock player, HudGlobals globals,
         RadarHudFrame frame, Projection projection)
     {
