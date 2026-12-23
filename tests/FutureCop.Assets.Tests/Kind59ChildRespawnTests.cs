@@ -524,6 +524,41 @@ public sealed class Kind59ChildRespawnTests
         Assert.Equal(0, FactoryOf(scene).DebrisFragments.LiveCount);
     }
 
+    /// <summary>Mission boot builds the C free chain; player retirement allocates and reaps from it.</summary>
+    [ConftFact]
+    public void PlayerRetirementAllocatesAndReapsMissionFragmentFreeList()
+    {
+        var scene = new LevelScene(Mission());
+        scene.EnableMechMovement();
+        scene.EnableFiring();
+        for (int i = 0; i < 4; i++) Step(scene);
+        var pool = FactoryOf(scene).DebrisFragments;
+        Assert.Equal(0, pool.AllocationHeadIndex);
+        Assert.Equal(0, pool.FreeHeadIndex);
+        for (int i = 0; i < 199; i++) Assert.Equal(i + 1, pool.NextFreeIndex(i));
+        Assert.Equal(-1, pool.NextFreeIndex(199));
+
+        Assert.Equal(1, scene.PlayerUnit!.HandleMessage(4, scene.Entities!, null));
+        void Advance() => scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital);
+        for (int i = 0; i < 31; i++) Advance();
+        var fracture = Assert.Single(scene.MeshFractures);
+        int count = fracture.Fragments.Count;
+        Assert.InRange(count, 1, 50);
+        Assert.Equal(Enumerable.Range(0, count).Reverse(), fracture.Fragments.Select(f => f.PoolIndex));
+        Assert.Equal(count, pool.FreeHeadIndex);
+
+        int expectedHead = count;
+        for (int frame = 0; frame < 320 && scene.MeshFractures.Count > 0; frame++)
+        {
+            var before = fracture.Fragments.ToArray();
+            Advance();
+            foreach (var f in before.Where(f => !fracture.Fragments.Contains(f))) expectedHead = f.PoolIndex;
+            Assert.Equal(expectedHead, pool.FreeHeadIndex);
+        }
+        Assert.Empty(scene.MeshFractures);
+        Assert.Equal(0, pool.LiveCount);
+    }
+
     /// <summary>
     /// <c>gSpawnMeshFractureDebris.c:263-278,509-512</c>: the fragments left in the shared budget bound the
     /// request, and an exhausted budget - or a missing holder model, <c>:247-253</c> - fails the spawn.
@@ -544,12 +579,24 @@ public sealed class Kind59ChildRespawnTests
                 pool, new PeriodicParticlePoolState(), lowDetail: false);
         }
 
-        var pool = new DebrisFragmentPool { LiveCount = 190 };
-        var last = Make(pool, model)!;
-        Assert.Equal(DebrisFragmentPool.Capacity - 190, last.Fragments.Count);
+        var pool = new DebrisFragmentPool();
+        var owners = new List<MeshFractureEntity>();
+        MeshFractureEntity? owner;
+        while ((owner = Make(pool, model)) is not null)
+        {
+            owners.Add(owner);
+            Assert.InRange(owners.Count, 1, 199);
+        }
+        Assert.True(owners.Count > 1);
+        Assert.Equal(DebrisFragmentPool.Capacity, pool.LiveCount);
+        Assert.Equal(DebrisFragmentPool.Capacity, owners.Sum(o => o.Fragments.Count));
         Assert.Null(Make(pool, model));
-        last.Release();
-        Assert.Equal(190, pool.LiveCount);
+        var released = owners.SelectMany(o => o.Fragments).Select(f => f.PoolIndex).Reverse().ToArray();
+        foreach (var item in owners) item.Release();
+        Assert.Equal(0, pool.LiveCount);
+        Assert.Equal(released[0], pool.FreeHeadIndex);
+        for (int i = 0; i < released.Length - 1; i++) Assert.Equal(released[i + 1], pool.NextFreeIndex(released[i]));
+        Assert.Equal(DebrisFragmentPool.Capacity, pool.NextFreeIndex(released[^1]));
         Assert.Null(Make(new DebrisFragmentPool(), null));
     }
 
