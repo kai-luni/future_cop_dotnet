@@ -1,6 +1,18 @@
 square-spawn in 583664 741382 13360 1280 1280 -4095 0 0 flags 5a key -1
 square-spawn cell 57 depth 1280 mask 0200 flags 5a p0 3711 835 5376 p1 3671 835 5416 p2 3751 835 5415 p3 3750 835 5335 p4 3670 835 5336
 square-spawn chain 57 -1
+square-spawn-sized in 583664 741382 13360 2976 2976 -4095 0 0 flags 5a key -1
+square-spawn-sized cell 57 depth 2976 mask 0200 flags 5a p0 3711 835 5376 p1 3618 835 5469 p2 3804 835 5468 p3 3803 835 5282 p4 3617 835 5283
+square-spawn-sized chain 57 -1
+square-update-1 in 583664 741382 13360 3072 3072 -4089 0 0 flags 5a key -1
+square-update-1 cell 57 depth 3072 mask 0200 flags 5a p0 3711 835 5376 p1 3616 835 5473 p2 3808 835 5470 p3 3805 835 5278 p4 3613 835 5281
+square-update-1 chain 57 -1
+square-update-2 in 583664 741382 13360 3168 3168 -4083 0 0 flags 5a key -1
+square-update-2 cell 57 depth 3168 mask 0200 flags 5a p0 3711 835 5376 p1 3613 835 5476 p2 3811 835 5472 p3 3808 835 5275 p4 3610 835 5279
+square-update-2 chain 57 -1
+square-update-3 in 583664 741382 13360 3264 3264 -4077 0 0 flags 5a key -1
+square-update-3 cell 57 depth 3264 mask 0200 flags 5a p0 3711 835 5376 p1 3612 835 5480 p2 3815 835 5474 p3 3809 835 5271 p4 3606 835 5277
+square-update-3 chain 57 -1
 square-misaligned in 583664 741382 13357 1280 1280 -4095 0 0 flags 5a key -1
 square-misaligned cell 57 depth 1280 mask 0200 flags 5a p0 3711 834 5376 p1 3671 834 5416 p2 3751 834 5415 p3 3750 834 5335 p4 3670 834 5336
 square-misaligned chain 57 -1

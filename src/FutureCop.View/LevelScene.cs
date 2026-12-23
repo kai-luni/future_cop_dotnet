@@ -4199,6 +4199,11 @@ public sealed partial class LevelScene
         UpdateCameraGroundAnchors();
         // gRunEntityWorldTick.c:106-113: gStreamDeferredSpawns (8003FF7C) and D_8009F314 drain.
         StepDeferredSpawns();
+        // gRunEntityWorldTick.c:109-112: the D_8009F314 drain admits this tick's pending light
+        // nodes into the active bucket only now - after gUpdateObjectLights ran (:103 via
+        // gRunSceneListPasses.c:47) - so a light is first integrated on the frame after its spawn.
+        _weapons?.AdmitPendingLightNodes();
+        _secondWeapons?.AdmitPendingLightNodes();
         return result;
         }
         finally

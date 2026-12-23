@@ -249,6 +249,22 @@ public sealed class LevelWeapons
     public List<ParticleLight> LightObjectNodes { get; } = new();
 
     /// <summary>
+    /// Todo 323: the D_8009F314 pending-spawn members among <see cref="LightObjectNodes"/>.
+    /// gSpawnObjectFromTable.c:420-422 pushes every new object onto the pending list and
+    /// gRunEntityWorldTick.c:109-112 drains it into the active bucket only at the tick end, after
+    /// gUpdateObjectLights ran (:103 via gRunSceneListPasses.c:47), so a light spawned during a
+    /// tick is first integrated on the next one. <see cref="AdmitPendingLightNodes"/> is the drain.
+    /// </summary>
+    private readonly HashSet<ParticleLight> _pendingLightNodes = new();
+
+    /// <summary>
+    /// gRunEntityWorldTick.c:109-112: admit this tick's pending light nodes into the active
+    /// bucket (they are already in <see cref="LightObjectNodes"/>; admission only clears the
+    /// pending mark so the next <see cref="UpdateMapLights"/> integrates them).
+    /// </summary>
+    internal void AdmitPendingLightNodes() => _pendingLightNodes.Clear();
+
+    /// <summary>
     /// Todo 323: the D_8009F780 map-light grid (<see cref="MapLightGrid"/>) this block's kind-0x5D
     /// light objects link into through gSpawnDynamicLightEffect / gSpawnDynamicLightNode, fed by
     /// their retained <see cref="LightRequest"/>. The scene allocates it from the GRDB map header
@@ -632,9 +648,11 @@ public sealed class LevelWeapons
                 paramWord: 0, lifetimeTicks: ArmSecondaryLifetime, anchorShot: shot,
                 armSide: MuzzleSide, nearPlayer: false,
                 // gWeaponFireDispatch.c:287-297: an owner spawn on the shot makes its +0x50 (the
-                // muzzle it was just created at) the holder target; the t60 block (b = 0x64) puts
-                // the arm instance state + 0x178 + offset * 76 there.
-                soundAnchor: shot is not null ? (shot.X, shot.Y, shot.Z) : ArmInstance(MuzzleSide));
+                // muzzle it was just created at) the holder target; the no-shot arm passes the t60
+                // block (b = 0x64, the 0x40 holder bit) with the arm instance state + 0x178 +
+                // offset * 76 as the holder.
+                soundAnchor: shot is not null ? (shot.X, shot.Y, shot.Z) : ArmInstance(MuzzleSide),
+                armHolder: shot is null);
 
         Slots.Cycles[slot] = state.Cycle;
         Slots.Timers[slot] = state.Timer;
@@ -2335,6 +2353,11 @@ public sealed class LevelWeapons
             _beamTracers.Remove(expired);
         }
         Beams.RemoveAll(b => b.Expired);
+        // Standalone driver (no scene world tick): this call is one tick, so its end is the
+        // D_8009F314 drain - nodes spawned during the call are first integrated on the next one
+        // (gRunEntityWorldTick.c:103 vs :109-112).
+        if (stepListPasses)
+            AdmitPendingLightNodes();
     }
 
     /// <summary>
@@ -2474,7 +2497,7 @@ public sealed class LevelWeapons
         if (muzzleId != 0)
             SpawnEffect(muzzleId, beam.X, beam.Y, beam.Z, 0, BeamGeometry.MuzzleEffectParam,
                 // unk49 = 0x60 carries the 0x40 bit with unk44 = the firing arm instance (:433-435).
-                null, beam.ArmSide, false, ArmInstance(beam.ArmSide));
+                null, beam.ArmSide, false, ArmInstance(beam.ArmSide), armHolder: true);
         // 0x0E: gAttachNearPlayerEffect (:418-421, func_8005BDE4) attaches the sprite spawned from
         // source->unk0F (def + 0x1B) at row 1 - gGetEntitySpawnBank returns 1 for the player - to
         // the first arm record (b + 0x178, fixed: not the s7 parity instance of the muzzle
@@ -2506,7 +2529,7 @@ public sealed class LevelWeapons
         // param block makes the arm instance b + 0x178 the parent's holder (:226-228, :247).
         ClearCellFlags(column, 0x04, 0);
         SpawnEffect(column, beam.X, beam.Y, beam.Z, 0, BeamGeometry.NearPlayerLifetime, null,
-            0, true, ArmInstance(0));
+            0, true, ArmInstance(0), armHolder: true);
     }
 
     /// <summary>
@@ -2516,7 +2539,7 @@ public sealed class LevelWeapons
     /// </summary>
     private void SpawnEffect(byte column, int x, int y, int z, int paramWord, int lifetimeTicks,
         Shot? anchorShot, int armSide, bool nearPlayer, (int X, int Y, int Z) soundAnchor,
-        PeriodicPlacementAnchor? placementAnchor = null)
+        PeriodicPlacementAnchor? placementAnchor = null, bool armHolder = false)
     {
         if (column == 0) return;
         if (!_spawnRow1.TryGetValue(column, out var record)) return;
@@ -2538,6 +2561,19 @@ public sealed class LevelWeapons
             && shotModel.FrameBounds[0].Length >= 7
             ? shotModel.FrameBounds[0][6]
             : null;
+        // gCreateModelNode.c:214-235: an ownerless param block whose flags carry the 0x40 holder
+        // bit (the beam muzzle's unk49 = 0x60, the near-player block, the no-shot t60 block with
+        // b = 0x64 of gWeaponFireDispatch.c:293-297) makes the arm instance the anchor's holder,
+        // so a zero raw width inherits the arm instance's radius word (ModelInstance.radius >> 4,
+        // gSetModelFrame.c:74) at gBuildNodePlacement.c:254-255.
+        if (armHolder && _lastParts is { } parts
+            && (uint)(2 + armSide) < (uint)parts.Count)
+        {
+            var arm = parts[2 + armSide];
+            if ((uint)arm.Frame < (uint)arm.Model.FrameBounds.Count
+                && arm.Model.FrameBounds[arm.Frame].Length >= 7)
+                anchorScale = arm.Model.FrameBounds[arm.Frame][6];
+        }
         if (!SpawnTableFactory.IsCreated(CreateFromTable(column, (x, y, z), soundAnchor,
                 anchorShot is not null ? (anchorShot.X, anchorShot.Y, anchorShot.Z) : null, basis.W,
                 anchorScale, placementAnchor: placementAnchor))) return;
@@ -2569,6 +2605,11 @@ public sealed class LevelWeapons
         {
             if (created.Record.Kind != LightObjectEffect.SpawnKind) continue;
             var light = new LightObjectEffect(created.Record);
+            // gSpawnObjectFromTable.c:380 stores the placement halfword over dest->unk12 before
+            // message 0 builds the request, and :368-381 copies the placement translation over
+            // the object's +0x58 position.
+            light.SetPlacementSize(created.NodeWidth);
+            light.SetSpawnPosition(x, y, z);
             var request = light.BuildLightRequest((x, y, z));
             var node = new ParticleLight
             {
@@ -2582,6 +2623,7 @@ public sealed class LevelWeapons
                 Lifetime = -1,
             };
             LightObjectNodes.Add(node);
+            _pendingLightNodes.Add(node);
             // Todo 323: the same request materializes as a D_8009F780 grid node through
             // gSpawnDynamicLightEffect -> gSpawnDynamicLightNode (MapLightGrid.SpawnFromRequest),
             // placed by gUpdateDynamicLightNode at the spawn position.
@@ -2627,8 +2669,12 @@ public sealed class LevelWeapons
         {
             if (created.Record.Kind != LightObjectEffect.SpawnKind) continue;
             var light = new LightObjectEffect(created.Record);
+            // gSpawnObjectFromTable.c:380 stores the placement halfword over dest->unk12 before
+            // message 0 builds the request; :368-381 copies the placement translation over +0x58.
+            light.SetPlacementSize(created.NodeWidth);
             // gSpawnObjectFromTable.c:368-381: the light object sits at its own resolved placement.
             var at = created.Position;
+            light.SetSpawnPosition(at.X, at.Y, at.Z);
             var request = light.BuildLightRequest(at);
             var node = new ParticleLight
             {
@@ -2642,6 +2688,7 @@ public sealed class LevelWeapons
                 Lifetime = -1,
             };
             LightObjectNodes.Add(node);
+            _pendingLightNodes.Add(node);
             // Todo 323: the impact request materializes as a D_8009F780 grid node like the
             // muzzle path above (MapLightGrid.SpawnFromRequest at the resolved position).
             node.MapLightNode = MapLightGrid?.SpawnFromRequest(request, at);
@@ -2805,6 +2852,7 @@ public sealed class LevelWeapons
                 if (node.MapLightNode is { } light)
                     MapLightGrid?.FreeNode(light);
                 LightObjectNodes.Remove(node);
+                _pendingLightNodes.Remove(node);
             }
         EffectSpawns.RemoveAt(i);
     }
@@ -2843,18 +2891,19 @@ public sealed class LevelWeapons
     /// Todo 323: the per-frame map-light placement of gRunSceneListPasses.c:47 ->
     /// gUpdateObjectLights (func_80040A00) over the kind-0x5D bucket gListHeads[0], calling
     /// gUpdateDynamicLightNode (func_80049980) for every live light node
-    /// (gUpdateObjectLights.c:57-119). The port runs the direct-path call
-    /// (gUpdateObjectLights.c:116-117) with the retained request words:
-    /// x/z/y = the node position (the object's +0x58 pos, static here), width = depth = the
-    /// scale word (0x500, or size &lt;&lt; 5 when size &gt;= 40 — identical to request extent &lt;&lt; 4
-    /// for every shipped record, since extent = 0x50 below size 0x28 and size &lt;&lt; 1 above it),
-    /// angle/arg7 = the raw request angle words and arg8 = 0.
+    /// (gUpdateObjectLights.c:57-124). Each admitted node runs the full retail integration:
+    /// the flags0f bit-3 skip gate (:65), the velocity and position integration (:68-76), the
+    /// signed size step (:77), the angle steps (:78-83), the colour step (:84-96, ported in
+    /// <see cref="LightObjectEffect.StepColour"/>), the size-derived scale (:97-98) and the
+    /// direct-path placement (:119) with the live position and angle words.
     /// </summary>
     /// <remarks>
-    /// Not ported (todo 323 ## Open): the velocity, size and angle integration and the
-    /// flags0f bit-3 skip gate of gUpdateObjectLights.c:64-83, and the flags1a &amp; 0x100
-    /// parent-transform path (:99-115), so position and angle words stay at their spawn values.
-    /// Colour stepping is ported below (:84-95). The frame
+    /// Nodes still on the D_8009F314 pending list (spawned during this tick) are skipped:
+    /// gRunEntityWorldTick.c:103 runs this pass before the :109-112 drain admits them, so a light
+    /// is first integrated on the frame after its spawn. The flags1a &amp; 0x100 parent-transform
+    /// path (:99-115) stays unported - no ported producer models the light object's parent chain
+    /// (census: 140 of 1135 shipped kind-0x5D records carry src+0x32 bit 0x100, e.g. CONFT bank-1
+    /// column 0x79, but the port resolves the request position once at spawn). The frame
     /// stamp advances by the retail tick delta like gStepGameplayFrameTime steps D_8009FAA4
     /// (gStepGameplayFrameTime.c:59-110); the exact game-clock smoothing is unported.
     /// </remarks>
@@ -2866,14 +2915,23 @@ public sealed class LevelWeapons
             grid.FrameTime = unchecked(grid.FrameTime + step);
         foreach (var node in LightObjectNodes)
         {
-            if (node.MapLightNode is not { } light || node.ObjectLightRequest is not { } request)
+            // gRunEntityWorldTick.c:103 vs :109-112: a node spawned during this tick still waits
+            // on the D_8009F314 pending list, so gUpdateObjectLights does not see it yet.
+            if (_pendingLightNodes.Contains(node))
                 continue;
-            // gUpdateObjectLights.c:84-95 updates the inner node colour by gFrameDelta before placing it.
-            if (!colourSteppingDisabled && node.ObjectLight is { } owner)
+            if (node.MapLightNode is not { } light || node.ObjectLight is not { } owner)
+                continue;
+            // gUpdateObjectLights.c:64-83 with the :65 flags0f bit-3 skip gate.
+            if (!owner.IntegrateMotion(step))
+                continue;
+            // :84-96 updates the inner node colour by gFrameDelta before placing it.
+            if (!colourSteppingDisabled)
                 (light.Red, light.Green, light.Blue) = owner.StepColour(light.Red, light.Green, light.Blue, step);
-            int scale = unchecked((short)request.Width) << 4;
-            grid.UpdateNode(light, node.X, node.Z, node.Y, scale, scale,
-                unchecked((short)request.Angle), unchecked((short)request.Unk1E), 0);
+            // :97-98 scale from the live size word; :119 the direct-path placement with the live
+            // position and angle words (the deliberate x/z/y argument order).
+            int scale = owner.LightScale;
+            grid.UpdateNode(light, owner.PosX, owner.PosZ, owner.PosY, scale, scale,
+                owner.AngleWord, owner.Unk1EWord, 0);
         }
     }
 

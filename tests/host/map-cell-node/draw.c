@@ -259,6 +259,17 @@ static void square(LightNode *n, int flags) {
     n->rgb[0] = 127; n->rgb[1] = 32; n->rgb[2] = 32;
 }
 
+/* The same light with the placement size the retail spawn stores (square-spawn-sized of
+ * map-light-grid.vectors): gSpawnObjectFromTable.c:380 puts the arm-radius halfword 93 over
+ * object->unk12, so the request extent is 186 and the spawn placement scale 2976. */
+static void squareSized(LightNode *n, s32 extent, s32 angle, int r, int g, int b) {
+    place(n, 583664, 741382, 13360, extent, angle, 0x5A);
+    n->idx = -6;
+    n->c = 5;
+    n->d = -1;
+    n->rgb[0] = r; n->rgb[1] = g; n->rgb[2] = b;
+}
+
 int main(int argc, char **argv) {
     static const s16 mirror[9] = { -4096, 0, 0, 0, -3583, -1986, 0, -1986, 3582 };
     static const s16 yaw[9] = { 3547, 0, 2048, 993, -3583, -1720, -1791, -1986, 3102 };
@@ -272,6 +283,18 @@ int main(int argc, char **argv) {
     /* square-draw: the production frame of MapLightGridTests (eye, rotation, cell 5/4, clock 10). */
     square(&n, 0x5A);
     draw("square-draw", &n, 581632, 59008, 675571, confRot, 1, 10, 5, 4, 5);
+    /* square-draw-sized: the same production frame with the placement size the retail spawn stores
+     * (todo 323 attempt 2). The spawn frame itself runs no gUpdateObjectLights integration
+     * (gRunEntityWorldTick.c:103 updates the active bucket before the :109-112 pending drain), so
+     * the first rendered frame shows the spawn state: extent 2976, raw angle -4095, unstepped
+     * rgb 127/32/32, clock 10. */
+    squareSized(&n, 2976, -4095, 127, 32, 32);
+    draw("square-draw-sized", &n, 581632, 59008, 675571, confRot, 1, 10, 5, 4, 5);
+    /* square-draw-sized-u1: the second rendered frame, after one gUpdateObjectLights.c integration
+     * with dt = 5 (:77 size 93 -> 96 -> scale 3072, :78-82 angle -4095 -> -4089, :84-96 colour
+     * 127/32/32 -> 118/29/29 with the steps (-423,-106,-106)); clock 15. */
+    squareSized(&n, 3072, -4089, 118, 29, 29);
+    draw("square-draw-sized-u1", &n, 581632, 59008, 675571, confRot, 1, 15, 5, 4, 5);
     /* Packet layout and draw-mode variants of the same node: POLY_FT4 opaque/semi (flags & 0x30 == 0,
      * bit 1), ABR 2 from bit 5, no-backface bit 0, both high bits. */
     for (i = 0; i < 6; i++) {
