@@ -142,6 +142,7 @@ public sealed partial class LevelScene
         if (_meshFractures.Count == 0) return 0;
         var pass = Pass;
         var origin = pass.Origin;
+        var centre = SceneCentre(pass);                                                    // gRunViewScenePasses.c:80-84
         int faces = 0;
         var rotation = new int[9];
         var corners = new Vertex[4];
@@ -152,7 +153,7 @@ public sealed partial class LevelScene
             // gGetObjectTransform.c:49-64: the anchor's holder, else the anchor's own block.
             var node = entity.Anchor;
             var (x, y, z) = node.Holder is { } holder ? (holder.X, holder.Y, holder.Z) : (node.X, node.Y, node.Z);
-            if (MechMath.VectorLength3D(unchecked(x - origin.X), unchecked(y - origin.Y), unchecked(z - origin.Z))
+            if (MechMath.VectorLength3D(unchecked(x - centre.X), unchecked(y - centre.Y), unchecked(z - centre.Z))
                 > SpawnTableFactory.PlayerRange) continue;                                     // :205-211
             foreach (var fragment in entity.Fragments)
             {
@@ -327,6 +328,7 @@ public sealed partial class LevelScene
         // gRunViewScenePasses.c:84,92 passes the active view position; gRunScreenModule.c:80 sets OFX.
         var pass = Pass;
         var origin = pass.Origin;
+        var centre = SceneCentre(pass);
         int passWidth = pass.ClipX1 - pass.ClipX0;
         int tiles = 0;
         for (int e = 0; e < _periodicEmitters.Count; e++)
@@ -343,7 +345,7 @@ public sealed partial class LevelScene
                 int[] block = emitter.HasOwner ? emitter.OwnerBlock : emitter.Matrix;
                 int bx = block[9], by = block[10], bz = block[11];
                 int dist = MechMath.VectorLength3D(
-                    unchecked(bx - origin.X), unchecked(by - origin.Y), unchecked(bz - origin.Z));
+                    unchecked(bx - centre.X), unchecked(by - centre.Y), unchecked(bz - centre.Z));
                 if (dist > SpawnTableFactory.PlayerRange) continue;
                 // :84-105: the block rotation composes with the camera rotation and the block
                 // position replaces the object position, exactly like the flag-less branch's

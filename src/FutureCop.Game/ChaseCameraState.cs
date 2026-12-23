@@ -328,6 +328,34 @@ public sealed class ChaseCameraState
     }
 
     /// <summary>
+    /// One player's half of <c>gPlacePlayerViews</c> (<c>func_80056634</c>,
+    /// <c>gPlacePlayerViews.c:95-119</c>): the view of the focus entity through the preset its control
+    /// byte +0x11E names, without easing. The table <c>D_8009ACF4</c> starts one 20-byte entry before
+    /// <c>D_8009AD08</c>, so byte <c>n</c> is entry <c>n - 1</c> of <see cref="ViewPresetTable"/>. The
+    /// stored yaw is the focus heading alone (<c>:112</c>); only the eye takes the preset's yaw.
+    /// </summary>
+    /// <remarks>
+    /// Byte 0 and bytes past the 19 entries read neighbouring data in retail. Byte 0 is no usable record
+    /// anyway: the next <c>gUpdateChaseCamera</c> takes state -1 and follows an index pointer read from
+    /// that data (<c>gUpdateChaseCamera.c:282,303-308</c>, word 0x02050104 at 0x8009AEBC). Such a byte
+    /// leaves the view as it is here.
+    /// </remarks>
+    public void PlaceAtFocus((int X, int Y, int Z) position, short heading, sbyte state, int heightBias)
+    {
+        int index = state - 1;
+        if ((uint)index >= (uint)ViewPresetTable.Length) return;
+        var entry = ViewPresetTable[index];
+        Eye = ComputeCameraEye(position.X, position.Y, position.Z, heading, unchecked(heading + entry.Yaw),
+            entry.Pitch, entry.Distance, entry.OffsetX, entry.OffsetY, entry.OffsetZ, Zoom, heightBias,
+            focusActive: true);
+        UnshakenEye = Eye;
+        ShakeOffsets = default;
+        SetCameraRotation(heading, entry.Pitch);
+        ArmCommandWords();
+        HasCamera = true;
+    }
+
+    /// <summary>
     /// Updates the camera transform for one frame (<c>gUpdateChaseCamera</c>,
     /// <c>src/game/gpu-2d-hud/gUpdateChaseCamera.c:249-564</c>): spring follow height, the
     /// <c>selected &gt; 0</c> preset-placement branch (<c>gUpdateChaseCamera.c:263-299</c>:

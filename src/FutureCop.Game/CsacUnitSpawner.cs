@@ -143,7 +143,8 @@ public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNod
     private readonly PathNetwork? _cameraPathNetwork;
     private readonly byte[] _cameraControl = new byte[4];
     private readonly int[] _cameraBasis = new int[9];
-    private bool _cameraHasModelInstance;
+    private readonly Func<Vec3, GroundProbe>? _probeGround;
+    private Func<int, int, int, RailTarget?>? _cameraFindTarget;
     private byte _type26AttackState162;
     private byte _type26State15F;
     private byte _type26Flags160;
@@ -205,6 +206,7 @@ public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNod
         _querySurfaceHeight = querySurfaceHeight;
         _nextRandom = nextRandom;
         _cameraPathNetwork = pathNetwork;
+        _probeGround = probeGround;
         _world = world;
         SpawnMode = spawnMode;
         MessageHandler = messageHandler;
@@ -448,7 +450,7 @@ public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNod
                 case 1: return 0x120;
                 case 2: InitializeCameraOverride(); return 0;
                 case 5:
-                    _cameraFocusMessage?.Invoke(5, this, CameraAnimFlags);
+                    _cameraFocusMessage?.Invoke(5, this, CameraRailFlags);
                     return BaseHandler(message, this, world, data);
                 case 6:
                     Message6Count++;
@@ -528,50 +530,155 @@ public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNod
     public int Id { get; }
     /// <summary>Type-80 signed camera state byte at entity +0x11E.</summary>
     public sbyte CameraState => unchecked((sbyte)_cameraControl[2]);
-    /// <summary>Type-80 heading at entity +0xEE (rail +0x12).</summary>
-    public short CameraHeading => RailMover?.NextDy ?? 0;
-    /// <summary>Model-instance flags at +0xE0.</summary>
-    public uint CameraAnimFlags { get; set; }
-    /// <summary>The four control bytes at entity +0x11C..+0x11F.</summary>
+    /// <summary>
+    /// Type-80 heading at entity +0xEE, which <c>gUpdateChaseCamera.c:278</c> and
+    /// <c>gPlacePlayerViews.c:99</c> read. The rail block of this class sits at +0xA0
+    /// (<c>addiu $a1, $s0, 0xA0</c> at 0x80039CD4), not at the +0xDC of the class-5 entities, so the
+    /// word is the rail's +0x4E, the live (curve-blended) yaw.
+    /// </summary>
+    public short CameraHeading => unchecked((short)(RailMover?.OldYaw ?? 0));
+    /// <summary>
+    /// The word at entity +0xDC whose bit 0x40 keeps or takes the focus away
+    /// (<c>gHandleCameraOverrideMsg.c:104,123</c>, <c>lw $v0, 0xDC($s0)</c> at 0x80039D68 and
+    /// 0x80039E24): the rail's own flag word (+0x3C). Bit 0x40 means the route has no further link
+    /// (<c>gInitRailSegment.c:237-240</c>, <c>gStepPathMover.c:209</c>) or command 19 halted the mover
+    /// (<c>gProcessPathMoverCommands.c</c>), so the camera override ends with its route.
+    /// </summary>
+    public uint CameraRailFlags => RailMover?.Flags ?? 0;
+    /// <summary>
+    /// The four control bytes at entity +0x11C..+0x11F, record +0x38..+0x3B
+    /// (<c>gHandleCameraOverrideMsg.c:85-88</c>, <c>lbu 0x38..0x3B($a0)</c> at 0x80039CB8-0x80039CDC):
+    /// frame-delta override enable and value, chase-camera state and the solo HUD switch.
+    /// </summary>
     public IReadOnlyList<byte> CameraControl => _cameraControl;
     /// <summary>Transformed frame reference vertex at entity +0x5C.</summary>
     public Vec3 CameraReferenceVertex { get; private set; }
+    /// <summary>The matrix at entity +0x2C..+0x4F.</summary>
+    internal IReadOnlyList<int> CameraBasis => _cameraBasis;
 
-    internal void BindCameraFocus(Action<int, LiveEntity, uint>? callback) => _cameraFocusMessage = callback;
+    /// <summary>
+    /// The words past the end of the 0x120-byte type-80 block that <c>gOrientEntityBasis</c> reads
+    /// (<c>gOrientEntityBasis.c:5-14</c>): +0x12A, +0x130, +0x136 and the vector at +0x140.
+    /// </summary>
+    /// <remarks>
+    /// The block comes from the 0x168-byte pool (<c>gInitializeMissionModule.c</c>
+    /// <c>func_80017C68(0x168, 0x82, 0x118, 0x64, 0xFC, 0x145)</c>; <c>gAllocMemory.c</c> mode 3 takes
+    /// the first stride that fits), so the reads stay inside its own slot. Neither
+    /// <c>gCreateFixedPool</c> nor <c>gTakeFixedPoolSlot</c> clears a slot, so retail finds whatever
+    /// the previous occupant or load left there. The port has no such memory: the words default to 0,
+    /// a clean slot, which is an assumption and not a retail value.
+    /// </remarks>
+    internal readonly record struct CameraSlotTail(short Yaw12A, short Pitch130, short Roll136,
+        int X140, int Y144, int Z148);
+
+    /// <summary>See <see cref="CameraSlotTail"/>.</summary>
+    internal CameraSlotTail SlotTail { get; set; }
+
+    internal void BindCameraOverride(Action<int, LiveEntity, uint>? focusMessage,
+        Func<SpawnedCsacUnit, int, int, int, RailTarget?>? findRailTarget)
+    {
+        _cameraFocusMessage = focusMessage;
+        _cameraFindTarget = findRailTarget is null
+            ? null : (type, value, range) => findRailTarget(this, type, value, range);
+    }
 
     private void InitializeCameraOverride()
     {
-        // gInitEntityBase.c:140-157 only binds an instance when an asset list exists.
-        _cameraHasModelInstance = SourceSlot.Record.Resources.Count != 0;
-        if (_cameraHasModelInstance)
-        {
-            CameraAnimFlags = (Flags & 0x80000) != 0 ? 0x10u : 0;
-            if ((Flags & 0x8000) != 0) CameraAnimFlags |= 8;
-            if ((Flags & 0x10000) != 0) CameraAnimFlags |= 4;
-            if (Model is not null && (Model.Flags & 0x40000000) != 0) CameraAnimFlags |= 0x40;
-            if (Model is not null) MechWalker.RotationMatrix(0, 0, 0, _cameraBasis);
-        }
-        // gHandleCameraOverrideMsg.c:83-90 initializes the rail after the base setup.
+        // gBindModelInstanceWithMatrix.c copies the identity matrix when the asset list names a model.
+        if (Model is not null) MechWalker.RotationMatrix(0, 0, 0, _cameraBasis);
         var record = SourceSlot.Record;
-        for (int i = 0; i < 4; i++) _cameraControl[i] = (byte)record.U8(0x48 + i);
-        var rail = new RailPathMover();
-        rail.Initialize(record, _cameraPathNetwork, _nextRandom ?? throw new InvalidOperationException("Camera override requires the level random stream."));
+        for (int i = 0; i < 4; i++) _cameraControl[i] = (byte)record.U8(0x38 + i);     // :85-88
+        var rail = new RailPathMover { TurnBackArm = TurnBackCamera };
+        rail.Initialize(record, _cameraPathNetwork,
+            _nextRandom ?? throw new InvalidOperationException("Camera override requires the level random stream."),
+            _cameraFindTarget, tuningOffset: 0x24);                                    // :89
         if (Model is { FrameBounds.Count: > 0 } model)
             rail.ChildEntry = frame => (uint)frame < (uint)model.FrameBounds.Count
                 && model.FrameBounds[frame] is { Length: >= 5 } entry ? (entry[1], entry[4]) : null;
         RailMover = rail;
         if (rail.IsInitialized) SyncFromRailMover();
-        Flags &= 0x7FFFFFFFu;
-        RefreshCameraReference();
-        _cameraFocusMessage?.Invoke(2, this, CameraAnimFlags);
+        Flags &= 0x7FFFFFFFu;                                                          // :90
+        RefreshCameraReference();                                                      // :91-102
+        _cameraFocusMessage?.Invoke(2, this, CameraRailFlags);                         // :104
     }
 
+    /// <summary>
+    /// <c>gStepPathMover.c:253-256</c> on the type-80 block: the matrix of the target yaw turned half
+    /// round, the reference vertex through it at the position of the last step, then
+    /// <c>gOrientEntityBasis</c>, which overwrites that matrix again.
+    /// </summary>
+    private void TurnBackCamera()
+    {
+        if (RailMover is not { } rail) return;
+        MechWalker.RotationMatrix((rail.TargetYaw + 0x800) & 0xFFF, 0, 0, _cameraBasis);
+        RefreshCameraReference();
+        OrientCameraBasis(rail);
+    }
+
+    /// <summary>
+    /// <c>gOrientEntityBasis</c> (<c>func_80037EB4</c>, <c>gOrientEntityBasis.c:64-102</c>) as it runs
+    /// on a type-80 block. The function addresses the class-5 layout, whose rail flags are at +0x118
+    /// and whose heading words lie behind them. With the rail at +0xA0 the same offsets hit other
+    /// words: +0x118 is the rail's +0x78 (z of the unit vector of the segment being entered), +0xB0 and
+    /// +0xB4 are its next-segment deltas (+0x10/+0x12 as one word, +0x14), and +0x12A and up lie behind
+    /// the block (<see cref="CameraSlotTail"/>).
+    /// </summary>
+    private void OrientCameraBasis(RailPathMover rail)
+    {
+        uint flags = unchecked((uint)rail.NextVector[2]);
+        var tail = SlotTail;
+        if ((flags & 0x200) != 0)
+        {
+            // func_80066F78 with a3 = 0: the bare terrain query, no dynamic objects.
+            var ground = _probeGround?.Invoke(new Vec3(rail.X, rail.Y, rail.Z));
+            if ((flags & 0x100) == 0)
+            {
+                // :70-74: one part surface normal, three parts of the current up row.
+                var normal = ground?.Normal ?? new Vec3(0, 0x10000, 0);
+                int[] up =
+                {
+                    unchecked(normal.X + _cameraBasis[3] * 3) >> 2,
+                    unchecked(normal.Y + _cameraBasis[4] * 3) >> 2,
+                    unchecked(normal.Z + _cameraBasis[5] * 3) >> 2,
+                };
+                // gBuildBasisFromPair.c: row 0 = normalized first x second, row 2 = row 0 x first.
+                var row0 = new int[3];
+                MechMath.GteCross(up, new[] { tail.X140, tail.Y144, tail.Z148 }, row0);
+                MechMath.Normalize(row0);
+                var row2 = new int[3];
+                MechMath.GteCross(row0, up, row2);
+                row0.CopyTo(_cameraBasis, 0);
+                up.CopyTo(_cameraBasis, 3);
+                row2.CopyTo(_cameraBasis, 6);
+                return;
+            }
+            if (ground is { } snapped) rail.Y = snapped.Height;                        // :66
+        }
+        if ((flags & 0x100) != 0)
+        {
+            int[] yaw = { tail.Z148, 0, unchecked(-tail.X140), 0, 0x10000, 0, tail.X140, 0, tail.Z148 };
+            yaw.CopyTo(_cameraBasis, 0);                                               // :76-90
+            return;
+        }
+        int pitch = tail.Pitch130, roll = tail.Roll136;                                // :92
+        if (flags >> 30 != 0)                                                          // :94
+        {
+            pitch = unchecked((ushort)rail.NextDx | (rail.NextDy << 16));
+            roll = rail.NextDz;
+        }
+        MechWalker.RotationMatrix(tail.Yaw12A, pitch, roll, _cameraBasis);             // :95
+        RefreshCameraReference();                                                      // :96-101
+    }
+
+    // :91-102 and :109-120. The frame word +0x70 stays 0: gInitModelInstance clears it and this
+    // handler never calls gSetModelFrame. The rail owns the entity's +0x50 while it has a route.
     private void RefreshCameraReference()
     {
+        var position = RailMover is { Network: not null } rail ? new Vec3(rail.X, rail.Y, rail.Z) : new Vec3(X, Y, Z);
         CameraReferenceVertex = Model is { FrameBounds.Count: > 0 } model
             && model.FrameBounds[0].Length >= 3
-            ? MapObjectModelMath.ReferenceVertex(_cameraBasis, new Vec3(X, Y, Z), model.FrameBounds[0])
-            : new Vec3(X, Y, Z);
+            ? MapObjectModelMath.ReferenceVertex(_cameraBasis, position, model.FrameBounds[0])
+            : position;
     }
 
     private void StepCameraOverride(int dt)
@@ -589,13 +696,13 @@ public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNod
         }
         if (RailMover is { } rail && _nextRandom is not null)
         {
-            int changed = rail.UpdatePathMoverMotion(dt, _nextRandom, _querySurfaceHeight, null);
+            int changed = rail.UpdatePathMoverMotion(dt, _nextRandom, _querySurfaceHeight, _cameraFindTarget);
             if (rail.Network is not null) SyncFromRailMover();
-            if (changed != 0) RefreshCameraReference();
+            if (changed != 0) RefreshCameraReference();                                // :109-120
 
             if (rail.Retired && _world is not null) LiveEntity.Retire(this, _world);
         }
-        _cameraFocusMessage?.Invoke(6, this, CameraAnimFlags);
+        _cameraFocusMessage?.Invoke(6, this, CameraRailFlags);                         // :121-129
     }
     public CsacSpawnerSlot SourceSlot { get; }
     public int EntityType { get; }
@@ -1412,6 +1519,13 @@ public sealed class CsacUnitSpawner
     public Action<int, LiveEntity, uint>? CameraFocusMessage { get; set; }
 
     /// <summary>
+    /// <c>gFindTargetEntity(self, type, value, 1, range, 0xFFFF0000, 0)</c> over D_800A8F90 for the rail
+    /// of a type-80 unit (<c>gSelectNextPathNode.c:114-115</c>). The scene binds it, because the table
+    /// is spread over the entity world, the map-object registry, the Sky Captain and the players.
+    /// </summary>
+    public Func<SpawnedCsacUnit, int, int, int, RailTarget?>? FindRailTarget { get; set; }
+
+    /// <summary>
     /// Optional terrain height sampler <c>(x, z) -&gt; groundY</c> used by spawned units.
     /// When null, falls back to the attached <see cref="MapObjectRegistry.GroundHeight"/> probed at
     /// <see cref="GroundProbeY"/>.
@@ -1595,7 +1709,7 @@ public sealed class CsacUnitSpawner
         {
             Model = ResolveModel?.Invoke(slot.ModelId),
         };
-        unit.BindCameraFocus(CameraFocusMessage);
+        unit.BindCameraOverride(CameraFocusMessage, FindRailTarget);
         _world.SpawnBeforeAppend(unit, () =>
         {
             _registry?.QueueOrApplyEntityOccupancy(unit);
@@ -1748,7 +1862,7 @@ public sealed class CsacUnitSpawner
         // gInitEntityBase (func_8002A5F4) binds the Cobj at entity +0x28; the tick then reads the
         // 3DBB records behind it for obj+0x5C (gUpdateHoverEnemy.c:384, gUpdateFallMotion.c:122).
         unit.Model = ResolveModel?.Invoke(slot.ModelId);
-        unit.BindCameraFocus(CameraFocusMessage);
+        unit.BindCameraOverride(CameraFocusMessage, FindRailTarget);
         if (unit.RailMover is { } rail && unit.Model is { FrameBounds.Count: > 0 } model)
         {
             // gInitEntityBase (func_8002A5F4) binds the Cobj at entity +0x28.
