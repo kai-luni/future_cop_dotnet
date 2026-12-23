@@ -2,17 +2,21 @@ using System.Buffers.Binary;
 using FutureCop.Assets;
 using FutureCop.Game;
 using FutureCop.Game.Mech;
+using FutureCop.View;
 using Xunit;
 
 namespace FutureCop.Assets.Tests;
 
 /// <summary>
-/// Asset-free regression tests for the default-set slope-aligned type-11 spawn branch
+/// Regression tests for the default-set slope-aligned type-11 spawn branch
 /// (<c>gInitType11Entity.c:163-169</c>) on <see cref="CsacUnitSpawner"/> /
-/// <see cref="SpawnedCsacUnit"/>. All tests use synthetic records and synthetic surface/probe
-/// delegates; no retail disc archive is read and no shipped-record claim is made here (every
-/// shipped record carries <c>+0x25 == 0</c>, pinned separately by
+/// <see cref="SpawnedCsacUnit"/>. The synthetic tests use synthetic records and synthetic
+/// surface/probe delegates and make no shipped-record claim (every shipped record carries
+/// <c>+0x25 == 0</c>, pinned separately by
 /// <see cref="DeferredScenePropTests.NoShippedType11RecordTakesTheSlopeAlignedBranch"/>).
+/// The one retail-driven test, <see cref="FlaggedSceneRecord_TakesTheSlopeBranchThroughTheRealLevelSceneSetup"/>,
+/// patches a disc copy to prove the production <see cref="LevelScene"/> setup binds the terrain
+/// probe (PR #93 review finding 4, todo 184b).
 /// </summary>
 public sealed class Type11SlopeAlignedTests
 {
@@ -261,6 +265,68 @@ public sealed class Type11SlopeAlignedTests
         var basis2 = new int[9];
         unit2.FillBasis(basis2);
         Assert.Equal(expectedYaw, basis2);
+    }
+
+    /// <summary>
+    /// PR #93 review finding 4 (todo 184b): the slope-aligned arm must be reachable from the
+    /// production scene setup, not only from a synthetic spawner. The test copies OVMP.MIS, sets
+    /// tACT <c>+0x25</c> bit 0 on the Csac type-11 sign record 50 (the record
+    /// <see cref="DeferredScenePropTests.OvmpType11Sign_SnapsToTheQueriedSurfaceHeightInsteadOfTheRecordY"/>
+    /// drives) and runs the same Cfun-gate drive against the patched copy through the scene's own
+    /// <see cref="CsacUnitSpawner"/> bindings: <c>gInitType11Entity.c:162</c> queries the ranked
+    /// surface, <c>:163-164</c> re-derives pos.y with the scene-bound <c>gGetGroundHeight</c>
+    /// (<c>func_80066F78</c>) probe at that height, and <c>:165-169</c> builds the basis with
+    /// <c>gBuildBasisFromPair</c> (<c>func_800192AC</c>, <c>gBuildBasisFromPair.c:49-55</c>) from
+    /// the probed normal. Without the LevelScene probe binding the same drive falls back to the
+    /// <c>:171-180</c> yaw matrix, so this test fails there.
+    /// </summary>
+    [RetailFact]
+    public void FlaggedSceneRecord_TakesTheSlopeBranchThroughTheRealLevelSceneSetup()
+    {
+        string mission = RetailMissions.Find("PA/OVMP.MIS")!;
+        Assert.True(File.Exists(mission), "PA/OVMP.MIS is missing from the retail disc.");
+        byte[] bytes = File.ReadAllBytes(mission);
+        var shipped = MissionEntities.Parse(bytes).Single(r =>
+            r.Id == 50 && r.Container == EntityContainer.Csac && r.Type == SpawnedCsacUnit.Type11EntityType);
+        Assert.Equal(0, shipped.U8(0x25));               // the shipped byte (census-pinned)
+        bytes[shipped.ChunkOffset + 8 + 0x25] |= 1;      // tACT +0x25 bit 0: the :163 slope gate
+        string patched = Path.Combine(Path.GetTempPath(), $"ovmp-sign50-slope-{Guid.NewGuid():N}.MIS");
+        try
+        {
+            File.WriteAllBytes(patched, bytes);
+            var scene = new LevelScene(patched) { EnableCsacSpawner = true };
+            scene.EnableMechMovement();
+            scene.EnableObjectives();
+            var spawner = scene.CsacSpawner!;
+            var slot = spawner.Slots.Single(s => s.Record.Id == 50);
+            Assert.Equal(1, slot.Record.U8(0x25) & 1);   // the scene parsed the flagged record
+
+            spawner.GatePredicate = (s, _) => s.Record.Id == 50;
+            Assert.True(spawner.ApplyCommandById(50, CsacUnitSpawner.CommandQueueBurst, 1));
+            scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital);
+
+            var sign = Assert.Single(spawner.SpawnedUnits.Where(u => u.RecordId == 50));
+            // :162 ran first: pos.y = gQuerySurfaceHeight(&pos, sel) + base (selector 0 -> rank
+            // -1, lift 0 on every PA record), and :163-164 probes gGetGroundHeight(&pos, &out, 0, 0)
+            // at exactly that (X, surfaceY, Z) through the scene-bound func_80066F78 terrain probe.
+            int surfaceY = LevelGround.PlacementHeight(scene.Map, sign.X, sign.Z, -1) ?? 0;
+            var probe = MechGround.Probe(scene.Map, new Vec3(sign.X, surfaceY, sign.Z));
+            Assert.True(probe.Normal.HasValue, "the terrain probe wrote no surface normal");
+            Assert.Equal(probe.Height, sign.Y);
+            // :165-169: gBuildBasisFromPair(&out, &vec, basis) from the probed normal and
+            // vec = (cos, 0, sin) of the record yaw (tACT +0x26 = 0x800 here), checked against
+            // the independent C transcription of the basis arithmetic.
+            var normal = probe.Normal.Value;
+            int[] expected = COracle.SlopeBasis(new[] { normal.X, normal.Y, normal.Z }, shipped.U16(0x26));
+            int[] actual = LevelScene.UnitBasisOf(sign);
+            Assert.Equal(expected, actual);
+            // Non-vacuity: the :171-180 yaw matrix the unbound path falls back to differs.
+            Assert.NotEqual(COracle.YawBasis(shipped.U16(0x26)), actual);
+        }
+        finally
+        {
+            File.Delete(patched);
+        }
     }
 
     /// <summary>
