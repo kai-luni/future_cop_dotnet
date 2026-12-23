@@ -265,8 +265,11 @@ public sealed class CaptureObjective : LiveEntity, IEntityCommandTarget
     /// </summary>
     public ObjectiveChildPart? ChildPart { get; }
 
-    /// <summary>Script word 2 of the request (obj+0x9C), an RPNS offset.</summary>
-    public int Script { get; }
+    /// <summary>
+    /// Script word 2 of the request (obj+0x9C), an RPNS offset; the same slot
+    /// <see cref="LiveEntity.FrameScript"/> models on every entity.
+    /// </summary>
+    public int Script => FrameScript;
 
     /// <summary>
     /// tACT +0x38: obj+0xEC and obj+0xF2, the authored heading. gInitObjectFromDef builds the outpost
@@ -311,7 +314,7 @@ public sealed class CaptureObjective : LiveEntity, IEntityCommandTarget
         Id = id; X = x; Y = y; Z = z;
         TeamA = teamA; TeamB = teamB; MarkA = markA; MarkB = markB; StepA = stepA; StepB = stepB;
         ReachWord = reachWord; Team = team; Mark = mark; Value92 = value92; Value93 = value93;
-        Flags = flags; ModelId = modelId; ChildModelId = childModelId; Script = script;
+        Flags = flags; ModelId = modelId; ChildModelId = childModelId; FrameScript = script;
         Heading = heading; ChildAngle = childAngle;
         Group = group;
         PropFlags = propFlags;
