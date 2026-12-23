@@ -766,7 +766,7 @@ public sealed class LevelWeapons
     /// order right after the matrix copy and before the damage window and the contact walk, so a
     /// lobe arc rides the same expanded radius the contact pass measures. See
     /// <see cref="DomeLobeField"/> for the per-lobe arithmetic and <see cref="AppendDomeArcs"/> for
-    /// the three-frame life of the ribbon node.
+    /// the colour-drained life of the ribbon node.
     /// </para>
     /// <para>
     /// Armed-lobe sprite, :370-376: the check block runs for every candidate that reaches it - the one
@@ -920,24 +920,26 @@ public sealed class LevelWeapons
     }
 
     /// <summary>
-    /// The per-frame life of the dome lobe ribbons, i.e. the beam node list D_8009F38C the lobes push
-    /// their gCreateRibbonBeam node onto. gTickBeamNodeList (func_8007364C) draws the node on the frame
-    /// it was created, sets its 0x800 "active" bit on the next pass, steps it on the pass after that
-    /// (gStepBeamNode raises 0x1000 once no entry reports activity, gStepBeamNode.c:133-137) and
-    /// unlinks it on the following one - three draws. The entry timers the step drains (+0x0C..+0x0F)
-    /// are never initialised by gCreateRibbonBeam, so the minimum life is the one the port keeps, and
-    /// the strip itself is fixed at creation (gCreateRibbonBeam.c:132-135).
+    /// One list pass for dome ribbon nodes. The creation pass only activates the node; subsequent
+    /// passes drain its entry colour and integrate any side buffer. A node marked 0x1000 on the
+    /// previous pass is unlinked before drawing (gTickBeamNodeList.c:58-73).
     /// </summary>
     private void AppendDomeArcs()
     {
-        for (int i = 0; i < _domeArcs.Count; i++)
-            _domeArcs[i] = _domeArcs[i] with { Age = _domeArcs[i].Age + 1 };
-        _domeArcs.RemoveAll(arc => arc.Age > DomeArcFrames);
+        for (int i = _domeArcs.Count - 1; i >= 0; i--)
+        {
+            var live = _domeArcs[i];
+            if (live.Arc.Retiring)
+            {
+                _domeArcs.RemoveAt(i);
+                continue;
+            }
+            if (live.Age > 0)
+                StepBeamListNode(live.Arc, RetailClock.TicksPerFrame);
+            _domeArcs[i] = live with { Age = live.Age + 1 };
+        }
         foreach (var arc in _domeArcs) BeamPrimitives.Add(arc.Arc);
     }
-
-    /// <summary>Draws of one dome lobe ribbon node: its creation frame and two list passes (see <see cref="AppendDomeArcs"/>).</summary>
-    public const int DomeArcFrames = 3;
 
     /// <summary>
     /// The +0x18 flag byte of the player's dome patch mesh, the byte gSpawnLobeArc reads as

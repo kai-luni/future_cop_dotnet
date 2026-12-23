@@ -415,7 +415,8 @@ public static class BeamGeometry
     {
         ArgumentNullException.ThrowIfNull(draw);
         var p = ArmedLobeParams;
-        return new RibbonBeam(p, TessellateStrip(p.Segments, p.Arg9, p.Arg10, start, end, draw));
+        var rings = TessellateStrip(p.Segments, p.Arg9, p.Arg10, start, end, draw, out var velocities);
+        return new RibbonBeam(p, rings) { Velocities = velocities };
     }
 
     /// <summary>The fixed parameter set of the armed-lobe gCreateRibbonBeam call (gUpdateDomeFieldEffect.c:372-374).</summary>
