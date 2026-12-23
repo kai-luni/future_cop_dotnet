@@ -55,16 +55,23 @@ public static class EnemyMath
 
     /// <summary>
     /// func_80019F54 gApproxVectorLength: max + (mid + min) / 4 of the absolute
-    /// components (src/game/80019F54.c:44-71).
+    /// components (src/game/utilities/gApproxVectorLength.c:31-61).
     /// </summary>
     public static int ApproxVectorLength(int[] v)
     {
-        int a = Math.Abs(v[0]);
-        int b = Math.Abs(v[1]);
-        int c = Math.Abs(v[2]);
-        // Two conditional swaps sort a >= b >= c (signed negation is used ibid.).
+        // gApproxVectorLength.c:37-48 negates with `if (x < 0) x = -x`; the retail listing
+        // asm/us/main.s:12103-12115 lowers that to negu, which wraps int.MinValue back to
+        // int.MinValue instead of throwing like Math.Abs(int).
+        int a = v[0];
+        if (a < 0) a = unchecked(-a);
+        int b = v[1];
+        if (b < 0) b = unchecked(-b);
+        int c = v[2];
+        if (c < 0) c = unchecked(-c);
+        // Two conditional swaps sort a >= b >= c with the signed slt of main.s:12114-12122.
         if (a < b) (a, b) = (b, a);
         if (a < c) (a, c) = (c, a);
+        // addu wraps the sum and sra is the arithmetic shift (main.s:12130-12133).
         return unchecked(a + ((b + c) >> 2));
     }
 
