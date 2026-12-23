@@ -64,5 +64,5 @@ int main(void)
         if (o.position.x != v[11] || o.position.y != v[12] || o.position.z != v[13] || session.field != v[14]) return 10 + count;
         count++;
     }
-    return count == 4 ? 0 : 7;
+    return count == 5 ? 0 : 7;
 }
