@@ -194,6 +194,8 @@ public sealed partial class LevelScene
                 _spawnFactory.Random = () => unchecked((uint)_primaryRandom.Next());
                 _spawnFactory.OnPeriodicEmitterSpawned = RegisterPeriodicEmitter;
                 _spawnFactory.OnGlowActorSpawned = RegisterGlowActor;
+                _spawnFactory.OnChildDomeSpawned = RegisterChildDome;
+                _spawnFactory.OnMeshFractureSpawned = RegisterMeshFracture;
                 // gSpawnObjectFromTable.c:411-413: the record's +0x2E strength and +0x30 radius start
                 // a func_800410BC blast at the spawn point with D_8009F374 (_spawnMotionContext) as the
                 // source record (0/null outside gSpawnBeamContactImpact / gSweepBeamSegments).
@@ -1036,7 +1038,7 @@ public sealed partial class LevelScene
                     // (gGetEntitySpawnBank.c:55-58) instead of indexing D_800A0C70.
                     if (contact.SlotIndex != 0)
                         meta.Weapons.SpawnProjectileImpact(contact.SlotIndex, contact.Position,
-                            meta.Basis, meta.AnchorScale);
+                            meta.Basis, meta.AnchorScale, meta.Model);
                     return;
                 }
                 ObjectRegistry.SpawnEntitySlotTypes(entity, record, mask, mode: 2);
@@ -3623,7 +3625,42 @@ public sealed partial class LevelScene
         spawns.TypeAtOwnerSpawns.Add(new TypeAtOwnerSpawn(RetireDebrisColumnOwner,
             SpawnColumnKind(1, RetireDebrisColumnOwner), 0, new[] { x, y, z }, 0) { Row = 1, OwnedByEntity = true });
         spawns.TypeAtOwnerSpawns.Add(new TypeAtOwnerSpawn(RetireDebrisColumnChild,
-            SpawnColumnKind(1, RetireDebrisColumnChild), 0, new[] { x, y, z }, 0) { Row = 1, OwnedByEntity = true });
+            SpawnColumnKind(1, RetireDebrisColumnChild), 0, new[] { x, y, z }, 0)
+        {
+            Row = 1, OwnedByEntity = true,
+            Anchor = CompanionInstance(unit) is { } companion ? new SpawnAnchorNode(companion) : null,
+        });
+    }
+
+    /// <summary>
+    /// The instance at <c>+0x28</c> of the player's child part (<c>o-&gt;child</c>, the owner of
+    /// gRetirePlayerUnit.c:99) in the pose the frame drew it in: the companion model with its world
+    /// basis and position (gUpdateTwoPartRig.c:80-97) and the frame of its own track.
+    /// </summary>
+    private SpawnModelInstance? CompanionInstance(PlayerUnit unit)
+    {
+        int slot = ReferenceEquals(unit, _secondPlayerUnit) ? 1 : 0;
+        if ((slot == 1 ? _secondPlayer : _walker) is not { } body) return null;
+        var parts = slot == 1 ? SecondPlayerParts(body) : _parts;
+        if (parts.Count < 2) return null;
+        var part = parts[1];
+        Gte.Mat matrix;
+        if (_respawnCompanion[slot] is { } pose)
+            matrix = pose;
+        else
+        {
+            var aim = slot == 1 ? _secondPlayerAim : _playerAim;
+            bool worldAligned = slot == 1 ? aim.Pitch != 0 || aim.YawOffset != 0 : _poseHeading.HasValue;
+            var local = part.Matrix;
+            if (!worldAligned && _animateWalker && body.Angle != 0)
+            {
+                var (sin, cos) = MechMath.SinCos(body.Angle);
+                local = ScriptRender.Compose(local,
+                    new Gte.Mat(new[] { cos, 0, -sin, 0, 0x10000, 0, sin, 0, cos }, 0, 0, 0));
+            }
+            matrix = local with { Tx = body.X + local.Tx, Ty = body.Y + local.Ty, Tz = body.Z + local.Tz };
+        }
+        return new SpawnModelInstance(part.Model, matrix.W, matrix.Tx, matrix.Ty, matrix.Tz, part.Frame);
     }
 
     /// <summary>
@@ -4041,6 +4078,7 @@ public sealed partial class LevelScene
         _secondWeapons?.AdvanceRibbonEmitters(frameDelta, Map);
         AdvancePeriodicEmitters(frameDelta);
         AdvanceGlowActors(frameDelta);
+        AdvanceMeshFractures(frameDelta);
         if (canPollPlayer)
         {
             _playerAim.Validate(_walker);
@@ -4289,7 +4327,7 @@ public sealed partial class LevelScene
 
     private readonly List<Kind59GlowActor> _glowActors = new();
     private readonly List<Kind59GlowActor> _pendingGlowActors = new();
-    private readonly Dictionary<ProjectileContact, (LevelWeapons Weapons, int[] Basis, short AnchorScale)> _projectileImpactMeta = new();
+    private readonly Dictionary<ProjectileContact, (LevelWeapons Weapons, int[] Basis, short AnchorScale, Model? Model)> _projectileImpactMeta = new();
 
     /// <summary>Live kind-<c>0x59</c> glow actors registered in bucket 1 (<c>D_800A1070[1]</c>, <c>gPrependSpawnNodeByKind.c:43</c>).</summary>
     public IReadOnlyList<Kind59GlowActor> GlowActors => _glowActors;
@@ -4301,26 +4339,39 @@ public sealed partial class LevelScene
     {
         if (_pendingGlowActors.Contains(actor) || _glowActors.Contains(actor)) return;
         actor.ViewGroundAnchorProvider = ViewGroundAnchors;
-        actor.OnLifecycleSpawned = (created, _) =>
-        {
-            var position = actor.ResolveWorldPosition();
-            // gSpawnObjectFromTable.c:322-324,419-421: kind-5C joins bucket 2.
-            foreach (var item in created)
-            {
-                if (item.Record is not { Kind: SpawnTableEntry.KindDomeMeshEffect, Payload.Length: >= 0x54 } record)
-                    continue;
-                _domeMuzzleEffects.Add(new DomeMuzzleEffect(record, DomeMeshOf(record),
-                    position.X, position.Y, position.Z, item.NodeWidth));
-            }
-        };
+        // gUpdateSpawnNodeLifecycle.c:63-75 creates every kind through the one constructor switch; the
+        // factory's listeners admit what it built: 0x59 here, 0x5C RegisterChildDome, 0x5A
+        // RegisterMeshFracture, 0x5E RegisterPeriodicEmitter. Bank 1 holds no other timed child of a
+        // kind-0x59 record. The shipped 0x59 -> 0x57 cells (columns 0x65/0x6C, 0x3D/0x44) and the other
+        // 0x59 -> 0x5A cells are all in bank 0, whose only requests in the port are the attack
+        // definitions' (gFireEntityWeapon.c:431-448): no shipped definition reaches their parents. The
+        // entity-slot columns of gSpawnEntitySlotTypes.c:80-101 are resolved for occupancy only, so a
+        // parent from there does not exist here. Kind59ChildRespawnTests holds the census.
         _pendingGlowActors.Add(actor);
+    }
+
+    private readonly List<DomeMuzzleEffect> _pendingDomeEffects = new();
+
+    /// <summary>
+    /// A kind-<c>0x5C</c> child joins bucket 2 at the position the factory gated it at
+    /// (<c>gSpawnObjectFromTable.c:322-324,368-381,420-422</c>).
+    /// </summary>
+    private void RegisterChildDome(SpawnedTableObject item)
+    {
+        if (item.Record.Payload.Length < 0x54) return;
+        _pendingDomeEffects.Add(new DomeMuzzleEffect(item.Record, DomeMeshOf(item.Record),
+            item.Position.X, item.Position.Y, item.Position.Z, item.NodeWidth));
     }
 
     private void FlushPendingGlowActors()
     {
-        if (_pendingGlowActors.Count == 0) return;
         // gSpawnObjectFromTable.c:419-421 prepends to gPendingSpawnList, then gRunEntityWorldTick.c:109-112
         // drains it via gPrependSpawnNodeByKind into gListHeads[1]; double-LIFO is a head-first batch prepend.
+        // A node spawned before or during the tick is therefore first stepped in the next one.
+        _domeMuzzleEffects.AddRange(_pendingDomeEffects);
+        _pendingDomeEffects.Clear();
+        _meshFractures.InsertRange(0, _pendingMeshFractures);
+        _pendingMeshFractures.Clear();
         _glowActors.InsertRange(0, _pendingGlowActors);
         _pendingGlowActors.Clear();
     }
@@ -4374,7 +4425,7 @@ public sealed partial class LevelScene
             short anchorScale = shot.Model is { FrameBounds.Count: > 0 } model && model.FrameBounds[0].Length >= 7
                 ? model.FrameBounds[0][6]
                 : (short)0x100;
-            _projectileImpactMeta[projectile] = (weapons, basis, anchorScale);
+            _projectileImpactMeta[projectile] = (weapons, basis, anchorScale, shot.Model);
             if (weapons.IsKind15(shot)) weapons.RetireKind15(shot);
             else weapons.Shots.Remove(shot);
         }
@@ -5872,8 +5923,10 @@ public sealed partial class LevelScene
         ResupplyPadPrimitives = resupplyPads;
 
         // Painter's order, far first, stable for equal keys (submission order). Passes run in the
-        // exact retail gRunViewScenePasses.c:91-94 order: bucket 2 (attached models/domes), bucket 3
-        // (point tiles), bucket 1 (kind-0x59 glow discs/ray bursts), bucket 5 (ribbons).
+        // exact retail gRunViewScenePasses.c:90-94 order: bucket 4 (kind-0x5A debris fragments),
+        // bucket 2 (attached models/domes), bucket 3 (point tiles), bucket 1 (kind-0x59 glow
+        // discs/ray bursts), bucket 5 (ribbons).
+        DebrisFragmentFaces = QueueDebrisFragments(view, ref drawOrder);
         int enemyMuzzlePrimitives = QueueEnemyMuzzleEffects(view, ref drawOrder);
         PeriodicParticleTiles = QueuePeriodicParticles(view, ref drawOrder);
         GlowNodeTriangles = QueueGlowNodes(view, ref drawOrder);

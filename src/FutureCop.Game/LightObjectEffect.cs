@@ -295,6 +295,8 @@ public sealed class Kind59GlowActor
     internal int[]? SpawnAnchorBasis { get; set; }
     internal short? SpawnAnchorScale { get; set; }
     internal PeriodicPlacementAnchor? SpawnPlacementAnchor { get; set; }
+    /// <summary><c>object-&gt;unk1C</c> (<c>gSpawnObjectFromTable.c:353</c>) when the request carried the owner's instance.</summary>
+    internal SpawnAnchorNode? SpawnAnchorNode { get; set; }
     internal SpawnTableRecord? SpawnRecord { get; set; }
 
     /// <summary>
@@ -705,6 +707,8 @@ public sealed class Kind59GlowActor
                 childEmitter.Flags1A &= 0xF7FF;
             }
         }
+        // :68. The :69-75 clamp only applies to a node's clone of itself, never to a kind-0x5A child.
+        if (root.MeshFracture is { } fracture) fracture.Unk18 = Unk18;
 
         OnLifecycleSpawned?.Invoke(created, stepResult);
     }

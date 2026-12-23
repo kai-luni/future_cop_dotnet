@@ -91,6 +91,98 @@ public sealed partial class LevelScene
         _pendingPeriodicEmitters.Clear();
     }
 
+    private readonly List<MeshFractureEntity> _meshFractures = new();
+    private readonly List<MeshFractureEntity> _pendingMeshFractures = new();
+
+    /// <summary>Live kind-<c>0x5A</c> polygon fractures in bucket 4 (<c>D_800A1070[4]</c>, <c>gPrependSpawnNodeByKind.c:46</c>).</summary>
+    public IReadOnlyList<MeshFractureEntity> MeshFractures => _meshFractures;
+
+    /// <summary>Polygon fragments the last <see cref="Render"/> queued for <see cref="MeshFractures"/>.</summary>
+    public int DebrisFragmentFaces { get; private set; }
+
+    private void RegisterMeshFracture(MeshFractureEntity entity) => _pendingMeshFractures.Add(entity);
+
+    /// <summary>
+    /// Bucket 4 of the world tick: the lifecycle pass (<c>gRunEntityWorldTick.c:78-101</c>), then
+    /// gTickDebrisList (<c>gRunSceneListPasses.c:49</c>), then gUpdateDebrisOwners
+    /// (<c>gRunEntityWorldTick.c:104</c>).
+    /// </summary>
+    private void AdvanceMeshFractures(int dt)
+    {
+        if (_meshFractures.Count == 0) return;
+        for (int i = 0; i < _meshFractures.Count;)
+        {
+            if (_meshFractures[i].UpdateLifecycle(dt))
+            {
+                _meshFractures[i].Release();
+                _meshFractures.RemoveAt(i);
+            }
+            else i++;
+        }
+        uint frame = SpawnFactory.ParticlePoolState.FrameCounter;
+        foreach (var entity in _meshFractures)
+            entity.Step(dt, frame, (x, y, z) => LevelGround.Height(Map, x, y, z, out _));
+        foreach (var entity in _meshFractures) entity.RemoveExpired();
+    }
+
+    /// <summary>
+    /// gDrawDebrisFragments (<c>func_8004C5C8</c>, <c>gDrawDebrisFragments.c:176-243</c>): an object whose
+    /// parent transform lies within 0x1FFFF of the view anchor draws each fragment under its own spin
+    /// at its own position. Both sides are drawn, a corner with clip bit 0 drops the polygon
+    /// (<c>:233</c>), and gEmitFlatShadedPoly sorts it by the first corner's depth alone
+    /// (<c>gEmitFlatShadedPoly.c:99</c>).
+    /// </summary>
+    /// <remarks>
+    /// The one normal of the flat shading call (gGteShadeNccs) has no counterpart: the port draws
+    /// model faces unlit. The UV offset of the anchor (<c>:212-215</c>) stays out as well, like it does
+    /// where the port draws the same companion alive.
+    /// </remarks>
+    private int QueueDebrisFragments(Gte.Mat view, ref int drawOrder)
+    {
+        if (_meshFractures.Count == 0) return 0;
+        var pass = Pass;
+        var origin = pass.Origin;
+        int faces = 0;
+        var rotation = new int[9];
+        var corners = new Vertex[4];
+        foreach (var entity in _meshFractures)
+        {
+            if ((entity.Flags0F & 8) != 0 || (entity.Flags7B & 0x18) != 0 || entity.Model is not { } model)
+                continue;                                                                      // :197-203
+            // gGetObjectTransform.c:49-64: the anchor's holder, else the anchor's own block.
+            var node = entity.Anchor;
+            var (x, y, z) = node.Holder is { } holder ? (holder.X, holder.Y, holder.Z) : (node.X, node.Y, node.Z);
+            if (MechMath.VectorLength3D(unchecked(x - origin.X), unchecked(y - origin.Y), unchecked(z - origin.Z))
+                > SpawnTableFactory.PlayerRange) continue;                                     // :205-211
+            foreach (var fragment in entity.Fragments)
+            {
+                MechWalker.RotationMatrix(fragment.AngleA, fragment.AngleB, 0, rotation);      // :218
+                var position = fragment.Position;
+                var placed = Gte.Load(PlacedMatrix(position[0], position[1], position[2], view, rotation));
+                for (int i = 0; i < fragment.Type; i++) corners[i] = fragment.Corners[i];
+                var screen = ModelRender.Project(placed, new ArraySegment<Vertex>(corners, 0, fragment.Type),
+                    Focal, pass.Ofx, Ofy, pass.PlayerCount);                                   // :232
+                bool clipped = false;
+                foreach (var corner in screen) clipped |= (corner.Clip & 1) != 0;
+                if (clipped) continue;                                                         // :233
+                // The corner order of gEmitFlatShadedPoly.c:124-126,158-161 is the one Work keeps:
+                // v0, v1, v3, v2 for a quad.
+                var work = fragment.Type == 4
+                    ? new Work(screen[0].Xy, screen[1].Xy, screen[3].Xy, screen[2].Xy, screen[0].Z)
+                    : new Work(screen[0].Xy, screen[1].Xy, screen[2].Xy, 0, screen[0].Z);
+                _drawQueue.Add(new DrawItem
+                {
+                    Key = work.Z,
+                    Order = drawOrder++,
+                    Face = new TexturedFace(fragment.Type, 0, work, fragment.TextureOffset, (fragment.Flags & 2) != 0),
+                    Model = model,
+                });
+                faces++;
+            }
+        }
+        return faces;
+    }
+
     /// <summary>The GP0 <c>0xE1</c> draw-mode word <c>func_80044260</c> emits before a tile of an emitter with <c>flags8D &amp; 0x10</c>.</summary>
     internal const uint AdditiveDrawMode = 0xE10006A0;
 
