@@ -2313,6 +2313,8 @@ public sealed class LevelWeapons
         if (stepListPasses)
         {
             BeamPrimitives.Clear();
+            // Without a scene frame this call is the frame: gStepGameplayFrameTime comes first.
+            MapLightGrid?.StepFrameTime(step);
             // The dome lobe arcs and 0x0B shot strips are nodes of D_8009F38C
             // (gTickBeamNodeList.c:58-73); standalone callers run the list pass here.
             StepBeamListNodes(step);
@@ -2340,7 +2342,7 @@ public sealed class LevelWeapons
         foreach (var beam in Beams) beam.Advance();
         AgeEffectSpawns();
         if (stepListPasses)
-            UpdateMapLights(step, advanceFrameTime: true);
+            UpdateMapLights(step);
         if (stepEmitters)
         {
             AdvanceRibbonEmitters(step, BeamGroundMap);
@@ -2601,33 +2603,31 @@ public sealed class LevelWeapons
         // kept instead, per todo 323.
         LightObjectEffect? lightObject = null;
         List<ParticleLight>? lightNodes = null;
+        // The anchor node gCreateModelNode builds for the request; every object of the chain keeps it
+        // (gSpawnObjectFromTable.c:353,500). Only parent-relative lights read it here.
+        SpawnAnchorNode? parent = null;
+        Func<(SpawnModelInstance Instance, bool Live)>? owner = null;
         foreach (var created in _created)
         {
             if (created.Record.Kind != LightObjectEffect.SpawnKind) continue;
             var light = new LightObjectEffect(created.Record);
-            // gSpawnObjectFromTable.c:380 stores the placement halfword over dest->unk12 before
-            // message 0 builds the request, and :368-381 copies the placement translation over
-            // the object's +0x58 position.
-            light.SetPlacementSize(created.NodeWidth);
-            light.SetSpawnPosition(x, y, z);
-            var request = light.BuildLightRequest((x, y, z));
-            var node = new ParticleLight
+            (int X, int Y, int Z)? local = null;
+            if ((light.Flags1A & 0x100) != 0 && created.Placement is { Length: >= 12 } placement)
             {
-                ObjectLightRequest = request,
-                ObjectLight = light,
-                X = x, Y = y, Z = z,
-                Red = request.Red, Green = request.Green, Blue = request.Blue,
-                Radius = request.Width << 4,
-                Angle = request.Angle,
-                Kind = (byte)request.Kind,
-                Lifetime = -1,
-            };
-            LightObjectNodes.Add(node);
-            _pendingLightNodes.Add(node);
-            // Todo 323: the same request materializes as a D_8009F780 grid node through
-            // gSpawnDynamicLightEffect -> gSpawnDynamicLightNode (MapLightGrid.SpawnFromRequest),
-            // placed by gUpdateDynamicLightNode at the spawn position.
-            node.MapLightNode = MapLightGrid?.SpawnFromRequest(request, (x, y, z));
+                owner ??= LightParentOwner((x, y, z), anchorShot, armHolder, armSide);
+                parent ??= new SpawnAnchorNode(owner().Instance);
+                // gBuildNodePlacement.c:265-283: the holder's effect point plus the record's offset, left
+                // in the holder's space. The factory knows this owner without its model, so its block
+                // holds the offset alone. The slot is the record's own (:251), except for the requested
+                // object of an arm block: +0x49 bit 0x20 selects its +0x48 byte (:216-217), 0 on both arm
+                // paths (gBeamPartUpdate.c:434-435, gWeaponFireDispatch.c:293-294).
+                sbyte slot = armHolder && created.Depth == 0 ? (sbyte)0
+                    : unchecked((sbyte)created.Record.Payload[0x1E]);
+                var point = parent.Holder!.EffectPoint(slot);
+                local = (unchecked(placement[9] + point.X), unchecked(placement[10] + point.Y),
+                    unchecked(placement[11] + point.Z));
+            }
+            var node = AddObjectLight(created, light, (x, y, z), local, parent, owner, column);
             (lightNodes ??= new List<ParticleLight>()).Add(node);
             if (created.Depth == 0) lightObject = light;
         }
@@ -2669,29 +2669,12 @@ public sealed class LevelWeapons
         {
             if (created.Record.Kind != LightObjectEffect.SpawnKind) continue;
             var light = new LightObjectEffect(created.Record);
-            // gSpawnObjectFromTable.c:380 stores the placement halfword over dest->unk12 before
-            // message 0 builds the request; :368-381 copies the placement translation over +0x58.
-            light.SetPlacementSize(created.NodeWidth);
-            // gSpawnObjectFromTable.c:368-381: the light object sits at its own resolved placement.
-            var at = created.Position;
-            light.SetSpawnPosition(at.X, at.Y, at.Z);
-            var request = light.BuildLightRequest(at);
-            var node = new ParticleLight
-            {
-                ObjectLightRequest = request,
-                ObjectLight = light,
-                X = at.X, Y = at.Y, Z = at.Z,
-                Red = request.Red, Green = request.Green, Blue = request.Blue,
-                Radius = request.Width << 4,
-                Angle = request.Angle,
-                Kind = (byte)request.Kind,
-                Lifetime = -1,
-            };
-            LightObjectNodes.Add(node);
-            _pendingLightNodes.Add(node);
-            // Todo 323: the impact request materializes as a D_8009F780 grid node like the
-            // muzzle path above (MapLightGrid.SpawnFromRequest at the resolved position).
-            node.MapLightNode = MapLightGrid?.SpawnFromRequest(request, at);
+            // gSpawnObjectFromTable.c:368-381: the light object sits at its own resolved placement; a
+            // parent-relative one keeps the block's local translation under the detached node.
+            (int X, int Y, int Z)? local = (light.Flags1A & 0x100) != 0 && anchorNode is not null
+                && created.Placement is { Length: >= 12 } placement
+                ? (placement[9], placement[10], placement[11]) : null;
+            var node = AddObjectLight(created, light, created.Position, local, anchorNode, null, column);
             (lightNodes ??= new List<ParticleLight>()).Add(node);
             if (created.Depth == 0) lightObject = light;
         }
@@ -2705,6 +2688,102 @@ public sealed class LevelWeapons
             LightNodes = lightNodes,
         });
         return true;
+    }
+
+    /// <summary>
+    /// One kind-0x5D object of a created chain: its placement words, the func_80040734 request and the
+    /// D_8009F784 / D_8009F780 node that request materializes.
+    /// </summary>
+    /// <param name="created">The object the spawn factory created.</param>
+    /// <param name="light">Its light object (func_80040E60).</param>
+    /// <param name="world">The world position of a light that is not parent-relative.</param>
+    /// <param name="local">The parent-relative translation of a flags bit 0x100 light, else null.</param>
+    /// <param name="parent">The anchor node <paramref name="local"/> is relative to.</param>
+    /// <param name="owner">The live owner behind <paramref name="parent"/>, null once it is detached.</param>
+    /// <param name="column">The requested spawn column.</param>
+    private ParticleLight AddObjectLight(in SpawnedTableObject created, LightObjectEffect light,
+        (int X, int Y, int Z) world, (int X, int Y, int Z)? local, SpawnAnchorNode? parent,
+        Func<(SpawnModelInstance Instance, bool Live)>? owner, byte column)
+    {
+        // gSpawnObjectFromTable.c:380 stores the placement halfword over dest->unk12 before message 0
+        // builds the request, and :368-381 copies the placement translation over the +0x58 position.
+        light.SetPlacementSize(created.NodeWidth);
+        if (local is { } offset)
+        {
+            light.Parent = parent;
+            light.SetSpawnPosition(offset.X, offset.Y, offset.Z);
+        }
+        else
+        {
+            light.SetSpawnPosition(world.X, world.Y, world.Z);
+        }
+        // gHandleLightObjectMsg.c:79-87: message 0 requests the light at the gResolveNodeTransform
+        // position, which for bit 0x100 is the same sum gUpdateObjectLights.c:105-114 takes.
+        var at = light.ResolvePosition();
+        var request = light.BuildLightRequest(at);
+        var node = new ParticleLight
+        {
+            ObjectLightRequest = request,
+            ObjectLight = light,
+            ParentOwner = local is null ? null : owner,
+            ParentColumn = column,
+            X = at.X, Y = at.Y, Z = at.Z,
+            Red = request.Red, Green = request.Green, Blue = request.Blue,
+            Radius = request.Width << 4,
+            Angle = request.Angle,
+            Kind = (byte)request.Kind,
+            Lifetime = -1,
+        };
+        LightObjectNodes.Add(node);
+        _pendingLightNodes.Add(node);
+        // Todo 323: the same request materializes as a D_8009F780 grid node through
+        // gSpawnDynamicLightEffect -> gSpawnDynamicLightNode (MapLightGrid.SpawnFromRequest),
+        // placed by gUpdateDynamicLightNode at the spawn position.
+        node.MapLightNode = MapLightGrid?.SpawnFromRequest(request, at);
+        return node;
+    }
+
+    /// <summary>
+    /// The holder instance behind the anchor node of a <see cref="SpawnEffect"/> request, read anew on
+    /// every call: the owning shot's (gCreateModelNode.c:181), the firing arm's (+0x44 of a block with
+    /// the 0x40 bit, :215-217), or a fixed point without either.
+    /// </summary>
+    private Func<(SpawnModelInstance Instance, bool Live)> LightParentOwner((int X, int Y, int Z) at,
+        Shot? anchorShot, bool armHolder, int armSide)
+    {
+        if (anchorShot is { } shot)
+            return () => (new SpawnModelInstance(shot.Model, ShotMotion.FlightBasis(shot.Direction),
+                shot.X, shot.Y, shot.Z, 0), Shots.Contains(shot));
+        if (armHolder)
+            return () =>
+            {
+                if (_lastBody is { } body && _lastParts is { } parts && (uint)(2 + armSide) < (uint)parts.Count)
+                {
+                    var arm = ArmMatrix(body, parts, armSide);
+                    return (new SpawnModelInstance(parts[2 + armSide].Model, arm.W,
+                        body.X + arm.Tx, body.Y + arm.Ty, body.Z + arm.Tz, parts[2 + armSide].Frame), true);
+                }
+                return (new SpawnModelInstance(null, Gte.Mat.Identity(0, 0, 0).W, at.X, at.Y, at.Z, 0), true);
+            };
+        var still = new SpawnModelInstance(null, Gte.Mat.Identity(0, 0, 0).W, at.X, at.Y, at.Z, 0);
+        return () => (still, true);
+    }
+
+    /// <summary>
+    /// gSyncAttachedNodes (gRunEntityWorldTick.c:76, ahead of the list passes) for the anchor nodes of
+    /// parent-relative lights: an attached node reads its owner's current instance, and one whose owner
+    /// left the world detaches (gSyncAttachedNodes.c:116-171).
+    /// </summary>
+    private void SyncLightParents()
+    {
+        foreach (var node in LightObjectNodes)
+        {
+            if (node.ParentOwner is not { } owner || node.ObjectLight?.Parent is not { Detached: false } parent)
+                continue;
+            var (instance, live) = owner();
+            parent.FollowOwner(instance);
+            if (!live) SpawnFactory?.DetachAnchorOwner(parent, node.ParentColumn, PlayerSpawnBank);
+        }
     }
 
     /// <summary>
@@ -2894,25 +2973,22 @@ public sealed class LevelWeapons
     /// (gUpdateObjectLights.c:57-124). Each admitted node runs the full retail integration:
     /// the flags0f bit-3 skip gate (:65), the velocity and position integration (:68-76), the
     /// signed size step (:77), the angle steps (:78-83), the colour step (:84-96, ported in
-    /// <see cref="LightObjectEffect.StepColour"/>), the size-derived scale (:97-98) and the
-    /// direct-path placement (:119) with the live position and angle words.
+    /// <see cref="LightObjectEffect.StepColour"/>), the size-derived scale (:97-98) and the placement
+    /// (:99-119) with the live position and angle words, parent-relative under flags1a bit 0x100
+    /// (<see cref="LightObjectEffect.ResolvePosition"/>).
     /// </summary>
     /// <remarks>
     /// Nodes still on the D_8009F314 pending list (spawned during this tick) are skipped:
     /// gRunEntityWorldTick.c:103 runs this pass before the :109-112 drain admits them, so a light
-    /// is first integrated on the frame after its spawn. The flags1a &amp; 0x100 parent-transform
-    /// path (:99-115) stays unported - no ported producer models the light object's parent chain
-    /// (census: 140 of 1135 shipped kind-0x5D records carry src+0x32 bit 0x100, e.g. CONFT bank-1
-    /// column 0x79, but the port resolves the request position once at spawn). The frame
-    /// stamp advances by the retail tick delta like gStepGameplayFrameTime steps D_8009FAA4
-    /// (gStepGameplayFrameTime.c:59-110); the exact game-clock smoothing is unported.
+    /// is first integrated on the frame after its spawn. D_8009FAA4 is not touched here: both weapon
+    /// blocks share one grid, whose clock steps once at the top of the frame
+    /// (<see cref="MapLightGrid.StepFrameTime"/>).
     /// </remarks>
-    internal void UpdateMapLights(int step, bool advanceFrameTime = true, bool colourSteppingDisabled = false)
+    internal void UpdateMapLights(int step, bool colourSteppingDisabled = false)
     {
         if (step <= 0 || MapLightGrid is not { } grid)
             return;
-        if (advanceFrameTime)
-            grid.FrameTime = unchecked(grid.FrameTime + step);
+        SyncLightParents();
         foreach (var node in LightObjectNodes)
         {
             // gRunEntityWorldTick.c:103 vs :109-112: a node spawned during this tick still waits
@@ -2927,10 +3003,11 @@ public sealed class LevelWeapons
             // :84-96 updates the inner node colour by gFrameDelta before placing it.
             if (!colourSteppingDisabled)
                 (light.Red, light.Green, light.Blue) = owner.StepColour(light.Red, light.Green, light.Blue, step);
-            // :97-98 scale from the live size word; :119 the direct-path placement with the live
-            // position and angle words (the deliberate x/z/y argument order).
+            // :97-98 scale from the live size word; :99-119 the placement with the live position and
+            // angle words (the deliberate x/z/y argument order).
             int scale = owner.LightScale;
-            grid.UpdateNode(light, owner.PosX, owner.PosZ, owner.PosY, scale, scale,
+            var at = owner.ResolvePosition();
+            grid.UpdateNode(light, at.X, at.Z, at.Y, scale, scale,
                 owner.AngleWord, owner.Unk1EWord, 0);
         }
     }

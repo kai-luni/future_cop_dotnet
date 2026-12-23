@@ -24,8 +24,12 @@ extern void gUpdateDynamicLightNode(LightNode *node, s32 x, s32 z, s32 y, s32 wi
     s32 angle, s32 arg7, s32 arg8) __asm__("func_80049980");
 extern void gDrawCellWindowObjects(s32 arg0, s32 arg1, MaskEntry *arg2) __asm__("func_8004A924");
 
-/* D_8009F780 13 x 15 as func_80063DC8 sizes it for PA/CONFT.MIS. */
-static LightNode *buckets[13 * 15];
+/* D_8009F780 13 x 15 as func_80063DC8 sizes it for PA/CONFT.MIS, with zeroed words on both sides: the
+ * bucket index of gDrawCellWindowObjects.c:84 and gUpdateDynamicLightNode.c:104 is not checked. The
+ * retail neighbours are other heap blocks, which this harness does not model. */
+#define OUTSIDE 64
+static LightNode *bucketWords[OUTSIDE + 13 * 15 + OUTSIDE];
+#define buckets (bucketWords + OUTSIDE)
 LightNode **gLightGrid __asm__("D_8009F780") = buckets;
 void *gLightNodePool __asm__("D_8009F784");
 s32 gLightGridWidth __asm__("D_8009F78C") = 13;
@@ -64,7 +68,7 @@ static void run(const char *name, s32 arg0, s32 arg1, const s32 *masks, s32 ft, 
     MaskEntry entries[25];
     int i;
     current = name;
-    memset(buckets, 0, sizeof(buckets));
+    memset(bucketWords, 0, sizeof(bucketWords));
     memset(nodes, 0, sizeof(nodes));
     memset(entries, 0, sizeof(entries));
     for (i = 0; i < 25; i++) entries[i].mask = masks[i];
@@ -109,6 +113,19 @@ int main(void) {
         { 0x60000 + 0x1A000, 0x80000 + 0x5000, 8000, 0x500, 0, 0x5A, -1 },  /* (4, 3) */
         { 0x40000, 0x120000, 8000, 0x500, 0, 0x5A, -1 },     /* (9, 2): outside the window */
     };
+    /* Nodes past the grid edges. (z, x) = (11, 15) and (12, 16) are rows 15 and 16 of a 15-row grid;
+     * the second is expired and without flag 0x40, but the reap walks only the allocated buckets
+     * (gReapExpiredLightNodes.c:49). (0, 14) is a regular cell that the window reaches as column 13 of
+     * row 13. (3, -1) lands in front of the grid. (-1, 0) is index -1, which equals the unlinked marker
+     * of gUpdateDynamicLightNode.c:105, so that node is never linked. */
+    static const Spec outside[] = {
+        { 15 * 0x20000 + 0x9000, 11 * 0x20000 + 0x9000, 8000, 0x500, 0, 0x5A, -1 },
+        { 16 * 0x20000 + 0x9000, 12 * 0x20000 + 0x9000, 8000, 0x500, 0, 0x1A, 30 },
+        { 15 * 0x20000 + 0x12000, 11 * 0x20000 + 0x9000, 8000, 0x500, 0, 0x5A, -1 },
+        { 14 * 0x20000 + 0x9000, 0x9000, 8000, 0x500, 0, 0x5A, -1 },
+        { -0x20000 + 0x9000, 3 * 0x20000 + 0x9000, 8000, 0x500, 0, 0x5A, -1 },
+        { 0x9000, -0x20000 + 0x9000, 8000, 0x500, 0, 0x5A, -1 },
+    };
     s32 full[25], partial[25];
     int i;
     for (i = 0; i < 25; i++) {
@@ -124,5 +141,9 @@ int main(void) {
     run("window-late", 3, 2, full, 100, 100, spec, 7);
     /* Origin shifted so the window holds only part of the nodes. */
     run("window-shift", 4, 3, full, 50, 50, spec, 7);
+    /* Window over the high and the low corner of the grid. */
+    run("window-past-end", 9, 12, full, 20, 20, outside, 6);
+    run("window-past-end-reap", 9, 12, full, 50, 50 - 0x4B1, outside, 6);
+    run("window-before-start", -2, -2, full, 20, 20, outside, 6);
     return 0;
 }

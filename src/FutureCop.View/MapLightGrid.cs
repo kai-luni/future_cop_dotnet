@@ -85,6 +85,8 @@ public sealed class MapLightGrid
     };
 
     private MapLightNode?[] _cells = Array.Empty<MapLightNode?>();
+    // The words the C addresses past either end of D_8009F780, see Bucket.
+    private Dictionary<int, MapLightNode?>? _outside;
     private readonly Stack<MapLightNode> _pool = new();
     private int _liveNodes;
 
@@ -94,14 +96,46 @@ public sealed class MapLightGrid
     public int Height { get; private set; }
     /// <summary>D_8009F780 != 0: whether gAllocLightGrid has run (gSpawnDynamicLightNode.c:113 gates on it).</summary>
     public bool Allocated => _cells.Length > 0;
-    /// <summary>D_8009FAA4: the frame stamp the expiry comparisons read. The caller feeds it;
-    /// retail steps it in gStepGameplayFrameTime (gStepGameplayFrameTime.c:59-110).</summary>
+    /// <summary>D_8009FAA4: the frame stamp the expiry comparisons read, advanced once per frame by
+    /// <see cref="StepFrameTime"/>.</summary>
     public int FrameTime { get; set; }
     /// <summary>D_8009F794: the last reap stamp (gDrawCellWindowObjects.c:71-74).</summary>
     public int LastCleanupTime { get; set; }
 
+    /// <summary>
+    /// The per-frame advance of D_8009FAA4. gStepGameplayFrameTime (gStepGameplayFrameTime.c:67-110)
+    /// runs once per frame at the top of the round (gRunGameFrameLoop.c:129), before either session
+    /// frame, so every spawn and draw of the frame reads the same new value whatever the player
+    /// count. The poll and delta smoothing stay with the caller, which passes gFrameDelta.
+    /// </summary>
+    public void StepFrameTime(int frameDelta) => FrameTime = unchecked(FrameTime + frameDelta);
+
     /// <summary>The bucket head of cell <paramref name="index"/> (D_8009F780[index]).</summary>
-    public MapLightNode? Head(int index) => _cells[index];
+    public MapLightNode? Head(int index) => Bucket(index);
+
+    /// <summary>
+    /// The word D_8009F780[<paramref name="index"/>]. Neither the relink of
+    /// gUpdateDynamicLightNode.c:104-132 nor the window walk of gDrawCellWindowObjects.c:84 checks the
+    /// index, so a light beyond the map edge links into the word it addresses and is drawn from there.
+    /// </summary>
+    /// <remarks>
+    /// Words outside the allocation keep what a light stored there and read null before that. In the
+    /// original they belong to the neighbouring heap blocks (gCellMap below, the scene-node buckets of
+    /// gAllocCellBucketGrid above, gInitMapFromGrdb.c:165-174), whose contents are not light nodes and
+    /// are not modelled. No shipped map lets the 5x5 window get there: the player bounds keep it
+    /// inside the grid.
+    /// </remarks>
+    private MapLightNode? Bucket(int index) =>
+        (uint)index < (uint)_cells.Length ? _cells[index]
+            : _outside is { } outside && outside.TryGetValue(index, out var node) ? node : null;
+
+    private void SetBucket(int index, MapLightNode? node)
+    {
+        if ((uint)index < (uint)_cells.Length)
+            _cells[index] = node;
+        else
+            (_outside ??= new Dictionary<int, MapLightNode?>())[index] = node;
+    }
 
     /// <summary>
     /// gAllocLightGrid (func_800496D0, gAllocLightGrid.c:46-59): stores the dimensions, allocates
@@ -117,6 +151,7 @@ public sealed class MapLightGrid
         _cells = new MapLightNode?[width * height];
         for (int i = _cells.Length - 1; i >= 0; i--)
             _cells[i] = null;
+        _outside = null;
     }
 
     /// <summary>
@@ -255,10 +290,10 @@ public sealed class MapLightGrid
         {
             if (node.Cell >= 0)                          // :106-118: unlink from the old bucket
             {
-                MapLightNode? curr = _cells[node.Cell];
+                MapLightNode? curr = Bucket(node.Cell);
                 if (curr == node)
                 {
-                    _cells[node.Cell] = node.Next;
+                    SetBucket(node.Cell, node.Next);
                 }
                 else
                 {
@@ -275,14 +310,14 @@ public sealed class MapLightGrid
             }
 
             node.Cell = unchecked((short)index);         // :119
-            if (node.Key >= 0 || _cells[index] is null)  // :120-123: head insert
+            if (node.Key >= 0 || Bucket(index) is null)  // :120-123: head insert
             {
-                node.Next = _cells[index];
-                _cells[index] = node;
+                node.Next = Bucket(index);
+                SetBucket(index, node);
             }
             else                                         // :124-132: tail append
             {
-                MapLightNode curr = _cells[index]!;
+                MapLightNode curr = Bucket(index)!;
                 while (curr.Next is not null)
                     curr = curr.Next;
                 curr.Next = node;
@@ -403,10 +438,10 @@ public sealed class MapLightGrid
     {
         if (node.Cell >= 0)
         {
-            MapLightNode? curr = _cells[node.Cell];
+            MapLightNode? curr = Bucket(node.Cell);
             if (curr == node)
             {
-                _cells[node.Cell] = node.Next;
+                SetBucket(node.Cell, node.Next);
             }
             else
             {
@@ -428,7 +463,7 @@ public sealed class MapLightGrid
     /// gReapExpiredLightNodes (func_800497A8, gReapExpiredLightNodes.c:40-79): walks the buckets
     /// from last to first, and along each bucket while the key is non-negative and flag 0x40 is
     /// clear, unlinks every node whose key is at or below the frame stamp and returns it to the
-    /// pool. Retail calls it from the gSpawnDynamicLightNode pool retry
+    /// pool. Only the allocated buckets are walked. Retail calls it from the gSpawnDynamicLightNode pool retry
     /// (gSpawnDynamicLightNode.c:136), from gDrawCellWindowObjects (gDrawCellWindowObjects.c:71-74,
     /// <see cref="MapCellNodeDraw.DrawCellWindowObjects"/>) and from a periodic sweep.
     /// </summary>

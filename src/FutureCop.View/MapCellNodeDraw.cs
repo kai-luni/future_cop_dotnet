@@ -29,14 +29,16 @@ public static class MapCellNodeDraw
     /// (row j = x, column i = z, stride 0x10 in D_800AB3B8). Returns the packets in emission order.
     /// </summary>
     /// <remarks>
-    /// The reap trigger of :71-74 runs here, in the draw pass, as in retail. A bucket index outside
-    /// the allocated grid (the original reads past D_8009F780 without a bounds check) is treated as an
-    /// empty bucket; the row wrap of a column index equal to the grid width is reproduced, because the
-    /// index is computed exactly like :84.
+    /// The reap trigger of :71-74 runs here, in the draw pass, as in retail. The bucket index of :84
+    /// is unchecked: a column at or past the grid width wraps into the next row, and an index outside
+    /// the allocation reads the word it addresses (<see cref="MapLightGrid.Head"/>).
+    /// Every packet takes a slot of <paramref name="pool"/>; one that finds the pool full is written
+    /// to the reused end slot, which is never linked, so it does not reach <paramref name="output"/>.
     /// </remarks>
     public static void DrawCellWindowObjects(MapLightGrid? grid, int arg0, int arg1, ReadOnlySpan<int> masks,
-        in MapCellView view, SpriteDescriptorTable? sprites, List<uint[]> output)
+        in MapCellView view, SpriteDescriptorTable? sprites, PrimPoolCursor pool, List<uint[]> output)
     {
+        ArgumentNullException.ThrowIfNull(pool);
         if (grid is null)
             return;
         // gDrawMapCellNode reads the same D_8009FAA4 clock for its animated frames.
@@ -44,7 +46,10 @@ public static class MapCellNodeDraw
         WalkCellWindow(grid, arg0, arg1, masks, (node, cellZ, cellX) =>
         {
             var packet = DrawMapCellNode(node, cellZ, cellX, nodeView, sprites);
-            if (packet is not null)
+            if (packet is null)
+                return;
+            pool.Take(out bool linked);                        // gDrawMapCellNode.c:196,283
+            if (linked)
                 output.Add(packet);
         });
     }
@@ -71,9 +76,7 @@ public static class MapCellNodeDraw
                 int mask = masks[entry++];                     // :79-80
                 if (mask == 0)                                 // :81-83
                     continue;
-                int index = (arg0 + i) + grid.Width * (arg1 + j); // :84
-                if ((uint)index >= (uint)(grid.Width * grid.Height))
-                    continue;
+                int index = (arg0 + i) + grid.Width * (arg1 + j); // :84, unchecked
                 for (MapLightNode? node = grid.Head(index); node is not null; node = node.Next) // :85-95
                 {
                     // :89-93: drawn while the key is negative or still ahead of the clock, and when
@@ -98,8 +101,9 @@ public static class MapCellNodeDraw
     /// <remarks>
     /// Nodes with a non-negative slot marker read the static D_8009F778 sprite region table, which is
     /// not ported (no ported producer stores such a marker: gSpawnDynamicLightEffect always stores the
-    /// complemented descriptor index, todo 323); they throw. The prim-pool exhaustion rule of :196,283
-    /// (reuse the last slot) has no port equivalent: every packet gets its own array.
+    /// complemented descriptor index, todo 323); they throw. The packet always gets its own array;
+    /// the pool slot of :196,283 is taken by <see cref="DrawCellWindowObjects"/>, right after the
+    /// culls and before anything else can take one.
     /// </remarks>
     public static uint[]? DrawMapCellNode(MapLightNode node, int arg1, int arg2, in MapCellView view,
         SpriteDescriptorTable? sprites)
@@ -115,7 +119,7 @@ public static class MapCellNodeDraw
         short d1 = unchecked((short)((-view.CameraY) >> 4));                        // :179
         var packet = new uint[PacketWords];
         SpriteDescriptorTable.Record? s3 = null;
-        int s4 = 0;                                                                // frame byte offset in s3.Frames
+        int s4 = 0;                                                                // byte offset from the s3 frame pointer
         int s6;
 
         if ((flags & 4) != 0)                                                      // :181-255 billboard
@@ -142,10 +146,10 @@ public static class MapCellNodeDraw
                 if (node.SlotMarker < 0)                                           // :204-211
                 {
                     a = r1x;
-                    p = ((s3!.Frames[s4 + 4] * a) >> s3.Shift) >> 1;
+                    p = ((s3!.FrameByte(s4 + 4) * a) >> s3.Shift) >> 1;
                     t0 = p * cs;
                     t1 = p * sn;
-                    q = ((s3.Frames[s4 + 5] * a) >> s3.Shift) >> 1;
+                    q = ((s3.FrameByte(s4 + 5) * a) >> s3.Shift) >> 1;
                     t2 = q * cs;
                     t3 = q * sn;
                 }
@@ -183,10 +187,10 @@ public static class MapCellNodeDraw
                 if (node.SlotMarker < 0)                                           // :236-240
                 {
                     int half = r1x >> 1;
-                    t0 = ((r0x - half) + ((s3!.Frames[s4 + 2] * r1x) >> s3.Shift)) >> 1;
-                    t1 = ((r0x - half) + ((s3.Frames[s4 + 4] * r1x) >> s3.Shift)) >> 1;
-                    q = ((r0y - half) + ((s3.Frames[s4 + 3] * r1x) >> s3.Shift)) >> 1;
-                    p = (r0y - half) + ((s3.Frames[s4 + 5] * r1x) >> s3.Shift);
+                    t0 = ((r0x - half) + ((s3!.FrameByte(s4 + 2) * r1x) >> s3.Shift)) >> 1;
+                    t1 = ((r0x - half) + ((s3.FrameByte(s4 + 4) * r1x) >> s3.Shift)) >> 1;
+                    q = ((r0y - half) + ((s3.FrameByte(s4 + 3) * r1x) >> s3.Shift)) >> 1;
+                    p = (r0y - half) + ((s3.FrameByte(s4 + 5) * r1x) >> s3.Shift);
                 }
                 else                                                               // :241-246
                 {
@@ -258,13 +262,12 @@ public static class MapCellNodeDraw
         int a1, a2, a3, t1w, t0h;
         byte frameClut;
         // :298-305 (the slot marker is negative here: the s4 frame record).
-        byte[] frames = s3!.Frames;
-        a1 = frames[s4 + 6];
-        a3 = frames[s4 + 0];
-        a2 = frames[s4 + 1];
-        t1w = frames[s4 + 4] - 1;
-        t0h = frames[s4 + 5] - 1;
-        frameClut = frames[s4 + 7];
+        a1 = s3!.FrameByte(s4 + 6);
+        a3 = s3.FrameByte(s4 + 0);
+        a2 = s3.FrameByte(s4 + 1);
+        t1w = s3.FrameByte(s4 + 4) - 1;
+        t0h = s3.FrameByte(s4 + 5) - 1;
+        frameClut = s3.FrameByte(s4 + 7);
         int abr = (flags & 0x10) != 0 ? 1 : (flags >> 4) & 2;                     // :306-310
         int tpageWord, clutWord;
         if (a1 < 10)                                                               // :316-318
@@ -314,7 +317,9 @@ public static class MapCellNodeDraw
     /// <summary>
     /// gDrawMapCellNode.c:191-192 / :280-281: s3 = D_8009F77C + (-idx * 12 - 8), i.e. record
     /// (-idx - 1), and s4 = its frame (((D_8009FAA4 - node +0x0C) / node +0x10 (s16)) % count) * 8,
-    /// with C truncating division and remainder.
+    /// with C truncating division and remainder. A negative frame (negative period, several frames)
+    /// yields a negative offset, which <see cref="SpriteDescriptorTable.Record.FrameByte"/> resolves. A
+    /// zero period or frame count traps in both (<c>break 7</c> at 0x8004A150; an exception here).
     /// </summary>
     private static (SpriteDescriptorTable.Record Record, int FrameOffset) AnimatedFrame(MapLightNode node,
         int frameTime, SpriteDescriptorTable? sprites)
@@ -324,9 +329,6 @@ public static class MapCellNodeDraw
         var record = sprites[-node.SlotMarker - 1];
         int period = unchecked((short)node.ScaleWord);
         int frame = (unchecked(frameTime - node.SpawnStamp) / period) % record.Count;
-        if (frame < 0)
-            throw new NotSupportedException(
-                "gDrawMapCellNode: a negative animated frame reads before the D_8009F77C frame records");
         return (record, frame * 8);
     }
 

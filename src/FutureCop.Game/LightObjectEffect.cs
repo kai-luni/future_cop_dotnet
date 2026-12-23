@@ -77,6 +77,12 @@ public sealed class LightObjectEffect
     /// arm of gUpdateSpawnNodeLifecycle.c:79-88 needs the child-timer lifecycle this port does not
     /// model for kind-0x5D objects).</summary>
     public byte Flags0F { get; set; }
+    /// <summary>+0x1A = src +0x32 (gInitSpawnMotionState.c:118). Bit 0x100 keeps the position local to
+    /// the parent, see <see cref="ResolvePosition"/>.</summary>
+    public ushort Flags1A { get; }
+    /// <summary>+0x1C (gSpawnObjectFromTable.c:353): the anchor node of the request. Null when the port's
+    /// caller resolved the position once and for all.</summary>
+    public SpawnAnchorNode? Parent { get; set; }
     /// <summary>dest-&gt;unk68[0] = the src+0x3C word != 0 (gCreateLightObject.c:131-132): the
     /// gUpdateObjectLights.c:69 position-integration gate.</summary>
     public byte Flags68 { get; }
@@ -112,6 +118,7 @@ public sealed class LightObjectEffect
         PoolId = p[0x34];
         Size = U16(p, 0x36);
         KindWord = U16(p, 0x56);
+        Flags1A = (ushort)U16(p, 0x32);
         int divisor = S16(p, 0x4C);
         Scale = divisor == 0 ? -1 : 0x12C / divisor;
         Angle = U16(p, 0x4E);
@@ -202,6 +209,20 @@ public sealed class LightObjectEffect
         else if (rate7e != 0)                                       // :83
             AngleWord = unchecked((short)(AngleWord + ((dt * rate7e) >> 8)));
         return true;
+    }
+
+    /// <summary>
+    /// gUpdateObjectLights.c:99-115: the position handed to gUpdateDynamicLightNode. Under flags1a bit
+    /// 0x100 the parent's translation is added - the holder instance's when the anchor has one, else
+    /// the anchor's own. The C first rotates the position by the parent (:103-104, :110-111) but then
+    /// overwrites that result with the unrotated sum (:105-107, :112-114), as gResolveNodeTransform
+    /// does for the spawn request.
+    /// </summary>
+    public (int X, int Y, int Z) ResolvePosition()
+    {
+        if ((Flags1A & 0x100) == 0 || Parent is not { } parent) return (PosX, PosY, PosZ);
+        var (x, y, z) = parent.Holder is { } holder ? (holder.X, holder.Y, holder.Z) : (parent.X, parent.Y, parent.Z);
+        return (unchecked(PosX + x), unchecked(PosY + y), unchecked(PosZ + z));
     }
 
     /// <summary>gUpdateObjectLights.c:97-98: the extent scale from the live size word (s16 read).</summary>

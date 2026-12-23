@@ -25,7 +25,32 @@ public sealed class SpriteDescriptorTable
     /// <param name="Count">+0: the frame count (block byte 2).</param>
     /// <param name="Shift">+1: gCountTrailingZeros of block byte 3.</param>
     /// <param name="Frames">+8: the stamped 8-byte frame records, Count * 8 bytes.</param>
-    public sealed record Record(byte Count, byte Shift, byte[] Frames);
+    public sealed record Record(byte Count, byte Shift, byte[] Frames)
+    {
+        /// <summary>The heap bytes around the block, as <see cref="FromPayload"/> lays them out.</summary>
+        internal byte[]? Heap { get; init; }
+
+        /// <summary>The offset of the +8 frame pointer in <see cref="Heap"/>.</summary>
+        internal int FrameBase { get; init; }
+
+        /// <summary>
+        /// The byte at the +8 frame pointer plus <paramref name="offset"/>. gDrawMapCellNode.c:192,281
+        /// takes the truncating remainder of a signed quotient, so a negative period on a record with
+        /// several frames selects frame -(Count - 1)..0 and reads in front of the frame records: the
+        /// block's own 8-byte head at frame -1, then the preceding allocations.
+        /// </summary>
+        /// <remarks>
+        /// Bytes the disc does not determine read 0: head bytes 6/7, which no code writes, the pointer
+        /// words of the D_8009F7D8 table, and anything before that table.
+        /// </remarks>
+        internal byte FrameByte(int offset)
+        {
+            if (Heap is not { } heap)
+                return (uint)offset < (uint)Frames.Length ? Frames[offset] : (byte)0;
+            int at = FrameBase + offset;
+            return (uint)at < (uint)heap.Length ? heap[at] : (byte)0;
+        }
+    }
 
     /// <summary>The VRAM column the atlas pixels and CLUT rows start at (gLoadTextureChunksToVram.c:129-148).</summary>
     public const int VramX = 0x140;
@@ -127,6 +152,15 @@ public sealed class SpriteDescriptorTable
         // :144-149: the 0x40 x 0x1E0 pixel block at (0x140, 0), read from p + 8.
         vram.LoadRect(VramX, 0, 0x40, 0x1E0, payload.AsSpan(p + 8, 0x40 * 0x1E0 * 2));
 
+        // gAllocMemory.c:132-146 (tag 2) serves the pointer table (:108) and then the blocks (:116)
+        // upwards from one free range, each behind its size word ((size + 7) & ~3).
+        int heapSize = HeapBlockSize(count * 4);
+        for (int i = 0; i < count; i++)
+            heapSize += HeapBlockSize(blocks[i].Length);
+        var heap = new byte[heapSize];
+        BinaryPrimitives.WriteInt32LittleEndian(heap, HeapBlockSize(count * 4));
+        int heapAt = HeapBlockSize(count * 4);
+
         // gBuildSpriteDescTable.c:81-110: one record per block, stamping the frame records.
         var records = new Record[count];
         for (int i = 0; i < count; i++)
@@ -149,10 +183,18 @@ public sealed class SpriteDescriptorTable
                     row++;
                 }
             }
-            records[i] = new Record(frameCount, shift, frames);
+            int blockSize = HeapBlockSize(block.Length);
+            BinaryPrimitives.WriteInt32LittleEndian(heap.AsSpan(heapAt), blockSize);
+            block.AsSpan(0, 8).CopyTo(heap.AsSpan(heapAt + 4));
+            frames.CopyTo(heap.AsSpan(heapAt + 12));
+            records[i] = new Record(frameCount, shift, frames) { Heap = heap, FrameBase = heapAt + 12 };
+            heapAt += blockSize;
         }
         return new SpriteDescriptorTable(records);
     }
+
+    // gAllocMemory.c:133-134,144: the bytes one tag-2 allocation takes, its leading size word included.
+    private static int HeapBlockSize(int size) => (size + 7) & ~3;
 
     /// <summary>gCountTrailingZeros (func_800195F0, gCountTrailingZeros.c:35-64); 32 for zero.</summary>
     public static int CountTrailingZeros(uint value)
