@@ -144,6 +144,75 @@ public class PortraitPlaybackTests
     }
 
     [MissionFact(M2C)]
+    public void ShippedMapZone_RequestsAndPaintsItsPortraitThroughTheSoloFrame()
+    {
+        var mission = File.ReadAllBytes(RetailMissions.Find(M2C)!);
+        // The shipped zone's B7 0C 00 pushes 55 and runs gAppendScriptEvent
+        // (gInterpretEntityScript.c:317-319); tTOS 55 owns this CANM pair.
+        var chunks = CanmPortraitBank.SelectStream(mission, 55).Chunks
+            .Where(c => c.Kind == CanmPortraitBank.ModuleStreamChunkKind.Canm)
+            .Select(c => c.Portrait!).ToArray();
+        Assert.Equal(new[] { 0x3C0024, 0x3C6000 }, chunks.Select(c => c.Offset).ToArray());
+        var scene = CrimeWarScene();
+        if (scene.Walker is null)
+            scene.AttachWalker(MechSpawn.CreateWalker(scene.Actor, scene.Parts[0].Model, scene.Map, scene.Parts[1].Model));
+        var zone = Assert.IsType<PurchasePad>(scene.PurchasePads!.FindPad(49));
+        var walker = Assert.IsType<MechBody>(scene.Walker);
+        Assert.Equal(PurchasePadKind.MapZone, zone.Kind);
+        Assert.Equal(-1, zone.TargetId);
+        Assert.Equal(0x3BA, zone.Script0Offset);
+        Assert.Equal(new byte[] { 0xB7, 0x0C, 0x00 }, scene.PurchasePads.Pool.Slice(zone.Script0Offset)[..3].ToArray());
+        var requests = new List<short>();
+        scene.OnScriptEvent = requests.Add;
+        walker.X = zone.WorldX;
+        walker.Y = zone.WorldY;
+        walker.Z = zone.WorldZ;
+
+        AdvanceFrame(scene, 1); // gTestMapZoneTrigger.c:84-108 executes the shipped script
+        Assert.True(zone.LastFire is { Triggered: true });
+        Assert.Equal(new short[] { 55 }, requests);
+        Assert.Equal(55, scene.Portrait!.OutStreamId); // gServiceStreamRequestQueue.c:114
+        scene.PaintPortraitPanel(SentinelFrame(), 0);
+        walker.X = unchecked(zone.WorldX + 0x400000); // prevent the zone firing again
+        AdvanceFrame(scene, 1);
+        var portrait = scene.Portrait;
+        Assert.Equal(2, portrait.ChunkCount); // gParseStreamedModuleChunks.c:177-186
+        Assert.Equal(chunks.Select(c => c.Offset), Enumerable.Range(0, 2).Select(i => portrait.QueuedChunk(i)!.Offset));
+        Assert.Equal(0, portrait.Current); // gStepSynchronizedPortrait.c:59,66-67
+        Assert.True(scene.FrameSwitch);
+        Assert.False(scene.PaintPortraitPanel(SentinelFrame(), 0));
+        AssertVramHoldsFrame(scene, chunks[0], 0); // gSubmitRenderFrame.c:346-357
+        AdvanceFrame(scene, 1);
+        var first = SentinelFrame();
+        Assert.True(scene.PaintPortraitPanel(first, 0)); // gUpdateFrameCloseHud.c:47-51
+        AssertSoloPanel(scene, first, chunks[0], 0);
+        for (int tick = 4; tick <= 31; tick++)
+        {
+            AdvanceFrame(scene, 1);
+            Assert.Equal(0, portrait.Current); // gStepSynchronizedPortrait.c:66-67
+            scene.PaintPortraitPanel(SentinelFrame(), 0);
+        }
+        AdvanceFrame(scene, 1);
+        Assert.Equal(1, portrait.Current);
+        scene.PaintPortraitPanel(SentinelFrame(), 0);
+        AssertVramHoldsFrame(scene, chunks[0], 1);
+        AdvanceFrame(scene, 1);
+        var second = SentinelFrame();
+        Assert.True(scene.PaintPortraitPanel(second, 0));
+        AssertSoloPanel(scene, second, chunks[0], 1);
+        for (int i = 0; i < portrait.FrameTotal + 1 && scene.FrameSwitch; i++)
+        {
+            AdvanceFrame(scene, 30);
+            scene.PaintPortraitPanel(SentinelFrame(), 0);
+        }
+        Assert.False(scene.FrameSwitch); // gStepSynchronizedPortrait.c:68-71
+        AdvanceFrame(scene, 1);
+        var off = SentinelFrame();
+        Assert.False(scene.PaintPortraitPanel(off, 0));
+        Assert.All(off, b => Assert.Equal(Sentinel, b));
+    }
+
+    [MissionFact(M2C)]
     public void PanelPaint_UsesPreviousCloseAtStartAndFrameTransition()
     {
         var banks = CanmPortraitBank.FindAll(File.ReadAllBytes(RetailMissions.Find(M2C)!));
