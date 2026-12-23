@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using FutureCop.Game;
+using FutureCop.Game.Mech;
 using FutureCop.View;
 using Xunit;
 
@@ -7,7 +8,7 @@ namespace FutureCop.Assets.Tests;
 
 /// <summary>
 /// Todo 313 residual: <see cref="Kind59GlowActor.UpdateLifecycle"/> re-entering
-/// <see cref="SpawnTableFactory.SpawnTypeAtOwner"/> (<c>gUpdateSpawnNodeLifecycle.c:63-75</c>,
+/// <c>gSpawnObjectFromTable</c> directly (<c>gUpdateSpawnNodeLifecycle.c:63-75</c>,
 /// <c>gStepSpawnNodeTimers.c:60-144</c>, <c>gSpawnObjectFromTable.c:486-502</c>) for delayed
 /// child spawns, periodic self-respawns, <c>Unk18</c> chain-depth propagation, <c>Flags1A &amp; 0x800</c>
 /// repeat-end child triggers, <c>Flags0F &amp; 8</c> suspension past <c>Unk0C</c>, and shipped
@@ -222,6 +223,83 @@ public sealed class Kind59ChildRespawnTests
         var gatedEvents = StepUntilAllRetired(gatedInitial[0].GlowActor!, gatedFactory,
             new[] { (0x40000, 0) }, RetailClock.TicksPerFrame, 40);
         Assert.Empty(gatedEvents);
+    }
+
+    [ConftFact]
+    public void Weapon21ImpactCreatesTimedGlowCloneInSceneAndTicksItNextFrame()
+    {
+        var scene = new LevelScene(Mission()) { EnableCsacSpawner = true };
+        scene.EnableMechMovement();
+        var session = new PrecinctAssaultSession { PlayerOption = 0, PlayerOption2 = 0, Split = 1 };
+        session.Loadout[0] = 0x21;
+        session.Loadout[1] = 0x10;
+        session.Loadout[2] = 0x20;
+        scene.EnableFiring(session);
+        var weapons = scene.Weapons!;
+        var walker = scene.Walker!;
+        var pickup = scene.Pickups!.Items.Single(i => i.SectionId == 285);
+        for (int i = 0; i < 40 && weapons.Slots.Reserve[0] <= 0; i++)
+        {
+            walker.X = pickup.X; walker.Y = pickup.Y; walker.Z = pickup.Z;
+            scene.AttachWalker(walker);
+            if (scene.PlayerUnit is { } p) p.Health = p.MaxHealth;
+            scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital);
+        }
+        Assert.True(weapons.Slots.Reserve[0] > 0);
+        Assert.Equal(0x9E, weapons.RecordOf(0)!.HalfB!.ObjWord0E);
+        Assert.True(scene.CsacSpawner!.ApplyCommandById(21, CsacUnitSpawner.CommandQueueBurst, 1));
+        scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital);
+        var turret = Assert.Single(scene.CsacSpawner.SpawnedUnits, u => u.RecordId == 21);
+        var gun = turret.PairCoord!.Value;
+        (walker.X, walker.Y, walker.Z) = (gun.X - 0x3000, gun.Y, gun.Z - 0x10000);
+        walker.Angle = 0;
+        walker.AxisX = 0;
+        walker.AxisZ = 0x10000;
+        for (int i = 0; i < 3; i++)
+            scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital);
+        Assert.NotNull(scene.HudLockedTarget);
+        weapons.Slots.Timers[0] = 0;
+        scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, WeaponInput.PrimaryMask, AnalogPad.Digital);
+        var shot = Assert.Single(weapons.Shots, s => s.Definition.ObjWord0E == 0x9E);
+        (turret.X, turret.Y, turret.Z) = (shot.X, shot.Y, shot.Z);
+        for (int i = 0; i < 120 && weapons.Shots.Contains(shot); i++)
+        {
+            if (scene.PlayerUnit is { } p) p.Health = p.MaxHealth;
+            scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital);
+        }
+        Assert.True(!weapons.Shots.Contains(shot), $"match={scene.MatchResult}, pos=({shot.X},{shot.Y},{shot.Z}), turret={turret.Health}, player={scene.PlayerUnit?.Health}, other={weapons.Shots.Count}");
+        scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital);
+        var root = Assert.Single(scene.GlowActors, a => a.Column == 0x9E);
+        for (int i = 0; i < 10; i++)
+            scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital);
+        Assert.True(scene.GlowActors.Count(a => a.Column == 0x9E) == 2);
+        var clone = Assert.Single(scene.GlowActors, a => a.Column == 0x9E && !ReferenceEquals(a, root));
+        Assert.Equal((short)-1, clone.Unk04);
+        Assert.Equal((sbyte)-1, clone.Unk07);
+        Assert.Equal((short)0, clone.IntervalTicks);
+        Assert.Equal((uint)0x9191C200, clone.Color0Word);
+        Assert.Equal((uint)0, clone.Color1Word);
+        Assert.Equal(new short[] { -400, -300, -300, 0, 0, 0 }, clone.ColourSlopes);
+        Assert.Equal(0, clone.Flags1A & 0x800);
+        Assert.NotEqual(0, clone.Flags0F & 2);
+        scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital);
+        Assert.Contains(clone, scene.GlowActors);
+        Assert.Equal(0x8C8CBC00u, clone.Color0Word);
+        for (int i = 0; i < 6; i++)
+            scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital);
+        var nodes = (List<DomeMuzzleEffect>)typeof(LevelScene).GetField("_domeMuzzleEffects",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(scene)!;
+        var dome = Assert.Single(nodes, n => n.Column == 0x9F);
+        Assert.Equal(root.ResolveWorldPosition(), (dome.X, dome.Y, dome.Z));
+        Assert.Equal(1, dome.Row);
+        Assert.Equal(38, dome.Size);
+        Assert.Equal(0u, dome.InnerColour);
+        Assert.Equal(0x0020007Fu, dome.OuterColour);
+        scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital);
+        Assert.Contains(dome, nodes);
+        Assert.Equal(198, dome.Size);
+        Assert.Equal(0u, dome.InnerColour);
+        Assert.Equal(0x001A0079u, dome.OuterColour);
     }
 
     /// <summary>

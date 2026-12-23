@@ -243,6 +243,24 @@ public sealed class SpawnTableFactory
     }
 
     /// <summary>
+    /// gUpdateSpawnNodeLifecycle.c:63-75 passes the existing anchor and current object directly to
+    /// gSpawnObjectFromTable, bypassing gSpawnTypeAtOwner's owner deferral.
+    /// </summary>
+    internal bool SpawnLifecycleChild(Kind59GlowActor actor, byte column,
+        IReadOnlyList<(int X, int Z)> viewAnchors, List<SpawnedTableObject> created)
+    {
+        if (actor.SpawnRecord is not { } record) return false;
+        int row = (actor.Flags10 >> 1) & 1;
+        var link = new SpawnedTableObject(actor.Column, row, record, 0, NodeWidth: unchecked((short)actor.Unk12), GlowActor: actor);
+        var position = actor.HasOwner
+            ? (actor.OwnerBlock[9], actor.OwnerBlock[10], actor.OwnerBlock[11])
+            : actor.SpawnAnchorPosition;
+        return SpawnObjectFromTable(column, row, position, viewAnchors, link, 0, created,
+            actor.HasOwner, actor.HasOwner ? actor.OwnerBlock[..9] : actor.SpawnAnchorBasis,
+            actor.SpawnAnchorScale, actor.SpawnPlacementAnchor);
+    }
+
+    /// <summary>
     /// True for <see cref="SpawnAtOwnerOutcome.Created"/> and <see cref="SpawnAtOwnerOutcome.Streamed"/>,
     /// i.e. "an object of this request exists in the frame". A caller that consumes the value
     /// gSpawnTypeAtOwner returns compares against <see cref="SpawnAtOwnerOutcome.Created"/> instead.
@@ -533,8 +551,15 @@ public sealed class SpawnTableFactory
         Kind59GlowActor? glowActor = null;
         if (source.Kind == Kind59GlowActor.SpawnKind)
         {
-            glowActor = SpawnKind59Actor(type, row, source, position, nodeWidth, hasOwner, ownerBlock);
+            glowActor = SpawnKind59Actor(type, row, source, position, nodeWidth, hasOwner, ownerBlock,
+                link?.PeriodicEmitter?.Matrix ?? link?.GlowActor?.Matrix);
             if (glowActor is null) return false;
+            glowActor.SpawnFactory = this;
+            glowActor.SpawnRecord = source;
+            glowActor.SpawnAnchorPosition = position;
+            glowActor.SpawnAnchorBasis = ownerBlock;
+            glowActor.SpawnAnchorScale = anchorScale;
+            glowActor.SpawnPlacementAnchor = placementAnchor;
         }
         var spawned = new SpawnedTableObject(type, row, source, depth, periodicEmitter, nodeWidth, glowActor);
         // :411-417: the record's +0x2E is the strength of the radial contact blast the new object
@@ -560,7 +585,8 @@ public sealed class SpawnTableFactory
 
         // :486-499. The link test compares the link's own type and its unk06, which
         // gInitSpawnMotionState.c:93 copies from the definition's child byte +0x15.
-        if (link is { } parent && parent.Record.Column == type && parent.Record.ChildColumn == 0) return true;
+        if (link is { } parent && parent.Record.Column == type
+            && (parent.GlowActor?.Unk06 ?? parent.Record.ChildColumn) == 0) return true;
         if (I32(source.Payload, 0x24) != 0) return true;
         byte child = source.ChildColumn;
         if (child == 0) return true;
@@ -642,7 +668,7 @@ public sealed class SpawnTableFactory
     }
 
     private Kind59GlowActor? SpawnKind59Actor(byte type, int row, SpawnTableRecord source,
-        (int X, int Y, int Z) position, short nodeWidth, bool hasOwner, int[]? ownerBlock)
+        (int X, int Y, int Z) position, short nodeWidth, bool hasOwner, int[]? ownerBlock, int[]? linkMatrix)
     {
         var actor = new Kind59GlowActor(source, Random);
         actor.Row = row;
@@ -682,6 +708,11 @@ public sealed class SpawnTableFactory
             actor.Matrix[10] = position.Y;
             actor.Matrix[11] = position.Z;
         }
+
+        // gBuildNodePlacement.c:176-191 and gSpawnObjectFromTable.c:368-386:
+        // copy the linked template before message 0 resolves the actor's transform.
+        if (linkMatrix is not null && (Flags32(source) & 8) != 0)
+            Array.Copy(linkMatrix, actor.Matrix, 12);
 
         // gSpawnObjectFromTable.c:383-386: message 0 (gHandleActor59Msg); teardown on failure.
         if (actor.OnMessage(0, ParticlePoolState) == 0)

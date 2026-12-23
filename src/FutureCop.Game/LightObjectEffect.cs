@@ -288,6 +288,15 @@ public sealed class Kind59GlowActor
     /// </summary>
     public IReadOnlyList<(int X, int Z)>? ViewGroundAnchors { get; set; }
 
+    /// <summary>Live view anchors for the lifecycle distance gate.</summary>
+    public Func<IReadOnlyList<(int X, int Z)>>? ViewGroundAnchorProvider { get; set; }
+
+    internal (int X, int Y, int Z) SpawnAnchorPosition { get; set; }
+    internal int[]? SpawnAnchorBasis { get; set; }
+    internal short? SpawnAnchorScale { get; set; }
+    internal PeriodicPlacementAnchor? SpawnPlacementAnchor { get; set; }
+    internal SpawnTableRecord? SpawnRecord { get; set; }
+
     /// <summary>
     /// Optional callback invoked when <see cref="UpdateLifecycle"/> spawns a child or clone
     /// through <see cref="SpawnFactory"/> (<c>gUpdateSpawnNodeLifecycle.c:63-75</c>), receiving
@@ -646,7 +655,7 @@ public sealed class Kind59GlowActor
 
     /// <summary>
     /// Port of <c>gUpdateSpawnNodeLifecycle.c:63-75</c>: re-enters <c>gSpawnObjectFromTable</c>
-    /// through <see cref="SpawnTableFactory.SpawnTypeAtOwner"/> when <c>gStepSpawnNodeTimers</c>
+    /// directly with the current node as link when <c>gStepSpawnNodeTimers</c>
     /// sets <paramref name="spawnFlag"/> (<see cref="Unk06"/> on delayed/final child spawn with
     /// <paramref name="stepResult"/> = 0, or <see cref="Column"/> on periodic repeat with
     /// <paramref name="stepResult"/> = 1), forwards <see cref="Unk18"/> to the spawned root node,
@@ -655,17 +664,8 @@ public sealed class Kind59GlowActor
     private void RespawnFromTable(SpawnTableFactory factory, byte spawnFlag, int stepResult)
     {
         var created = new List<SpawnedTableObject>();
-        (int X, int Y, int Z)? ownerPos = HasOwner
-            ? (OwnerBlock[9], OwnerBlock[10], OwnerBlock[11])
-            : null;
-        (int X, int Y, int Z) spawnPos = ownerPos ?? (Matrix[9], Matrix[10], Matrix[11]);
-        int[]? ownerBasis = HasOwner ? OwnerBlock[..9] : null;
-        var anchors = ViewGroundAnchors ?? Array.Empty<(int X, int Z)>();
-        int row = (Flags10 >> 1) & 1;                                      // gUpdateSpawnNodeLifecycle.c:64
-
-        var outcome = factory.SpawnTypeAtOwner(spawnFlag, row, spawnPos, anchors, created,
-            ownerPos, ownerBasis);
-        if (!SpawnTableFactory.IsCreated(outcome) || created.Count == 0)
+        var anchors = ViewGroundAnchorProvider?.Invoke() ?? ViewGroundAnchors ?? Array.Empty<(int X, int Z)>();
+        if (!factory.SpawnLifecycleChild(this, spawnFlag, anchors, created))
             return;
 
         for (int i = 0; i < created.Count; i++)
