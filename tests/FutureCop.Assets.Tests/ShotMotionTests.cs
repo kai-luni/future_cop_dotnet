@@ -95,6 +95,30 @@ public class ShotMotionTests
     }
 
     [Fact]
+    public void OctagonalDistanceAddsTheSmallerMagnitudesBeforeShifting()
+    {
+        // gApproximateDistance3.c:62-63 adds y + z BEFORE the >>2, so a carry out of the
+        // two smaller magnitudes counts; shifting each separately ((y >> 2) + (z >> 2))
+        // drops it. First march point of the lead solver (gSolveLeadDirection.c:78-84)
+        // with target (0,0,0), step 1, direction (1,0,0), scale 1024, start (0,-3,64):
+        // the point (1,-3,64) distances 65 against travel 64, so a second march is
+        // required; the separate shifts would read 64 and stop one march early.
+        // Solver side: the quarter_carry row of tests/golden/lead-direction.vectors.
+        Assert.Equal(65, ShotMotion.OctagonalDistance(new[] { 1, -3, 64 }, new[] { 0, 0, 0 }));
+    }
+
+    [Fact]
+    public void OctagonalDistanceEqualityControlNeedsNoCarry()
+    {
+        // Same march with start (0,-2,64): the first point (1,-2,64) distances 64 and
+        // the solver stops on travelled >= distance (gSolveLeadDirection.c:84). Both
+        // shift orders give 64 here, so this control stays green under the
+        // separate-shift mutation while the carry case above fails.
+        // Solver side: the quarter_equality row of tests/golden/lead-direction.vectors.
+        Assert.Equal(64, ShotMotion.OctagonalDistance(new[] { 1, -2, 64 }, new[] { 0, 0, 0 }));
+    }
+
+    [Fact]
     public void LeashRadiusIsTheRangeWordRoundedDownTo256()
     {
         var shot = new ShotDefinition(0x4D, 0, 3, 0, 59, 25, 0, 8192, 122, 8192, 0, 0, 0, 0, 1, 8, 0, 0,
