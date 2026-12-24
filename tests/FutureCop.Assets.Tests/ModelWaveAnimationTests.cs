@@ -116,8 +116,9 @@ public sealed class ModelWaveAnimationTests
             scene.AdvanceSoloFrame(delta, 0, 0, AnalogPad.Digital);
             for (int i = 0; i < models.Length; i++)
             {
-                // Observe the live list read by the production walk. Type 8 is intentionally
-                // skipped by PartPrep until the separate disc-submission work is implemented.
+                // Observe the live list through WalkTextured (used by WireframeScene); this
+                // checks the read, not disc submission. LevelScene.QueueModel uses its own walk
+                // and handles type 8 separately.
                 var reads = new Dictionary<int, Polygon>();
                 var parts = new ObservedParts(models[i].Polygons, reads);
                 var vertices = Enumerable.Repeat(new ScreenVertex(0, 100, 0xC0), 256).ToArray();
@@ -150,7 +151,7 @@ public sealed class ModelWaveAnimationTests
     /// firing, which runs the Cact actor walk) for eight idle frames, each rendered through the
     /// production Render pass, and records the model ids QueueModel walked (LastPassModelIds).
     /// </summary>
-    [Fact]
+    [RetailFact]
     public void ShippedSceneCensusAttributesEveryWaveModelToAProducer()
     {
         string disc = LevelTerrainTests.FindDisc()

@@ -575,7 +575,8 @@ static void run_moving_center_flyer6(void)
 /* ---- todo 349: the retail basis builder on chosen axes ----
  * func_800193F8 (gBuildBasisFromAxis) is the real retail unit; it calls the real func_8001A180
  * (gNormalizeVector) with the reciprocal table the real func_80019828 initialized from the SLUS
- * above. The cross product inside it is func_80010974, which this harness provides as the
+ * above. The harness also provides func_80019904 (reciprocal square root) as a software
+ * stand-in. The cross product inside it is func_80010974, which this harness provides as the
  * SOFTWARE GTE reference at lines 113-123 (a stand-in for the COP2 OP instruction, not
  * hardware); the port's MechMath.GteCross models that same reference. */
 extern void func_800193F8(s32 *axis, s32 *basis);
