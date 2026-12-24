@@ -73,7 +73,14 @@ public sealed partial class LevelScene
     /// </summary>
     private readonly TextureAnimationSet _textureAnimations;
     private readonly ModelWaveAnimationSet _modelWaves;
-    // Accumulated host gameplay ticks: AdvanceFrame receives the same frame ticks as MenuFlow's clock.
+    // The wave phase clock, retail gFrameTime (D_8009FAA4): gStepGameplayFrameTime samples the raw
+    // gGameClock in its wait loop (gStepGameplayFrameTime.c:66-72) and gStepAnimations hands that
+    // absolute time to func_800135C0 (gStepAnimations.c:79), so the wave bytes follow the raw
+    // clock, not the smoothed, 0x3C-capped gFrameDelta (gStepGameplayFrameTime.c:73-95). The host
+    // frame ticks are the raw elapsed ticks with the fractional remainder carried, so accumulating
+    // them reproduces gFrameTime exactly up to the host's own 0x3C cap: a hitch above 60 ticks
+    // keeps its full raw diff in retail but loses the excess in the host (tools/FcMainMenu),
+    // a residual outside this scene. The scene itself applies no cap and no smoothing.
     private int _modelWaveFrameTime;
     private IReadOnlyList<PlayerPart> _parts;
     private readonly Dictionary<int, Dictionary<int, TextureRecord>> _texByModel = new();
@@ -88,6 +95,9 @@ public sealed partial class LevelScene
     // Per-frame scratch storage. The old draw queue allocated closures and used a LINQ sort; the
     // terrain vertex buffer and packet lists were also recreated. Reuse them between frames.
     private readonly List<DrawItem> _drawQueue = new();
+    // Test observation (todo 348 census): the distinct model ids the current render pass queued
+    // through QueueModel, cleared at the start of each pass like the draw queue itself.
+    private readonly HashSet<int> _passModelIds = new();
     private readonly byte[] _vertexBuffer = new byte[TerrainRender.VertexBufferBytes];
     private readonly List<uint[]> _packets = new();
     private ScreenVertex[] _projectedScratch = Array.Empty<ScreenVertex>();
@@ -5280,6 +5290,7 @@ public sealed partial class LevelScene
         _passWindow = window;
 
         _drawQueue.Clear();
+        _passModelIds.Clear();
         int drawOrder = 0;
         int lastTileSet = -1;
         // A solo pass reuses last frame's packet arrays: its draw queue is rebuilt below. Split
@@ -6341,6 +6352,13 @@ public sealed partial class LevelScene
     private Gte.Mat PickupMatrix(WeaponPickup item, Gte.Mat view) => PlacedMatrix(item.X, item.Y, item.Z, view);
 
     /// <summary>
+    /// Test observation (todo 348 census): the distinct model ids the last render pass queued
+    /// through <see cref="QueueModel"/>. Cleared at the start of every pass, so it describes the
+    /// most recent <see cref="Render"/>/<see cref="RenderSplit"/> pass only.
+    /// </summary>
+    internal IReadOnlyCollection<int> LastPassModelIds => _passModelIds;
+
+    /// <summary>
     /// Projects <paramref name="verts"/> and walks the model's part list in walk order
     /// (func_80016A64:124-137), queueing each accepted face and submitting masked type-8 parts
     /// through the Gouraud disc emitter (gPrepareModelPart case 8, func_80015B68,
@@ -6358,6 +6376,7 @@ public sealed partial class LevelScene
     /// </param>
     internal int QueueModel(Model model, IReadOnlyList<Vertex> verts, int frame, Gte.Mat matrix, int mask, ref int drawOrder, ushort uvOffset = 0, int instanceFlags = 8)
     {
+        _passModelIds.Add(model.Id);
         if (_projectedScratch.Length < verts.Count)
             _projectedScratch = new ScreenVertex[verts.Count];
         Span<ScreenVertex> projected = _projectedScratch.AsSpan(0, verts.Count);
