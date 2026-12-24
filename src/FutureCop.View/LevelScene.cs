@@ -6334,7 +6334,23 @@ public sealed partial class LevelScene
     /// </summary>
     private Gte.Mat PickupMatrix(WeaponPickup item, Gte.Mat view) => PlacedMatrix(item.X, item.Y, item.Z, view);
 
-    internal int QueueModel(Model model, IReadOnlyList<Vertex> verts, int frame, Gte.Mat matrix, int mask, ref int drawOrder, ushort uvOffset = 0)
+    /// <summary>
+    /// Projects <paramref name="verts"/> and walks the model's part list in walk order
+    /// (func_80016A64:124-137), queueing each accepted face and submitting masked type-8 parts
+    /// through the Gouraud disc emitter (gPrepareModelPart case 8, func_80015B68,
+    /// gPrepareModelPart.c:195-203 -> gEmitGouraudDisc func_8001484C). A type-8 part returns no
+    /// face, so the result counts faces only. Faces and disc packets are queued as the walk
+    /// reaches them, which preserves the retail part order between the two. Disc packets carry
+    /// the model on the queue item so consumers can attribute them to the model pass rather
+    /// than to gDrawGlowNodeList.
+    /// </summary>
+    /// <param name="instanceFlags">
+    /// The instance flag word of gDrawModelInstanceParts.c:88: with bit 3 clear the submitted
+    /// depth is biased by 0x100 (<c>!(flags &amp; 8) &lt;&lt; 8</c>). The bias applies to the
+    /// type-8 disc submission; the face walk keeps the zero bias the port has always used (the C
+    /// walk harness fixes the instance depth bias at zero as well). The default keeps bit 3 set.
+    /// </param>
+    internal int QueueModel(Model model, IReadOnlyList<Vertex> verts, int frame, Gte.Mat matrix, int mask, ref int drawOrder, ushort uvOffset = 0, int instanceFlags = 8)
     {
         if (_projectedScratch.Length < verts.Count)
             _projectedScratch = new ScreenVertex[verts.Count];
@@ -6345,12 +6361,44 @@ public sealed partial class LevelScene
         else
             ModelRender.Project(Gte.Load(matrix), verts, Focal, pass.Ofx, Ofy, pass.PlayerCount, projected);
         var widths = _widthsByModelId.TryGetValue(model.Id, out var w) ? w : Array.Empty<short>();
+        int bias = (instanceFlags & 8) != 0 ? 0 : 0x100; // gDrawModelInstanceParts.c:88
         _facesScratch.Clear();
-        ModelRender.WalkTextured(model.Polygons, projected, widths, mask, 0, _facesScratch, uvOffset);
-        int count = _facesScratch.Count;
-        for (int i = 0; i < count; i++)
-            _drawQueue.Add(new DrawItem { Key = _facesScratch[i].Work.Z, Order = drawOrder++, Face = _facesScratch[i], Model = model });
-        return count;
+        var parts = model.Polygons;
+        for (int i = 0; i < parts.Count; i++)
+        {
+            var p = parts[i];
+            int flags = ModelRender.LoadedFlags(p);
+            if ((mask & (1 << ((flags >> 12) & 7))) == 0) continue;
+            if (((flags >> 8) & 0xF) == 8)
+            {
+                // gPrepareModelPart case 8 (gPrepareModelPart.c:195-203): the projected vertex at
+                // byte 4, the packed words at +4/+8 as centre/rim colours, the u16 at +2 as the
+                // segment count, the width table indexed by byte 8, the instance bias and angle
+                // zero go to gEmitGouraudDisc; the part itself returns 0 (no face).
+                int vi = p.V0;
+                if ((uint)vi >= (uint)projected.Length || (projected[vi].Clip & 1) != 0) continue;
+                short vx = unchecked((short)projected[vi].Xy);
+                short vy = unchecked((short)(projected[vi].Xy >> 16));
+                short depth = unchecked((short)projected[vi].Z);
+                uint color0 = unchecked((uint)(p.V0 | (p.V1 << 8) | (p.V2 << 16) | (p.V3 << 24)));
+                uint color1 = unchecked((uint)(p.N0 | (p.N1 << 8) | (p.N2 << 16) | (p.N3 << 24)));
+                int scale = (uint)p.N0 < (uint)widths.Length ? widths[p.N0] : 0;
+                var packets = GlowNodeGeometry.EmitGouraudDisc(vx, vy, depth, color0, color1,
+                    p.TextureOffset, scale, bias, 0);
+                int key = depth - bias;
+                for (int k = 0; k < packets.Count; k++)
+                    _drawQueue.Add(new DrawItem { Key = key, Order = drawOrder++, Packet = packets[k], Model = model });
+                continue;
+            }
+            if (ModelRender.PartPrep(flags, p.V0, p.V1, p.V2, p.V3, projected, widths, 0, out var work))
+            {
+                var face = new TexturedFace((flags >> 8) & 0xF, (flags >> 12) & 7, work,
+                    p.TextureOffset, (flags & 2) != 0, uvOffset);
+                _facesScratch.Add(face);
+                _drawQueue.Add(new DrawItem { Key = work.Z, Order = drawOrder++, Face = face, Model = model });
+            }
+        }
+        return _facesScratch.Count;
     }
 
     private static readonly Vertex[] OriginVertex = { new(0, 0, 0) };

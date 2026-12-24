@@ -467,8 +467,12 @@ public sealed class Kind59GlowActorTests
                 var packet = (uint[]?)t.GetField("Packet")!.GetValue(item);
                 if (isTile)
                     curMaxTile = Math.Max(curMaxTile, order);
-                else if (packet is { Length: 7 } && (packet[1] >> 24) == 0x32u)
+                else if (packet is { Length: 7 } && (packet[1] >> 24) == 0x32u
+                         && t.GetField("Model")!.GetValue(item) is null)
                 {
+                    // Glow-node fans only: a model type-8 disc (gPrepareModelPart case 8, todo 347)
+                    // shares the POLY_G3 shape but is submitted by the model pass, not
+                    // gDrawGlowNodeList, and carries its model on the queue item.
                     curMinGlow = Math.Min(curMinGlow, order);
                     curMaxGlow = Math.Max(curMaxGlow, order);
                 }
