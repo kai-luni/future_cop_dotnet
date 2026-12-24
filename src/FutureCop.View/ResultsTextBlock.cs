@@ -9,18 +9,18 @@ public readonly record struct ResultsTextLine(string Text, int X, int Y, int Col
 
 /// <summary>
 /// The results stat cache behind <c>gScratchBlockPtr</c> (D_8009F68C): the 0xC8-byte block
-/// <c>gDrawPlayerResultsScreen</c> allocates on its first draw (gDrawPlayerResultsScreen.c:110-112).
+/// <c>gDrawPlayerResultsScreen</c> allocates on its first draw (gDrawPlayerResultsScreen.c:108-111).
 /// </summary>
 /// <remarks>
 /// Word 0 is the reuse flag (the screen sets it after a completed frame,
-/// gDrawPlayerResultsScreen.c:200, and the block decoder reads it, gDrawResultsTextBlock.c:86), word 1
-/// is the raw-word cursor the caller resets to 3 on every frame (gDrawPlayerResultsScreen.c:120) and
+/// gDrawPlayerResultsScreen.c:201, and the block decoder reads it, gDrawResultsTextBlock.c:79), word 1
+/// is the raw-word cursor the caller resets to 3 on every frame (gDrawPlayerResultsScreen.c:121) and
 /// from word 3 on the block holds the raw stat words of the current frame
-/// (gDrawResultsTextBlock.c:87-93).
+/// (gDrawResultsTextBlock.c:81-85).
 /// </remarks>
 public sealed class ResultsTextBlockScratch
 {
-    /// <summary>The <c>gAllocMemory(0xC8, 3)</c> allocation of gDrawPlayerResultsScreen.c:111 in words.</summary>
+    /// <summary>The <c>gAllocMemory(0xC8, 3)</c> allocation of gDrawPlayerResultsScreen.c:109 in words.</summary>
     public const int WordCount = 0xC8 / 4;
 
     private readonly int[] _words = new int[WordCount];
@@ -62,21 +62,21 @@ public sealed class ResultsTextBlockScratch
 /// </remarks>
 public static class ResultsTextBlock
 {
-    /// <summary>The y of the first line (gDrawResultsTextBlock.c:71).</summary>
+    /// <summary>The y of the first line (gDrawResultsTextBlock.c:67).</summary>
     public const int FirstLineY = 0x21;
     /// <summary>The line pitch every input byte adds (gDrawResultsTextBlock.c:105).</summary>
     public const int LinePitch = 9;
-    /// <summary>The tightening of code 0x1A (gDrawResultsTextBlock.c:79).</summary>
+    /// <summary>The tightening of code 0x1A (gDrawResultsTextBlock.c:75).</summary>
     public const int TightenStep = 4;
     /// <summary>0x19 skips a line, 0x1A tightens one, 0x1B terminates the block.</summary>
     public const byte SkipLineCode = 0x19, TightenLineCode = 0x1A, EndCode = 0x1B;
     /// <summary>Bytes from here on are stat codes (id = code - 0x40), below it label indices.</summary>
     public const byte FirstStatCode = 0x40;
-    /// <summary>Stat ids from here on are 300-tick times, the rest decimals (gDrawResultsTextBlock.c:96).</summary>
+    /// <summary>Stat ids from here on are 300-tick times, the rest decimals (gDrawResultsTextBlock.c:86).</summary>
     public const int FirstTimeStatId = 0xF;
-    /// <summary>The tick bias of the time conversion (gDrawResultsTextBlock.c:97).</summary>
+    /// <summary>The tick bias of the time conversion (gDrawResultsTextBlock.c:87).</summary>
     public const int TimeTickBias = 0x96;
-    /// <summary>The tick divisor of the time conversion (gDrawResultsTextBlock.c:98).</summary>
+    /// <summary>The tick divisor of the time conversion (gDrawResultsTextBlock.c:88).</summary>
     public const int TimeTicksPerSecond = 300;
 
     /// <summary>
@@ -105,7 +105,7 @@ public static class ResultsTextBlock
         ArgumentNullException.ThrowIfNull(scratch);
         ArgumentNullException.ThrowIfNull(lines);
 
-        // gDrawResultsTextBlock.c:71-76: a block that opens with the terminator draws nothing.
+        // gDrawResultsTextBlock.c:70-72: a block that opens with the terminator draws nothing.
         if (text.IsEmpty) return;
         int y = FirstLineY;
         int i = 0;
@@ -115,7 +115,7 @@ public static class ResultsTextBlock
         {
             if (c == TightenLineCode) y -= TightenStep;
             else if (c != SkipLineCode) DrawLine(labels, c, x, y, colour, stat, textWidth, scratch, lines);
-            // gDrawResultsTextBlock.c:102-106: the cursor steps, the next byte is read, the line moves.
+            // gDrawResultsTextBlock.c:103-106: the cursor steps, the next byte is read, the line moves.
             i++;
             c = i < text.Length ? text[i] : EndCode;
             y += LinePitch;
@@ -124,7 +124,7 @@ public static class ResultsTextBlock
     }
 
     /// <summary>
-    /// The (ticks + 150) / 300 conversion of gDrawResultsTextBlock.c:96-98, printed with
+    /// The (ticks + 150) / 300 conversion of gDrawResultsTextBlock.c:87-88, printed with
     /// <c>gTimeMmSsFormat</c> (D_80010DCC, "%02ld:%02ld"): minutes and seconds of the 300-tick clock.
     /// The PS1 division truncates toward zero, like the C# operators.
     /// </summary>
