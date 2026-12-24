@@ -72,6 +72,9 @@ public sealed partial class LevelScene
     /// list <c>D_8009F564</c> (func_800136C8, called with gFrameDelta from 8002703C.c:113).
     /// </summary>
     private readonly TextureAnimationSet _textureAnimations;
+    private readonly ModelWaveAnimationSet _modelWaves;
+    // Accumulated host gameplay ticks: AdvanceFrame receives the same frame ticks as MenuFlow's clock.
+    private int _modelWaveFrameTime;
     private IReadOnlyList<PlayerPart> _parts;
     private readonly Dictionary<int, Dictionary<int, TextureRecord>> _texByModel = new();
     private readonly Dictionary<int, Model> _modelsById = new();
@@ -2006,6 +2009,8 @@ public sealed partial class LevelScene
         StepMapTileAnimations(dt);
         // 8002703C.c:110-114: gStepAnimations(gFrameDelta) runs in the frame-time step, before the
         // passes below, so the frame that is drawn after this call already shows the stepped frame.
+        _modelWaveFrameTime = unchecked(_modelWaveFrameTime + dt);
+        _modelWaves.Advance(_modelWaveFrameTime);
         if (!TextureAnimationsDisabled) _textureAnimations.Advance(dt);
 
         // :178 gCullActiveEntitiesSolo rebuilds D_800A8F90 for this frame: the command pass, the
@@ -4719,6 +4724,7 @@ public sealed partial class LevelScene
         // page or font bank touches, plus the D_8009F77C records gDrawMapCellNode reads.
         _spriteDescriptors = SpriteDescriptorTable.Load(_file.Bytes, _textures.Vram);
         _textureAnimations = new TextureAnimationSet(_file.Models);
+        _modelWaves = new ModelWaveAnimationSet(_file.Models);
         // D_800A8EA4 = gTexpageBaseTable[9] = the packed word of Cbmp slot 9 (80063C5C.c:144).
         var hudPage = _textures.Resources.FirstOrDefault(r => r.Id == HudTexpageResourceId);
         // gDrawTargetMarker uses the preceding entry, D_800A8EA0 (Cbmp slot 8).

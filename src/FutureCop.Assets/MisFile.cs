@@ -278,6 +278,11 @@ public sealed class MisFile
                             BinaryPrimitives.ReadInt32LittleEndian(r.Slice(12))));
                     }
                     break;
+                case "3DAL":
+                    // The header index is the count; the original repeats the first entry unchanged.
+                    if (chunk.Index >= 0 && (chunk.Index == 0 || span.Length >= 8))
+                        model.WaveAnimation = new ModelWaveAnimation(chunk.Index, span.ToArray());
+                    break;
                 case "3DTA":
                     // func_80012E48:66-73: the chunk header becomes the AnimNode (count = chunk
                     // index, entries at chunk + 0x0C), src becomes animEnd + src and dst becomes
