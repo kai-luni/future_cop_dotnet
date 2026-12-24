@@ -1,4 +1,5 @@
 using FcMainMenu;
+using FutureCop.Assets;
 using FutureCop.Game;
 using FutureCop.Game.Mech;
 using FutureCop.View;
@@ -108,6 +109,30 @@ public class PrecinctAssaultMatchEndTests
         var panel = Assert.IsType<MenuPanel>(flow.Panel((_, fallback) => fallback));
         Assert.Equal(heading, panel.Heading);
         Assert.Equal("Round 01", panel.Round);
+
+        // Observe the launcher's production panel invocation on the real match-end flow. This
+        // documents the current flat raster, not retail pixel equivalence: the native X11 bridge,
+        // retail frame/barrier timing and translucent results tiles are not exercised here.
+        // gRunGameFrameLoop.c:126-134,174-176 runs a session frame before the results submission;
+        // gDrawPlayerResultsScreen.c:136-139,164-176 emits the tiles and text.
+        var background = new byte[FrontEndBackdrop.DisplayWidth * FrontEndBackdrop.DisplayHeight * 3];
+        int panelDraws = 0, pictureResolutions = 0;
+        PanelBackdropPresentation.Draw(flow, panel, null, _ => { pictureResolutions++; return null; },
+            (drawn, unavailable, failed, picture) =>
+            {
+                panelDraws++;
+                Assert.Same(panel, drawn);
+                Assert.Null(picture);
+                FrontEndBackdrop.RenderMenuFrame(background, picture);
+            });
+        Assert.Equal(1, panelDraws);
+        Assert.Equal(0, pictureResolutions);
+        for (int i = 0; i < background.Length; i += 3)
+            Assert.Equal(((byte)((FrontEndBackdrop.FlatFill >> 16) & 255),
+                          (byte)((FrontEndBackdrop.FlatFill >> 8) & 255),
+                          (byte)(FrontEndBackdrop.FlatFill & 255)),
+                         (background[i], background[i + 1], background[i + 2]));
+
         var pixels = new byte[BitmapPanel.Width * BitmapPanel.Height * 3];
         var blank = (byte[])pixels.Clone();
         BitmapPanel.Render(blank, panel with { Heading = "" });
