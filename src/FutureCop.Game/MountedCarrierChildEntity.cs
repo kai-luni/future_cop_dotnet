@@ -114,6 +114,11 @@ public sealed class MountedCarrierChildEntity : LiveEntity
     /// </summary>
     public ArmyTypeHandler? Attack { get; }
 
+    /// <summary>The child's attack-owner view in the attack world (the block the scheduler steps),
+    /// or null before <see cref="ArmChildAttack"/>. The scene's script callback resolves the child
+    /// from this view to pass it as the script-owning entity.</summary>
+    public EnemyEntity? AttackOwner => _attackOwner;
+
     public override int RecordId => ParentEntity.RecordId;
     public override int DispatchType => 0x15;
     public override (int X, int Z) GroundPosition => (_part.Position.X, _part.Position.Z);
@@ -188,7 +193,26 @@ public sealed class MountedCarrierChildEntity : LiveEntity
             _part.AdvanceAnimation = (part, dt) =>
                 MechAnimation.Advance(_animCommands, part.Track, nextRandom, dt, 0);
         SyncAttackOwner();
+        SyncSpawnBlock();
         SyncTargeting();
+    }
+
+    /// <summary>
+    /// The +0x9C script-word copy of gInitActorFromSpawn.c:225-230: under the same flag-byte
+    /// bit-0x4 gate that copies the +0xA0 slot (the caller only builds <see cref="Attack"/> when
+    /// the gate is open), the child inherits the carrier's tACT header word 11 (Scripts[2]) as its
+    /// +0x9C block. The block is gated on its first RPNS byte (<c>*unk9C != 0</c>,
+    /// gStepAttackScheduler.c:253-256 / gAcquireAttackTarget.c:95); the scheduler runs it through
+    /// <see cref="EnemyWorld.InterpretEntityScript"/> on target loss / acquisition. Idempotent: the
+    /// block is static mission data, installed once the attack world's RPNS pool is available.
+    /// </summary>
+    private void SyncSpawnBlock()
+    {
+        if (_attackOwner is null || _attackOwner.SpawnBlock is not null) return;
+        if (_attackWorld?.ScriptPool is not { } pool) return;
+        int offset = _carrier.Record.Scripts.Count > 2 ? _carrier.Record.Scripts[2] : 0;
+        if (offset < 0 || offset >= pool.Length) return;
+        _attackOwner.SpawnBlock = new SpawnBlock { Active = pool.Bytes[offset], Offset = offset };
     }
 
     /// <summary>
@@ -246,6 +270,7 @@ public sealed class MountedCarrierChildEntity : LiveEntity
     private void SyncAttackOwner()
     {
         if (_attackOwner is null) return;
+        SyncSpawnBlock();
         _attackOwner.PositionX = _part.Position.X;
         _attackOwner.PositionY = _part.Position.Y;
         _attackOwner.PositionZ = _part.Position.Z;

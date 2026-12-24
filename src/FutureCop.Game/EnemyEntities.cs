@@ -24,10 +24,16 @@ public sealed class AttackCommandQueue
     public byte Command0 => SharedQueue.RawOps[0];
 }
 
-/// <summary>Script block behind an owner's +0x9C pointer (80060238.c:18-20, 253-262).</summary>
+/// <summary>Script block behind an owner's +0x9C pointer (80060238.c:18-20, 253-262).
+/// <see cref="Active"/> is the block's first byte (the <c>*unk9C != 0</c> gate); <see cref="Offset"/>
+/// is the block's offset into the level RPNS pool — the rebased +0x9C word that
+/// gInitActorFromSpawn.c:225-230 copies from the carrier's tACT header word 11 (Scripts[2]).</summary>
 public sealed class SpawnBlock
 {
     public byte Active { get; set; }
+
+    /// <summary>RPNS-pool offset of the +0x9C bytecode (the carrier's Scripts[2]).</summary>
+    public int Offset { get; set; }
 }
 
 /// <summary>
@@ -355,6 +361,12 @@ public sealed class EnemyWorld
         OnTargetMessage(target);
     }
     public Action<InterpretScriptArgs>? OnInterpretEntityScript { get; set; }
+
+    /// <summary>The level RPNS pool the +0x9C script blocks offset into (gRegisterResourceWithBias
+    /// latches the pool base into D_8009F9F4, rebasing every tACT script word). The mounted-child
+    /// arm reads it to gate the copied +0x9C block on its first byte; null when the mission has no
+    /// RPNS chunk, in which case no script block is installed.</summary>
+    public RpnsPool? ScriptPool { get; set; }
     public List<EnemyEntity> TargetMessages { get; } = new();
     public Action<EnemyEntity>? OnTargetMessage { get; set; }
     public List<(byte Subtype, int A4)> RayAttacks { get; } = new();

@@ -99,6 +99,26 @@ public sealed partial class LevelScene
         // (func_80047284 skips the 0xFF slot). ArmyFireSoundTests pins these.
         world.OnSpawnDirectShot = _ => 0;
         world.OnPlaySound = PlayWorldSound;
+        // todo 253 (type-20 child): the +0x9C script block the mounted child copies from its carrier
+        // (gInitActorFromSpawn.c:225-230) offsets into this pool; the arm gates it on its first byte.
+        world.ScriptPool = _purchasePads?.Pool;
+        // gInterpretEntityScript(self->unk9C, arg1, arg2, self) on the scheduler's target-loss
+        // (gStepAttackScheduler.c:250-262) / acquisition (gAcquireAttackTarget.c:94-98) gates: run the
+        // block through the same global RPNS VM the purchase pads use, with the mounted child that
+        // owns the stepped attack-owner view as the script-owning entity (op-47 self-query).
+        world.OnInterpretEntityScript = args =>
+        {
+            if (_purchasePads is null || args.Ctx.SpawnBlock is not { } block) return;
+            LiveEntity? child = null;
+            if (_entities is not null)
+                foreach (var e in _entities.Units)
+                    if (e is MountedCarrierChildEntity c && ReferenceEquals(c.AttackOwner, args.Ctx))
+                    {
+                        child = c;
+                        break;
+                    }
+            RunEntityScript(block.Offset, args.Arg1, args.Arg2, child);
+        };
         _armyWorld = world;
         spawner.AttackTable = world.Table;
         spawner.AttackWorld = world;
