@@ -678,6 +678,70 @@ public sealed class PeriodicParticleEmitterTests
     }
 
     /// <summary>
+    /// Disc census of installed emitter definitions and their declared child cells. The factory resolves
+    /// the installed cell rather than a shadowed raw record. gSpawnObjectFromTable.c:486-500 and
+    /// gUpdateSpawnNodeLifecycle.c:63-66 can spawn a linked child; gBuildNodePlacement.c:176-190 copies
+    /// the linked object's +0x12 only when that child's flags32 has bit 8, and :221-226 may inherit
+    /// its +0x0E. Source IDs and width bytes are not necessarily the runtime placement outputs:
+    /// arguments, a holder and link can override them. This static census proves neither owner/scene
+    /// reachability nor that every possible link to an emitter is covered.
+    /// </summary>
+    [ConftFact]
+    public void ShippedPeriodicPlacementWordCensus()
+    {
+        string disc = LevelTerrainTests.FindDisc()!;
+        int records = 0, cells = 0, children = 0, inherited = 0, childInheritSlot = 0;
+        var ids = new SortedDictionary<int, int>();
+        var widths = new SortedDictionary<int, int>();
+        var zeroIds = new List<string>();
+        var links = new List<string>();
+        int direct = 0, timed = 0, flag800 = 0;
+        foreach (var path in Directory.GetFiles(disc, "*.MIS", SearchOption.AllDirectories).OrderBy(p => p))
+        {
+            var bytes = File.ReadAllBytes(path);
+            var factory = SpawnTableFactory.FromMission(bytes);
+            for (int row = 0; row < 2; row++)
+                foreach (var record in EnemySpawnTable.ScanBankRecords(bytes, row))
+                {
+                    if (record.Kind != PeriodicParticleEmitter.KindByte) continue;
+                    records++;
+                    var live = factory.Resolve(row, record.Column);
+                    if (live?.Payload.AsSpan().SequenceEqual(record.Payload) != true) continue;
+                    cells++;
+                    int id = unchecked((sbyte)record.Payload[0x1E]);
+                    int width = record.Payload[0x50];
+                    if (id == 0) zeroIds.Add($"{Path.GetFileName(path)} row {row} 0x{record.Column:X2}");
+                    ids[id] = ids.GetValueOrDefault(id) + 1;
+                    widths[width] = widths.GetValueOrDefault(width) + 1;
+                    var child = record.ChildColumn == 0 ? null : factory.Resolve(row, record.ChildColumn);
+                    if (child is null) continue;
+                    children++;
+                    if ((BinaryPrimitives.ReadUInt16LittleEndian(record.Payload.AsSpan(0x32)) & 0x800) != 0) flag800++;
+                    else if (BinaryPrimitives.ReadUInt32LittleEndian(record.Payload.AsSpan(0x24)) == 0) direct++;
+                    else timed++;
+                    ushort flags = BinaryPrimitives.ReadUInt16LittleEndian(child.Payload.AsSpan(0x32));
+                    if (unchecked((sbyte)child.Payload[0x1E]) == -1) childInheritSlot++;
+                    if ((flags & 8) == 0) continue;
+                    inherited++;
+                    links.Add($"{Path.GetFileName(path)} row {row} 0x{record.Column:X2}->0x{child.Column:X2}");
+                }
+        }
+        _output.WriteLine($"records {records}, cells {cells}, resolved children {children}, flag-8 children {inherited}, id-FF children {childInheritSlot}");
+        _output.WriteLine($"direct candidates {direct}, delayed candidates {timed}, 0x800-flagged {flag800}");
+        _output.WriteLine($"ids {string.Join(", ", ids.Select(p => $"{p.Key}:{p.Value}"))}");
+        _output.WriteLine($"width bytes {string.Join(", ", widths.Select(p => $"{p.Key}:{p.Value}"))}");
+        _output.WriteLine($"flag-8 links {string.Join("; ", links)}");
+        _output.WriteLine($"id-0 cells {string.Join("; ", zeroIds)}");
+        Assert.Equal(431, records);
+        Assert.Equal(417, cells);
+        Assert.Equal(172, children);
+        Assert.Equal(0, inherited);
+        Assert.Equal(172, childInheritSlot);
+        Assert.Equal((115, 56, 1), (direct, timed, flag800));
+        Assert.Equal(new[] { (-1, 403), (0, 14) }, ids.Select(p => (p.Key, p.Value)).ToArray());
+    }
+
+    /// <summary>
     /// Every live shipped kind-0x5E cell of the disc (431 records in 14 archives, 417 cells) through the production
     /// factory of its own mission (<see cref="SpawnTableFactory.FromMission"/>, gSpawnTypeAtOwner ->
     /// gSpawnObjectFromTable:325-326 -> func_800447F0): one emitter per created 0x5E object, period
