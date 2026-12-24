@@ -936,3 +936,16 @@ blocks above):
   draw-path mutation were not rerun here. Test output is not an in-game visual observation.
 - **Kai's personal in-game playtest verification** remains open; no device/window playtest or
   device-only check was performed in this round.
+
+## Status (2026-12-24, pkg/1228)
+
+Open — pkg 1228: type-20 child slice delivered in `af169b8` (`SyncSpawnBlock` copies
+the carrier's +0x9C script block; the scheduler's target-loss/acquisition gates call the VM
+callback through `RunEntityScript`). Census: 147 Cact/Csac type-20 records, 8 with non-empty
+blocks; M4A1 Cact 66 driven to a live acquisition through the production VM. The slice brief's
+citations `gHandleType20EntityMessages.c:157-166` / `gResolveTargetScriptBlock.c:89-90` do not
+exist at b0b3084; the behaviour was mapped to `gInitActorFromSpawn.c:225-230`,
+`gStepAttackScheduler.c:250-262`, `gAcquireAttackTarget.c:94-98`. Mutation red (2 failed),
+restored byte-identically; full retail at `af169b8`: Assets 5787/0/0. Still open: the type-28
+mounted-child contact witness, secondary-before-primary command order, type-12 per-view draw /
+flag-clear base damage, a separately driven target-loss case, and Kai's playtest.

@@ -18,3 +18,13 @@ Route masked type-8 model parts through the existing disc emitter and scene pack
 - Drive the loaded model through `QueueModel` with group zero enabled and vertex 34 projected in front. At frame time zero verify centre/rim colours from the packed words, count 8 before clamping, scale 55, angle zero and depth minus bias. Require the additive mode packet and fan at the real draw consumer (`src/FutureCop.View/LevelScene.cs:6081-6098`), no duplicate face. Give Kai the reproducible view for a visual check of the centred disc and its fading rim.
 - Check masked group, clip bit 0, nonpositive depth key, and both bias states. Transfer the host count controls: depth 0x100, scale 4, bias 0x10 gives key 0xF0 and eight triangles for count 8, four for count 4. Do not use the harness's planned trig samples as retail coordinates.
 - Run the C suite and managed regressions. Disabling only model submission must fail while direct emitter tests still pass. Restore byte-identically, rebuild and pass.
+
+## Status
+
+Open — pkg 1228 (2026-12-24): implemented in `21a5239` (masked type-8 parts routed through
+`GlowNodeGeometry.EmitGouraudDisc` in `QueueModel`; ordinary face result stays false). Host count
+controls transferred; qemu `unit-movers` goldens and C `leaf_runtime` 551 checks green;
+submission-disabled mutation red (2 failed) and restored byte-identically. Full retail at `5c4baf8`:
+Assets 5773/0/0, Gpu 179/0/0. Remaining: Kai's visual check of the centred disc and fading rim
+(`Type8ModelDiscSubmissionTests` drives the real `QueueModel`/`Render` path; no shipped-mission
+symptom inferred from archive membership).

@@ -18,3 +18,15 @@ Load and bind 3DAL, then update the live polygon bytes once per gameplay frame b
 - Transfer the host time-1024 triples `(20,25,120)` and `(40,92,99)`, time-4096 wrap, zero count and canaries. Cover an absent list and a repeated frame time.
 - Load both CONFT models via the mission reader. From the scene clock, verify part 4 bytes +5..+7 at times 0, 64, 128 and 256: `(128,128,128)`, `(192,65,192)`, `(255,2,255)`, `(128,128,128)`. Compare different delta partitions ending at the same time. Observe the records supplied to the model walk; preserve vertex 34, the rim word and neighbouring parts. A pixel check needs the separate type-8 submission path.
 - Run both C suites and managed regressions. Substituting frame delta for time must break the partition check; restore byte-identically, rebuild and pass.
+
+## Status
+
+Open — pkg 1228 (2026-12-24): 3DAL load + per-frame polygon colour update in `472e5a7`; gameplay
+producer and clock sampling closed in `41d652e` (15-mission census: 14 MIS carry 3DAL, 34 wave
+models, all attributed to weapon 0x22 +0x44/+0x50 projectile words or live type-30/11 placements;
+firing weapon 0x22 queues CONFT Cobj 51 through production `Render`; retail `gFrameTime` is the raw
+clock, cap/smoothing touch only `gFrameDelta`). Three mutations red, each restored
+byte-identically; full retail at `41d652e`: Assets 5787/0/0, Gpu 179/0/0. Remaining: the pixel
+check belongs to todo 347's type-8 path; the host-side 0x3C frame cap still drops hitch excess
+above 60 ticks (`tools/`, outside the worker scope); the demo-playback `gFrameTime` writer is
+unported (no demo driver).

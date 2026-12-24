@@ -322,3 +322,17 @@ picture behind the menus. Reported by Kai, 2026-12-15: "background picture in th
   Kai's visual check remains necessary.
 - The integration owner must verify the full retail and asset-free suites on the delivery head;
   filtered tests do not establish either full-suite result.
+
+## Status (2026-12-24, pkg/1228)
+
+Open — results-backdrop question SETTLED as a documented negative (`d4cda72` observation +
+`ad1c7ce` settlement). Retail draws no front-end backdrop behind results:
+`gDrawPlayerResultsScreen` emits 4 translucent tiles plus control-coded text over the live world
+frame, and the front-end compositor is reached only from the interactive FE loop
+(`gRunInteractiveScreenLoop.c:60`). The port agrees (`BackdropDescriptorFor(Results,_)=>null`,
+`MenuFlow.cs:1179-1187`). Proof level: complete C call-set enumeration at b0b3084 plus a headless
+production-path pin; no pixel/page-timing capture and no native X11 bridge. Citation drift in
+`ResultsTextBlock.cs` / `LevelSceneMatchResults.cs` re-pinned to b0b3084 (comment-only; full retail
+at `ad1c7ce`: Assets 5791/0/0, Gpu 179/0/0). Still open: the labelled flat-fill-vs-live-gameplay
+deviation (the port freezes the world in state 0xD; closing it needs the `tools/` game-framebuffer
+seam), retail pixel/blend/page-timing equivalence, and Kai's visual check.

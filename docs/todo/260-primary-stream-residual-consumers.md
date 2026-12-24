@@ -485,3 +485,13 @@ integrated head.
   drain/retire by colour too - follow-up outside this task's paths); the 0x0C tracer pool lifetime
   and the exact `gFrameDelta` smoothing stay unported; the port's along-strip gradient has no
   counterpart in `gDrawBeamNode.c` (pre-existing pinned deviation; the fade drains its base).
+
+## Status (2026-12-24, pkg/1228)
+
+Open — the beam-node slice needed no change: temporal RGB fade/auto-retire and interior-vertex
+velocity drift were already in the base (`7a34762`, `038d353`, `5afcc85`, ancestors of `bc2b6ed`).
+Re-verified line-by-line against `gStepBeamNode.c:117-142`, `gStepBeamEntryTimers.c:69-118`,
+`gBuildRibbonBeamStrip.c:377-384`: BeamRibbonTracer 16/16, LockedBeamBranch 5/5, BeamProductPath
+3/3, Tessellation 5/5, LaserMuzzle 9/9, raster goldens 90/90 unmoved. Still open: primary-stream
+draw order, lift-249, storage split, split-frame P1/P2 order, PRNG seed, legacy driver retirement,
+and the dome-arc/tracer-pool lifetime follow-ups.
