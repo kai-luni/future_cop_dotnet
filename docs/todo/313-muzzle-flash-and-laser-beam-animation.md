@@ -1,4 +1,4 @@
-Status: OPEN — pkg 1227 delivered an explicitly partial scope (debris fragment free-list allocation and release; pkg 1227; task/1227-313, merge ee0a543); the Open items below stay open.
+Status: OPEN — pkg 1227 delivered an explicitly partial scope (debris fragment free-list allocation and release; task/1227-313, merge ee0a543); the Open items below stay open.
 
 ## Status (pkg 1227)
 

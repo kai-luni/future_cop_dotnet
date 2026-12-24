@@ -1,4 +1,4 @@
-Status: OPEN — pkg 1227 delivered (contact candidate buckets and the per-frame entity contact list rebuilt in retail archive order; pkg 1227; task/1227-248 81648f5 merge ef6a65f, task/1227-248b 85063fb merge bbf9f1e, task/1227-248c fed535c merge 66c174f); the Open items below stay open.
+Status: OPEN — pkg 1227 delivered (contact candidate buckets and the per-frame entity contact list rebuilt in retail archive order; task/1227-248 81648f5 merge ef6a65f, task/1227-248b 85063fb merge bbf9f1e, task/1227-248c fed535c merge 66c174f); the Open items below stay open.
 
 ## Status (pkg 1227)
 

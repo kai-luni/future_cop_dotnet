@@ -1,9 +1,11 @@
-Status: OPEN — pkg 1227 delivered (save-code display decoder in CodeDisplayDecoder.cs; pkg 1227; task/1227-342b, merge 926c31d); the Acceptance items not named above stay open.
+Status: OPEN — pkg 1227 delivered partial scope (save-code display decoder in CodeDisplayDecoder.cs, but CodeDisplayDecoder has no caller in src or tools; task/1227-342b, merge 926c31d); the Acceptance items not named above stay open.
 
 ## Status (pkg 1227)
 
 Delivered on `task/1227-342b` (merge `926c31d`): save-code display decoder
-(`CodeDisplayDecoder.cs`). Any Task or Acceptance item not named above stays open.
+(`CodeDisplayDecoder.cs`) — partial scope, missing production caller: `CodeDisplayDecoder` has no
+caller in `src` or `tools` (only its own file and `CodeDisplayDecoderTests.cs` reference it). Any
+Task or Acceptance item not named above stays open.
 
 ## Problem
 

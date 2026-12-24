@@ -1,9 +1,13 @@
-Status: OPEN — pkg 1227 delivered (module-read ring scheduler, full scheduler scope; pkg 1227; task/1227-337b 0f0aebb, merge 1a23302); the Acceptance items not named above stay open.
+Status: OPEN — pkg 1227 delivered partial scope (module-read ring scheduler: the shared reader words and the boundary advance only; PortraitPlayback.cs documents that the ring pump is not wired; task/1227-337b 0f0aebb, merge 1a23302); the Acceptance items not named above stay open.
 
 ## Status (pkg 1227)
 
-Delivered on `task/1227-337b` (commit `0f0aebb`, merge `1a23302`): module-read ring scheduler (full
-scheduler scope). Any Task or Acceptance item not named above stays open.
+Delivered on `task/1227-337b` (commit `0f0aebb`, merge `1a23302`): module-read ring scheduler —
+partial scope, not the full scheduler. `PortraitPlayback.cs` documents that the ring pump itself is
+not wired (no reusable-buffer submission and no per-frame read start/completion of
+`gServiceModuleReadQueues`/`gStartNextModuleBufferRead`); production uses only the shared reader
+words (`D_800A0B70`: read position, read-stopped, active stream id) and the boundary advance. Any
+Task or Acceptance item not named above stays open.
 
 ## Problem
 

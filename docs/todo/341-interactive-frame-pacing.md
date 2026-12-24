@@ -1,9 +1,14 @@
-Status: OPEN — pkg 1227 delivered (gWaitForInteractiveFrameTicks pacing boundary; pkg 1227; task/1227-341b 3ccebf5, merge ea3ac06); the Acceptance items not named above stay open.
+Status: OPEN — pkg 1227 delivered (gWaitForInteractiveFrameTicks pacing boundary; task/1227-341b 3ccebf5, merge ea3ac06); the Acceptance items not named above stay open.
 
 ## Status (pkg 1227)
 
 Delivered on `task/1227-341b` (commit `3ccebf5`, merge `ea3ac06`): `gWaitForInteractiveFrameTicks`
 pacing boundary. Any Task or Acceptance item not named above stays open.
+
+Note (review correction): merge `597f205` (task/1227-f1) added a desktop pacing wiring check,
+`tests/FutureCop.Assets.Tests/InteractiveFramePacingTests.cs` (`DesktopHostWaitsForInteractiveFrameTicksInItsFrameLoop`);
+the check is source-based (it reads `tools/FcMainMenu/Program.cs` and asserts the frame loop calls
+the pacing wait), not a desktop playtest.
 
 ## Problem
 

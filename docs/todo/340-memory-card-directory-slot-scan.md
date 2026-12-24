@@ -1,4 +1,4 @@
-Status: OPEN — pkg 1227 delivered (ProfileCardAdapter.cs memory-card directory slot lookup with 114 lines of tests; pkg 1227; task/1227-340b b1e540f, merge c8085fd); the Acceptance items not named above stay open.
+Status: OPEN — pkg 1227 delivered (ProfileCardAdapter.cs memory-card directory slot lookup with 114 lines of tests; task/1227-340b b1e540f, merge c8085fd); the Acceptance items not named above stay open.
 
 ## Status (pkg 1227)
 

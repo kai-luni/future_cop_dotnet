@@ -1,4 +1,4 @@
-Status: OPEN — pkg 1227 delivered (PlayerProjectileContactTests extended to actions 3 and 0x12 from both players through the production split-frame shot path, exactly 25 health lost; pkg 1227; task/1227-127 58749e6, merge b60c0eb); the Open items below stay open.
+Status: OPEN — pkg 1227 delivered (PlayerProjectileContactTests extended to actions 3 and 0x12 from both players through the production split-frame shot path, exactly 25 health lost; task/1227-127 58749e6, merge b60c0eb); the Open items below stay open.
 
 ## Status (pkg 1227)
 

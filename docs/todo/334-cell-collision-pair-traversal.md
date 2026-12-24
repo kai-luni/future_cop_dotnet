@@ -1,10 +1,16 @@
-Status: OPEN — pkg 1227 delivered (CollisionGridPairs.cs cell collision pair traversals with traversal-boundary vectors, 20 tests, 12 mutation arms; pkg 1227; task/1227-334b e9287db, merge 13f0eb8); the Acceptance items not named above stay open.
+Status: OPEN — pkg 1227 delivered (CollisionGridPairs.cs cell collision pair traversals with traversal-boundary vectors, 20 tests, 12 mutation arms; task/1227-334b e9287db, merge 13f0eb8); the Acceptance items not named above stay open.
 
 ## Status (pkg 1227)
 
 Delivered on `task/1227-334b` (commit `e9287db`, merge `13f0eb8`): `CollisionGridPairs.cs` — cell
 collision pair traversals with traversal-boundary vectors; 20 tests, 12 mutation arms. Any Task or
 Acceptance item not named above stays open.
+
+Note (review correction): `CollisionGridPairs.TestEntityPairCollision` (`CollisionGridPairs.cs:277`),
+described as the production adapter, has no production caller; the traversals themselves are live
+through `PlayerCollisionCandidates` (`PlayerCollisionCandidates.cs:163` calls
+`CollisionGridPairs.SweepCollisionGridPairs`, which dispatches to `ProcessCellCollisionPairs`/
+`ProcessAdjacentCellCollisionPairs`).
 
 ## Problem
 

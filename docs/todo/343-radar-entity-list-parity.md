@@ -1,4 +1,4 @@
-Status: OPEN — pkg 1227 delivered (HUD radar walk parity test and census; pkg 1227; task/1227-343b, merge fb022e6); the Acceptance items not named above stay open.
+Status: OPEN — pkg 1227 delivered (HUD radar walk parity test and census; task/1227-343b, merge fb022e6); the Acceptance items not named above stay open.
 
 ## Status (pkg 1227)
 

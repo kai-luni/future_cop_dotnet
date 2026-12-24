@@ -1,4 +1,4 @@
-Status: OPEN — pkg 1227 delivered (comment-only correction of the camera-override census and the drawn-yaw/focus/eye-focus state; pkg 1227; task/1227-239 85f59ac, merge de9dda1); the Open items below stay open.
+Status: OPEN — pkg 1227 delivered (comment-only correction of the camera-override census and the drawn-yaw/focus/eye-focus state; task/1227-239 85f59ac, merge de9dda1); the Open items below stay open.
 
 ## Status (pkg 1227)
 

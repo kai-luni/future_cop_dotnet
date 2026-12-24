@@ -1,4 +1,4 @@
-Status: OPEN — pkg 1227 delivered (type-80 dispatch with focus take/drop, chase focus branch, eye-offset zeroing, real target finder, dead-end basis, last type-80 owner, per-player table order and every D_8009F9A0 reader, with 16 mutation witnesses; pkg 1227; task/1227-316b 374aa52 merge bf10fca, task/1227-316c 195f858 merge 8161a76); the Open items below stay open.
+Status: OPEN — pkg 1227 delivered (type-80 dispatch with focus take/drop, chase focus branch, eye-offset zeroing, real target finder, dead-end basis, last type-80 owner, per-player table order and every D_8009F9A0 reader, with 16 mutation witnesses; task/1227-316b 374aa52 merge bf10fca, task/1227-316c 195f858 merge 8161a76); the Open items below stay open.
 
 ## Status (pkg 1227)
 
@@ -14,6 +14,10 @@ owner, per-player table order (`gBroadcastEntityMessage.c:47-53`), and every `D_
 `gRunViewScenePasses.c:80-84`, solo HUD switch `gRunSoloSessionFrame.c:196-199`,
 form-change/Start-retire `gUpdatePlayerFormAndMotion.c:179,258-261`, load-time view placement
 `gPlacePlayerViews.c:95-119`), with 16 mutation witnesses.
+
+Merge `597f205` (task/1227-f1) later switched the four disc-dependent camera theory rows (two in
+`CameraOverrideRailTests.cs`, two in `CameraOverrideReaderTests.cs`) to `[ConftTheory]`, so they now
+skip without the disc and the asset-free CI job stays green.
 
 Attempt 2 had read the wrong record layout (rail block +0x24, control bytes +0x38, focus release
 flag on rail flags at +0xDC, heading from live rail yaw); attempt 3 corrected it and also corrected

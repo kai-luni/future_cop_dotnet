@@ -1,4 +1,4 @@
-Status: OPEN — pkg 1227 delivered (kind-0x5D light frame order, placement size and motion integration, draw residuals, the D_8009FAA4 frame clock and parent-following lights; pkg 1227; task/1227-323b 5836843 merge 011b5d9, task/1227-323c 8aecc20 merge f9396b1); the Open items below stay open.
+Status: OPEN — pkg 1227 delivered (kind-0x5D light frame order, placement size and motion integration, draw residuals, the D_8009FAA4 frame clock and parent-following lights; task/1227-323b 5836843 merge 011b5d9, task/1227-323c 8aecc20 merge f9396b1); the Open items below stay open.
 
 ## Status (pkg 1227)
 

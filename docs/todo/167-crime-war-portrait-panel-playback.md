@@ -1,4 +1,4 @@
-Status: OPEN — pkg 1227 delivered (Crime War portrait playback regression test; pkg 1227; task/1227-167 331a477, merge a9c0c96); the Open items below stay open.
+Status: OPEN — pkg 1227 delivered (Crime War portrait playback regression test; task/1227-167 331a477, merge a9c0c96); the Open items below stay open.
 
 ## Status (pkg 1227)
 

@@ -1,4 +1,4 @@
-Status: OPEN — pkg 1227 delivered (FrontEndFonts.cs, panel service, mode/title routers, depth clear per gActivateMenuPanel.c:67-68; MenuScreen.Title deliberately not added; pkg 1227; task/1227-339b, merge 7fd40cb); the Acceptance items not named above stay open.
+Status: OPEN — pkg 1227 delivered (FrontEndFonts.cs, panel service, mode/title routers, depth clear per gActivateMenuPanel.c:67-68; MenuScreen.Title deliberately not added; task/1227-339b, merge 7fd40cb); the Acceptance items not named above stay open.
 
 ## Status (pkg 1227)
 
@@ -6,6 +6,10 @@ Delivered on `task/1227-339b` (merge `7fd40cb`): `FrontEndFonts.cs`, panel servi
 routers; depth clear per `gActivateMenuPanel.c:67-68` (`list_confirm_conft` golden depth 1 -> 0).
 `MenuScreen.Title` was deliberately not added. Any Task or Acceptance item not named above stays
 open.
+
+Note (review correction): the mode-2 record scan (`gResumeFrontEndForReturnMode.c:84-101`) is
+unported — the `ResumeFrontEndForReturnMode` doc comment in `PrecinctAssaultFrontEnd.cs` says so (no
+host path writes those records).
 
 ## Problem
 

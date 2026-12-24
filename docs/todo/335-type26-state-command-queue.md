@@ -1,4 +1,4 @@
-Status: OPEN — pkg 1227 delivered (type-26 state-command queue; pkg 1227; task/1227-335 f4185cf, merge c644fae); the Acceptance items not named above stay open.
+Status: OPEN — pkg 1227 delivered (type-26 state-command queue; task/1227-335 f4185cf, merge c644fae); the Acceptance items not named above stay open.
 
 ## Status (pkg 1227)
 
