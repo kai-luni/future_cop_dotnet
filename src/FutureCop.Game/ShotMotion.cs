@@ -1,3 +1,5 @@
+using FutureCop.Game.Mech;
+
 namespace FutureCop.Assets;
 
 /// <summary>
@@ -85,28 +87,27 @@ public static class ShotMotion
 
     /// <summary>
     /// Flight basis of a projectile, exactly as func_800193F8 builds it from the flight vector
-    /// <paramref name="direction"/> (16.16 units): <c>row0 = normalize(dz, 0, -dx)</c>,
-    /// <c>row1 = d x row0</c> (func_80010974 is the GTE cross product a x b), <c>row2 = d</c>. All
-    /// three rows are unit vectors, so the matrix carries no scale. Model +Z is the nose, which puts
-    /// the rocket along its velocity; a horizontal flight becomes a pure yaw, a vertical component
-    /// adds pitch. The mover rebuilds the same basis every tick (func_80035B7C:554-568).
+    /// <paramref name="direction"/> (16.16 units): <c>row0 = normalize(dz, 0, -dx)</c> through
+    /// func_8001A180 (gNormalizeVector.c:96-129, which skips the store when the square sum is
+    /// zero, so a vertical axis leaves row0 at zero), <c>row1 = d x row0</c> through func_80010974
+    /// (the GTE cross product a x b with the 4-bit input and output shifts, gGteCrossProduct.c),
+    /// <c>row2 = d</c> unchanged. Model +Z is the nose, which puts the rocket along its velocity; a
+    /// horizontal flight becomes a pure yaw, a vertical component adds pitch. The mover rebuilds
+    /// the same basis every tick (func_80035B7C:554-568). The flat row order is retained.
     /// </summary>
     public static int[] FlightBasis(int[] direction)
     {
         ArgumentNullException.ThrowIfNull(direction);
         if (direction.Length < 3) throw new ArgumentException("direction needs three words", nameof(direction));
-        long dx = direction[0], dy = direction[1], dz = direction[2];
-        double horizontal = Math.Sqrt((double)dx * dx + (double)dz * dz);
-        long r0x = horizontal == 0 ? 0x10000 : (long)Math.Round(dz / horizontal * 65536.0);
-        long r0z = horizontal == 0 ? 0 : (long)Math.Round(-dx / horizontal * 65536.0);
-        long r1x = (dy * r0z) >> 16;
-        long r1y = (dz * r0x - dx * r0z) >> 16;
-        long r1z = (-(dy * r0x)) >> 16;
+        var row0 = new[] { direction[2], 0, unchecked(-direction[0]) };
+        MechMath.Normalize(row0);
+        var row1 = new int[3];
+        MechMath.GteCross(direction, row0, row1);
         return new[]
         {
-            (int)r0x, 0, (int)r0z,
-            (int)r1x, (int)r1y, (int)r1z,
-            (int)dx, (int)dy, (int)dz,
+            row0[0], row0[1], row0[2],
+            row1[0], row1[1], row1[2],
+            direction[0], direction[1], direction[2],
         };
     }
 
