@@ -1,0 +1,20 @@
+## Problem
+
+3DAL model waves never update the three colour bytes of their target polygon. This is a separate animation list from the 3DTA texture flipbooks. Its output can be checked in the live part record before rendering.
+
+## Evidence
+
+- PS1 `b0b3084`, `src/game/memory-resources/gIndexModelChunks.c:72-79` recognizes 0x3344414C. `src/game/memory-resources/gRelocateModelResource.c:138-145` prepends the wave node with data pointing past the 3DQL count. `tests/host/leaf_res_r4_harness.c:107-114,154-156`, `test_800131A0`, `@leaf 800131A0`, verifies the binding.
+- `src/game/boot-frontend/gStepGameplayFrameTime.c:110-113` reaches `src/game/gpu-2d-hud/gStepAnimations.c:79-84`. Before the texture loop, `gUpdateModelWaveBytes` (`func_800135C0`), `src/game/gpu-2d-hud/gUpdateModelWaveBytes.c:51-94`, uses absolute frame time. `tests/host/leaf_follow_a_harness.c:365-390`, `test_model_wave`, `@leaf 800135C0`, pins linked nodes, fold, wrap and write bounds.
+- PA/CONFT.MIS (5,013,504 bytes), Cobj 51/52 at 0x16EDC4/0x16F214: both carry `04 10 80 80 80 FF 00 FF` in 3DAL. Part 4 is type 8. `src/game/renderer-scene/gPrepareModelPart.c:195-200` forwards its +4 word as the disc centre colour.
+- Port `5dcd5de`, `src/FutureCop.Assets/MisFile.cs:193-217,281-292` stores 3DQL and reads 3DTA but skips 3DAL. `src/FutureCop.Assets/Model.cs:11-14` represents +5..+7 as V1..V3. `src/FutureCop.View/LevelScene.cs:2005-2009,4721,6349` steps the texture set and passes model polygons to the walk. `git grep -inE '3DAL|800135C0|gUpdateModelWaveBytes|AnimWaveList' -- tests` returns no matches.
+
+## Task
+
+Load and bind 3DAL, then update the live polygon bytes once per gameplay frame before 3DTA. Preserve the 12-bit fold, `start + ((end - (start - 1)) * phase) / 2048` with signed division toward zero, and the original inner loop's unchanged entry pointer. Do not implement disc submission here.
+
+## Acceptance
+
+- Transfer the host time-1024 triples `(20,25,120)` and `(40,92,99)`, time-4096 wrap, zero count and canaries. Cover an absent list and a repeated frame time.
+- Load both CONFT models via the mission reader. From the scene clock, verify part 4 bytes +5..+7 at times 0, 64, 128 and 256: `(128,128,128)`, `(192,65,192)`, `(255,2,255)`, `(128,128,128)`. Compare different delta partitions ending at the same time. Observe the records supplied to the model walk; preserve vertex 34, the rim word and neighbouring parts. A pixel check needs the separate type-8 submission path.
+- Run both C suites and managed regressions. Substituting frame delta for time must break the partition check; restore byte-identically, rebuild and pass.
