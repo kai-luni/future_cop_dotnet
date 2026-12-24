@@ -30,7 +30,9 @@ public sealed record SpawnModelInstance(Model? Model, int[] Basis, int X, int Y,
             Vertex point;
             if (model.IsScripted)
             {
-                int index = Frame * model.AttachmentPointCount + slot;
+                // gGetAnimatedModelAttachmentPoint.c:61: the range pointer advances by
+                // frame * count * 8 only; every in-range selector reads the frame's first triple.
+                int index = Frame * model.AttachmentPointCount;
                 if (slot >= model.AttachmentPointCount || (uint)index >= (uint)model.AttachmentPoints.Count)
                     return (0, 0, 0);
                 point = model.AttachmentPoints[index];
