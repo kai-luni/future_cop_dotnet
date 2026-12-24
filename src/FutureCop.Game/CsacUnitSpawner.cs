@@ -221,6 +221,7 @@ public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNod
         // (8002A5F4.c:130-138) from the spawn definition.
         DamageScript = record.Scripts.ElementAtOrDefault(0);
         RetireScript = record.Scripts.ElementAtOrDefault(1);
+        FrameScript = record.Scripts.ElementAtOrDefault(2); // gInitEntityBase.c:107-110
         Health = MaxHealth = unchecked((short)record.Health);
         Flags = record.Flags & 0xFFBFFFFFu;
         if ((Flags & IgnoreHitsFlag) != 0) Flags |= RetiredFlag;

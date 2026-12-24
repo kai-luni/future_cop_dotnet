@@ -1203,6 +1203,7 @@ public sealed class SkyCaptainTarget : LiveEntity
         // slot column of the spawn definition (8002A5F4.c:127-138).
         DamageScript = record.Scripts.ElementAtOrDefault(0);
         RetireScript = record.Scripts.ElementAtOrDefault(1);
+        FrameScript = record.Scripts.ElementAtOrDefault(2); // gInitEntityBase.c:107-110
         Health = MaxHealth = unchecked((short)record.Health);
         SlotIndex = (byte)record.U8(0x20);
         // gInitEntityBase seeds the model UV offset bytes from the spawn record

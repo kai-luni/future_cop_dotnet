@@ -136,6 +136,7 @@ public sealed class ResupplyActorEntity : LiveEntity, ICsacNodeId
         // gInitEntityBase (8002A5F4.c:108-138)
         DamageScript = record.Scripts.ElementAtOrDefault(0);
         RetireScript = record.Scripts.ElementAtOrDefault(1);
+        FrameScript = record.Scripts.ElementAtOrDefault(2); // gInitEntityBase.c:107-110
         Health = MaxHealth = unchecked((short)record.Health);
         Word1A = unchecked((short)record.U16(0x1A));
         Flags19 = (byte)Math.Max(15, record.U8(0x1F));
