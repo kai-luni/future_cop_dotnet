@@ -24,7 +24,7 @@ public sealed class CameraOverrideRailTests
     /// The junction is one link ahead because the link chosen at the spawn cannot be target-directed:
     /// <c>gInitRailSegment.c:237</c> selects it before the range word +0x2E is written.
     /// </remarks>
-    [Theory]
+    [ConftTheory]
     [InlineData(1, -0x30, false, 2)]
     [InlineData(1, -0x30, true, 2)]
     [InlineData(1, 0x30, false, 3)]
@@ -90,7 +90,7 @@ public sealed class CameraOverrideRailTests
     /// the way back. The routes below reach each of its arms; the words behind the block are chosen
     /// (<see cref="SpawnedCsacUnit.CameraSlotTail"/>) so that every arm leaves a matrix of its own.
     /// </summary>
-    [Theory]
+    [ConftTheory]
     [MemberData(nameof(DeadEnds))]
     public void DeadEndTurnRebuildsBasisAndReferenceVertex(int dx, int dz, int arm)
     {

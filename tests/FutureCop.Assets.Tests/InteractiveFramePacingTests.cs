@@ -135,6 +135,28 @@ public class InteractiveFramePacingTests
         Assert.Equal(106, rig.Flow.FramePacing!.FrameTime);
     }
 
+    [Fact]
+    public void DesktopHostWaitsForInteractiveFrameTicksInItsFrameLoop()
+    {
+        // Program.cs is not compiled into this test project. Check its host wiring separately from
+        // the MenuFlow timing tests above, which call the wait directly and cannot detect its removal.
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        string? program = null;
+        for (; dir != null; dir = dir.Parent)
+        {
+            string candidate = Path.Combine(dir.FullName, "tools", "FcMainMenu", "Program.cs");
+            if (File.Exists(candidate)) { program = candidate; break; }
+        }
+        Assert.NotNull(program);
+        string source = File.ReadAllText(program!).Replace("\r\n", "\n");
+        int start = source.IndexOf("while (true) {", StringComparison.Ordinal);
+        Assert.True(start >= 0, "Desktop host frame loop not found.");
+        int end = source.IndexOf("\n}\nframeLog?.Flush();", start, StringComparison.Ordinal);
+        Assert.True(end > start, "Desktop host frame loop end not found.");
+        string loop = source.Substring(start, end - start);
+        Assert.Matches(@"(?m)^\s*flow\.WaitForInteractiveFrameTicks\(\);\s*$", loop);
+    }
+
     // The TV host boundary: TvLevelControl wires the pacing boundary in its constructor and Tick
     // runs one poll iteration per front-end timer tick, the NUI timer repeating the poll that
     // retail's do-while repeats internally. The fake clock advances like the NUI timer; 10 ms per

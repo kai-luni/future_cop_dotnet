@@ -44,7 +44,7 @@ public sealed class CameraOverrideReaderTests
     }
 
     /// <summary>Both bytes must be set (<c>:89</c>), and the 0x3C cap comes after the override (<c>:93</c>).</summary>
-    [Theory]
+    [ConftTheory]
     [InlineData(0, 4, 5)]
     [InlineData(1, 0, 5)]
     [InlineData(1, 12, 60)]
@@ -63,7 +63,7 @@ public sealed class CameraOverrideReaderTests
     /// <c>gCullActiveEntitiesSolo.c:92-99,121-142</c> and <c>gCullActiveEntitiesSplit.c:86-91</c>: the
     /// active set is measured from the focus instead of the players.
     /// </summary>
-    [Theory]
+    [ConftTheory]
     [InlineData(false)]
     [InlineData(true)]
     public void ActiveSetIsMeasuredFromTheFocus(bool split)
