@@ -28,3 +28,17 @@ submission-disabled mutation red (2 failed) and restored byte-identically. Full 
 Assets 5773/0/0, Gpu 179/0/0. Remaining: Kai's visual check of the centred disc and fading rim
 (`Type8ModelDiscSubmissionTests` drives the real `QueueModel`/`Render` path; no shipped-mission
 symptom inferred from archive membership).
+
+Review deviations recorded 2026-12-24 (independent final review at `9a3782b`):
+
+- **Depth bias unwired (discs and faces).** Retail subtracts the instance depth bias for face types
+  3-6 and passes it on for 7/8 (`gPrepareModelPart.c`), and `gInitModelInstance.c:88-94` sets flag
+  bit 3 only for option `0x8000`, so retail normally biases by 0x100. No production caller passes
+  `instanceFlags` today, so the port's sort key against other geometry is off by 0x100 for the disc
+  submission and for faces (the face half predates this package). Only 225 of 7059 shipped
+  Cact/Csac records carry the flag; the kind-15 projectile carrying Cobj 51 passes options 0.
+  Full fix (pass the real instance flag and apply it to both) would move raster goldens and is not
+  part of pkg 1228.
+- **Duplicated model walk.** `QueueModel` no longer calls `ModelRender.WalkTextured`; only
+  `WireframeScene` does, so the C walk goldens no longer cover the level scene's loop. Sharing one
+  loop is follow-up work.
