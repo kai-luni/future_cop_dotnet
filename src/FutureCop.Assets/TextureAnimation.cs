@@ -21,19 +21,12 @@ namespace FutureCop.Assets;
 public readonly record struct TextureAnimation(
     byte Max, byte Type, byte Flags, short Rate, ushort DstOffset, ushort[][] Frames)
 {
-    /// <summary>Byte offset of the 16-byte 3DTL texture record the copy lands in.</summary>
-    public int RecordOffset => DstOffset & ~0xF;
+    /// <summary>Candidate record offset when the destination is the first UV word.</summary>
+    public int RecordOffset => DstOffset - 4;
 
-    /// <summary>First 32-bit word of that record the copy overwrites; 1 is the pair of UV words.</summary>
-    public int WordIndex => (DstOffset & 0xF) >> 2;
-
-    /// <summary>
-    /// True when the entry rewrites the complete UV set of its record (record + 4, four halfwords).
-    /// The player light submodel and all but three shipped entries use this form; the three entries
-    /// that patch record + 8 (model 69 of OV.MIS, 45 of M4A1.MIS and 126 of M2C.MIS) are stepped but
-    /// the draw path does not apply them.
-    /// </summary>
-    public bool CoversUvPair => WordIndex == 1 && (Flags & 1) != 0;
+    /// <summary>Whether the copy covers both UV words of this parsed textured record.</summary>
+    public bool CoversUvPair(TextureRecord record) =>
+        (Flags & 1) != 0 && record.Offset == RecordOffset && record.Size == 16 && record.TypeLoaded == 2;
 }
 
 /// <summary>
@@ -105,7 +98,7 @@ public sealed class TextureAnimationState
     public (uint Uv0, uint Uv1)? CurrentUvPair()
     {
         var a = Animation;
-        if (!a.CoversUvPair || Frame >= a.Frames.Length) return null;
+        if ((a.Flags & 1) == 0 || Frame >= a.Frames.Length) return null;
         var f = a.Frames[Frame];
         if (f.Length < 4) return null;
         return (((uint)f[1] << 16) | f[0], ((uint)f[3] << 16) | f[2]);
@@ -132,7 +125,7 @@ public sealed class TextureAnimationSet
                 if (animation.Max == 0) continue;
                 var state = new TextureAnimationState(animation);
                 _states.Add(state);
-                if (animation.CoversUvPair)
+                if (model.Textures.Any(animation.CoversUvPair))
                     _byRecord[(model.Id, animation.RecordOffset)] = state;
             }
         }

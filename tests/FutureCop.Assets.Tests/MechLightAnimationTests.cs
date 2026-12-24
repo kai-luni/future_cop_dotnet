@@ -78,7 +78,7 @@ public class MechLightAnimationTests
         Assert.Equal(35, bar.Rate);
         Assert.Equal(0x14, bar.DstOffset);            // record 0x10 + 4: the two UV words
         Assert.Equal(0x10, bar.RecordOffset);
-        Assert.True(bar.CoversUvPair);
+        Assert.True(bar.CoversUvPair(model.Textures.Single(t => t.Offset == 0x10)));
         Assert.Equal(LightBarFrames, bar.Frames);
 
         var bulb = model.TextureAnimations[1];
@@ -88,7 +88,7 @@ public class MechLightAnimationTests
         Assert.Equal(60, bulb.Rate);
         Assert.Equal(0x24, bulb.DstOffset);
         Assert.Equal(0x20, bulb.RecordOffset);
-        Assert.True(bulb.CoversUvPair);
+        Assert.True(bulb.CoversUvPair(model.Textures.Single(t => t.Offset == 0x20)));
         Assert.Equal(BulbFrames, bulb.Frames);
 
         // Both patched records are textured and actually used by the submodel's faces.
@@ -286,6 +286,78 @@ public class MechLightAnimationTests
         var frame2 = sink.UvsOf(record.Tpage, record.Clut);
         Assert.Equal(ExpectedUvs(LightBarFrames[2]), frame2.Except(frame1).ToHashSet());
         Assert.Equal(ExpectedUvs(LightBarFrames[3]), frame1.Except(frame2).ToHashSet());
+    }
+
+    [RetailFact]
+    public void MixedColourAndTextureRecordsBindTheRetailFlipbookToTheDrawnQuad()
+    {
+        foreach (var (path, id, offset) in new[]
+        {
+            ("CW/OV.MIS", 69, 0x1C4F1C),
+            ("CW/M4A1.MIS", 45, 0x18AD9C),
+            ("CW/M2C.MIS", 126, 0x1B7590),
+        })
+        {
+            string mission = RetailMissions.Find(path)!;
+            var model = Assert.Single(new MisFile(mission).Models.Where(m => m.Id == id));
+            Assert.Equal(offset, model.RecordOffset);
+            Assert.Equal(new byte[] { 1, 0, 0x7B, 0x7F }, model.TextureBody[..4]);
+            Assert.Equal(new byte[] { 0x54, 0x69, 0x6F, 0x69, 0x6F, 0x6D, 0x54, 0x6D }, model.TextureBody[0x78..0x80]);
+            var animation = Assert.Single(model.TextureAnimations);
+            Assert.Equal((4, 1, 9, 45, 0x78), (animation.Max, animation.Type, animation.Flags, animation.Rate, animation.DstOffset));
+            Assert.Equal(new ushort[] { 0x6438, 0x6453, 0x6853, 0x6838 }, animation.Frames[3]);
+            Assert.Contains(model.Textures, t => t.Offset == 0x74 && t.TypeLoaded == 2);
+            Assert.Contains(model.Polygons, p => p.TextureOffset == 0x74 && p.PrimitiveType == 4);
+        }
+
+        var scene = new LevelScene(RetailMissions.Find("CW/OV.MIS")!);
+        var drawnModel = scene.ModelById(69)!;
+        var polygon = drawnModel.Polygons.First(p => p.TextureOffset == 0x74 && p.PrimitiveType == 4);
+        var record = drawnModel.Textures.Single(t => t.Offset == 0x74);
+        var original = drawnModel.TextureBody.ToArray();
+        var sink = new RecordingSink();
+        scene.Sink = sink;
+        scene.AdvanceSoloFrame(5, 0, 0, AnalogPad.Digital);
+
+        // Walk the actual quad with controlled screen-space projection, then use the real face consumer.
+        var vertices = new ScreenVertex[256];
+        vertices[polygon.V0] = new ScreenVertex(10 | (10 << 16), 100, 0xC0);
+        vertices[polygon.V1] = new ScreenVertex(30 | (10 << 16), 100, 0xC0);
+        vertices[polygon.V2] = new ScreenVertex(30 | (30 << 16), 100, 0xC0);
+        vertices[polygon.V3] = new ScreenVertex(10 | (30 << 16), 100, 0xC0);
+        var faces = new List<TexturedFace>();
+        ModelRender.WalkTextured(new[] { polygon }, vertices, Array.Empty<short>(), 0xFF, 0, faces);
+        scene.DrawModelFace(Assert.Single(faces), drawnModel);
+        Assert.Equal(ExpectedUvs(new ushort[] { 0x6438, 0x6453, 0x6853, 0x6838 }), sink.UvsOf(record.Tpage, record.Clut));
+        Assert.Equal(original, drawnModel.TextureBody);
+        Assert.Equal(record, drawnModel.Textures.Single(t => t.Offset == 0x74));
+    }
+
+    [Fact]
+    public void OnlyACompleteUvCopyAtTheParsedTexturedRecordIsBound()
+    {
+        var model = new Model { Id = 1 };
+        model.Textures.AddRange(TextureList.Parse(new byte[]
+        {
+            1, 0, 0x7b, 0x7f,
+            2, 0x80, 0x80, 0x80, 0x54, 0x69, 0x6f, 0x69,
+            0x6f, 0x6d, 0x54, 0x6d, 0, 0, 0, 0,
+        }).Records);
+        var frames = new[] { new ushort[] { 0x6438, 0x6453, 0x6853, 0x6838 } };
+        model.TextureAnimations.Add(new TextureAnimation(1, 1, 1, 45, 8, frames));
+        var set = new TextureAnimationSet(new[] { model });
+        set.Advance(5);
+        Assert.True(set.TryGetUvPair(1, 4, out var uv0, out var uv1));
+        Assert.Equal((0x64536438u, 0x68386853u), (uv0, uv1));
+
+        model.TextureAnimations.Clear();
+        model.TextureAnimations.Add(new TextureAnimation(1, 1, 1, 45, 12, frames));
+        model.TextureAnimations.Add(new TextureAnimation(1, 1, 0, 45, 8,
+            new[] { new ushort[] { 0x6438, 0x6453, 0x6853 } }));
+        var controls = new TextureAnimationSet(new[] { model });
+        controls.Advance(5);
+        Assert.False(controls.TryGetUvPair(1, 4, out _, out _));
+        Assert.False(controls.TryGetUvPair(1, 8, out _, out _));
     }
 
     /// <summary>The UV pairs of the given flipbook frames, as the draw path samples them.</summary>
