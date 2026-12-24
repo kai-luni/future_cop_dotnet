@@ -6369,10 +6369,13 @@ public sealed partial class LevelScene
     /// than to gDrawGlowNodeList.
     /// </summary>
     /// <param name="instanceFlags">
-    /// The instance flag word of gDrawModelInstanceParts.c:88: with bit 3 clear the submitted
-    /// depth is biased by 0x100 (<c>!(flags &amp; 8) &lt;&lt; 8</c>). The bias applies to the
-    /// type-8 disc submission; the face walk keeps the zero bias the port has always used (the C
-    /// walk harness fixes the instance depth bias at zero as well). The default keeps bit 3 set.
+    /// The instance flag word of gDrawModelInstanceParts.c:88: bit 3 clear selects a 0x100
+    /// depth bias. The port applies it to type-8 discs but always passes zero to face preparation;
+    /// no production caller supplies this parameter, so the default bit 3 set gives both zero bias.
+    /// Retail gInitModelInstance.c:88-94 clears the flags and sets bit 3 only for option 0x8000;
+    /// gPrepareModelPart.c:139-199 applies or forwards the bias for face types 3-7 and discs.
+    /// Thus for the usual retail instance the port's face and disc sort keys are 0x100 too high;
+    /// the face-bias deviation predates the type-8 disc submission.
     /// </param>
     internal int QueueModel(Model model, IReadOnlyList<Vertex> verts, int frame, Gte.Mat matrix, int mask, ref int drawOrder, ushort uvOffset = 0, int instanceFlags = 8)
     {

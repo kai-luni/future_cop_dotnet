@@ -7,14 +7,13 @@ using Xunit;
 namespace FutureCop.Assets.Tests;
 
 /// <summary>
-/// Todo 345: the scripted attachment lookup of <c>SpawnModelInstance.EffectPoint</c>
+/// The scripted attachment lookup of <c>SpawnModelInstance.EffectPoint</c>
 /// (<c>gResolveModelEffectPoint.c:78-79</c> -&gt; <c>gGetAnimatedModelAttachmentPoint</c>,
 /// <c>func_8003CE30</c>, <c>gGetAnimatedModelAttachmentPoint.c:52-87</c>). With model flag bit 25
 /// the range pointer advances by <c>frame * count * 8</c> only (:61) and every in-range selector
 /// reads the frame's first triple; the legacy slot-byte vertex lookup, the range/missing-data
 /// guards and the outer bounding-centre fallback stay as they are. The C leaf fixture is
-/// <c>tests/host/leaf_final_harness.c:253-321</c> (@leaf 8003CE30) of the decompilation repository;
-/// docs/todo/345-scripted-effect-point-frame-base.md.
+/// <c>tests/host/leaf_final_harness.c:253-321</c> (@leaf 8003CE30) of the decompilation repository.
 /// </summary>
 public sealed class ScriptedEffectPointFrameBaseTests
 {
