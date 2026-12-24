@@ -1,4 +1,27 @@
-Status: OPEN — pkg 1226 delivered (pkg/1226; task/1226-323: object-light colour stepping and the per-world-tick frame-delta clock plus restored frame-120 packet pins (task/1226-260b, 5afcc85)); the Open items below stay open.
+Status: OPEN — pkg 1227 delivered (kind-0x5D light frame order, placement size and motion integration, draw residuals, the D_8009FAA4 frame clock and parent-following lights; task/1227-323b 5836843 merge 011b5d9, task/1227-323c 8aecc20 merge f9396b1); the Open items below stay open.
+
+## Status (pkg 1227)
+
+Delivered on `task/1227-323b` (`5836843`, merge `011b5d9`) and `task/1227-323c` (`8aecc20`, merge
+`f9396b1`): kind-0x5D lights — frame order, placement size and motion integration
+(`gRunEntityWorldTick.c:103,109-112`, `gUpdateObjectLights.c:97`, `gBuildNodePlacement.c:254-255`,
+`gCreateModelNode.c:214-236`, `gSetModelFrame.c:74`, `gCreateLightObject.c:75-77,131-132`); draw
+residuals: negative-period animation (`gDrawMapCellNode.c:192,281`) reads the loader's heap layout
+(`gAllocMemory.c:132-146`), `PrimPoolCursor` (0x898 slots, exhausted pool does not draw the reused
+last slot per `gSubmitRenderFrame.c:137`), unchecked out-of-grid bucket index
+(`gDrawCellWindowObjects.c:84`, `gUpdateDynamicLightNode.c:104-132`); frame clock `D_8009FAA4` steps
+once at the top of the frame (`gStepGameplayFrameTime.c:67-110`); `flags1a & 0x100` parent-following
+lights (`gUpdateObjectLights.c:99-119`) for weapons 0x14, 0x21 and the weapon 0x01 reserve light.
+
+Reach on the shipped disc: 1135 kind-0x5D records, 140 with bit 0x100; 0 negative-period multi-frame
+records; 0 colour-drain records; window never leaves the grid in a 14-mission position sweep;
+terrain packets per view at most 1050 (exhaustion needs 2199). The visible change is that missile
+and arm lights follow their parent. No existing golden pin moved; PRNG stream unchanged. 12 mutation
+witnesses.
+
+Residuals: the projectile-impact parent-light arm has no test; `D_8009F778` sprite-region path still
+throws; the window test now excludes cell index -1 from its "unlinked means freed" check because -1
+is the unlinked marker in C; random rotation difference stays documented.
 
 ## Problem
 

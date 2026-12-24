@@ -1,3 +1,10 @@
+Status: OPEN — pkg 1227 delivered (type-26 state-command queue; task/1227-335 f4185cf, merge c644fae); the Acceptance items not named above stay open.
+
+## Status (pkg 1227)
+
+Delivered on `task/1227-335` (commit `f4185cf`, merge `c644fae`): type-26 state-command queue. Any
+Task or Acceptance item not named above stays open.
+
 ## Problem
 
 The type-26 actor has movement and scheduler code, but retail's four-slot `0x5A`/`0x5B` state-command queue is absent, so commands cannot drive the actor through the original production path.

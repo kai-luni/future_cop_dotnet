@@ -1,3 +1,11 @@
+Status: OPEN — pkg 1227 delivered nothing for this entry (blocked: no divergence proven; needs the playtest details — save record/cell, claim team, captured towers, target); the Open items below stay open.
+
+## Status (pkg 1227)
+
+No pkg 1227 branch or commit exists for this entry. Blocked: no divergence proven; the entry needs
+the playtest details (save record/cell, claim team, captured towers, target) before the firing path
+of the captured type-0x24 outpost can be re-checked against the C.
+
 ## Problem
 
 In Precinct Assault neutral turrets can now be taken over, but they do not shoot. Kai's playtest of

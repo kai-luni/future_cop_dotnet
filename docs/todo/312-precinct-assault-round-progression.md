@@ -1,4 +1,12 @@
-Status: OPEN — pkg 1225 delivered (pkg/1225; task/1225-312); the Open items below stay open.
+Status: OPEN — pkg 1227 delivered (gameplay screen countdown transfer — more than a parity test: b3cbb93 also moved the stream service behind the suspension and state-4 gates; task/1227-312 b3cbb93, merge 07cbb58); the Open items below stay open.
+
+## Status (pkg 1227)
+
+Delivered on `task/1227-312` (commit `b3cbb93`, merge `07cbb58`): gameplay screen countdown parity
+test (`GameplayScreenCountdownTests.cs`). More than a parity test: `b3cbb93` also moved the stream
+service (`ServiceScriptEvents`, `gServiceStreamRequestQueue`/`func_80029C34`) from the frame close
+into the gated body behind the suspension (`gWasSuspended`) and screen-state-4 gates
+(`LevelScene.cs`).
 
 ## Problem
 

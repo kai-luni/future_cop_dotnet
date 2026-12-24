@@ -1,4 +1,22 @@
-Status: OPEN — pkg 1225 delivered (pkg/1225; task/1225-248); the Open items below stay open.
+Status: OPEN — pkg 1227 delivered (contact candidate buckets and the per-frame entity contact list rebuilt in retail archive order; task/1227-248 81648f5 merge ef6a65f, task/1227-248b 85063fb merge bbf9f1e, task/1227-248c fed535c merge 66c174f); the Open items below stay open.
+
+## Status (pkg 1227)
+
+Delivered on `task/1227-248` (`81648f5`, merge `ef6a65f`), `task/1227-248b` (`85063fb`, merge
+`bbf9f1e`) and `task/1227-248c` (`fed535c`, merge `66c174f`): the contact candidate buckets
+`func_80062FB4` -> `func_80062614` -> `func_800623FC`/`func_80062504` -> `func_800620D8` (gate
+`0x200+0x40000040` at d<0x1800) run once per solo or split frame (`PlayerCollisionCandidates.cs`,
+`LevelScenePlayerContact.cs`); the entity list is rebuilt in retail archive order including both
+players, map objects and the Sky Captain; player `obj+0x1A` and runtime flags per
+`gInitEntityBase.c:131-137` and `gInitPlayerUnit.c:204-207`; the 2D branch `func_80051EB8:113-132`
+and `owner+0xB8 |= 0x10` at `:169`; the walker/hover wall consumers `gTickOnFootPhysics.c:445-455`
+and `gTickHoverPhysics.c:282-294` checked against C. 255 C vectors, 7 production-path tests, 21 of
+22 mutations caught.
+
+Residuals: the 2D branch is unreachable with shipped data (every shipped model has collision-part
+bit 27) and is documented by a census test; contact partners that have no live ported entity remain
+(most type-11 records, types 27 and 31, a few records of types 5, 6, 9, 32, and the `func_80031690`
+wreck); off-map camera windows read undefined memory in retail and are treated as uncovered.
 
 ## Problem
 

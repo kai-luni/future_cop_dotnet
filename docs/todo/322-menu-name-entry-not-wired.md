@@ -1,4 +1,16 @@
-Status: OPEN — delivered in package 1224 (pkg/1224; task/1224-322); the Open items below stay open.
+Status: OPEN — pkg 1227 delivered (ProfileNameGlyphEncoder.cs with the documented overlong-name deviation; task/1227-322, merge 5b03a83); the Open items below stay open.
+
+## Status (pkg 1227)
+
+Delivered on `task/1227-322` (merge `5b03a83`): `ProfileNameGlyphEncoder.cs`. Names longer than 32
+bytes throw `InvalidOperationException` before any write (retail asm `0x80082318` overflows) —
+documented deviation; <=32 bytes matches the exact C extent. `D_8009F92C` is kept as a `saveImage`
+parameter pending the `func_80080B70` builder port (todo 340 delivered the shared
+`gFindCardFileSlot`/`func_80020C90` boundary).
+
+Note (review correction): the encoder's only production caller is the same unused todo-340 adapter
+(`ProfileCardAdapter.cs`), which is itself not reachable from a production save flow (todo 340
+residual), so `ProfileNameGlyphEncoder` has no live production consumer yet.
 
 ## Problem
 

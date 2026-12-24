@@ -1,3 +1,13 @@
+Status: OPEN — pkg 1227 delivered partial scope (CVK bank registration and polling in CvkBankServices.cs, but no production caller: no production code constructs CvkBankServices or sets SoundMixer.CvkServices; task/1227-338, merge 887cfcb); the Acceptance items not named above stay open.
+
+## Status (pkg 1227)
+
+Delivered on `task/1227-338` (merge `887cfcb`): CVK bank registration and polling
+(`CvkBankServices.cs`) — partial scope, missing production caller. No production code constructs
+`CvkBankServices` or sets `SoundMixer.CvkServices` (`SoundMixer.cs:1414`), so the call at
+`SoundMixer.cs:1328` is a no-op; only `CvkBankServicesTests.cs:52` creates it. Any Task or
+Acceptance item not named above stays open.
+
 ## Problem
 
 The port decodes sound banks and models SPU upload/voice state, but the retail CVKH/CVKB pending-pair registration, eight-slot lifetime poll and stream-stop/deadline dispatch are missing. Round-8 tests expose behavior that current sound tests do not reach.

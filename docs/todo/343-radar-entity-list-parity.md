@@ -1,3 +1,10 @@
+Status: OPEN — pkg 1227 delivered (HUD radar walk parity test and census; task/1227-343b, merge fb022e6); the Acceptance items not named above stay open.
+
+## Status (pkg 1227)
+
+Delivered on `task/1227-343b` (merge `fb022e6`): HUD radar walk parity test and census. Any Task or
+Acceptance item not named above stays open.
+
 ## Problem
 
 The HUD draws radar entity blips, but the round-8 function walks retail's unit list with an additional geometry-pointer gate and forwards three draw arguments. The port currently builds a filtered active-list DTO, so exact list membership/order and that gate are not proven equivalent.

@@ -1,3 +1,12 @@
+Status: OPEN — pkg 1227 delivered partial scope (save-code display decoder in CodeDisplayDecoder.cs, but CodeDisplayDecoder has no caller in src or tools; task/1227-342b, merge 926c31d); the Acceptance items not named above stay open.
+
+## Status (pkg 1227)
+
+Delivered on `task/1227-342b` (merge `926c31d`): save-code display decoder
+(`CodeDisplayDecoder.cs`) — partial scope, missing production caller: `CodeDisplayDecoder` has no
+caller in `src` or `tools` (only its own file and `CodeDisplayDecoderTests.cs` reference it). Any
+Task or Acceptance item not named above stays open.
+
 ## Problem
 
 The save-code/profile display decoder is not ported, so the position-dependent glyph alphabet and text-draw arguments from the round-8 test have no managed equivalent.

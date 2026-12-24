@@ -1,3 +1,20 @@
+Status: OPEN — pkg 1227 delivered the frame entity script runner (task/1227-336, merge 0c92339) and wired its production producer in both cull passes (task/1227-f3 fe6faf3, merge ad454d2), with the residuals recorded below; the Acceptance items not named above stay open.
+
+## Status (pkg 1227)
+
+Delivered on `task/1227-336` (merge `0c92339`): frame entity script runner. The production producer
+landed afterwards on pkg/1227: `task/1227-f3` (`fe6faf3`, merge `ad454d2`) wires the runner into
+both cull passes — `gInitEntityBase.c:105-115`, solo `gCullActiveEntitiesSolo.c:104-108,118-148,201-203`,
+split `gCullActiveEntitiesSplit.c:95-97,105-146,190`, clock `gStepGameplayFrameTime.c:67-71` — with
+the third script field loaded in the record-backed `LiveEntity` loaders; tests in
+`FrameScriptProducerTests.cs`. Census: 7059 records, 190 carry the flag plus a non-empty third
+script, 164 of those are type 0x24 excluded by the cull, 26 remain.
+
+Residuals: the exact 300-tick production-frame regression is blocked by the unimplemented enemy
+jitter-projectile path (the cooldown test covers suppression on a second zero-delta frame); cull
+capacity/retry behaviour and non-`EntityWorld` registry representations are unmodelled; the
+PRNG-stream effect was not audited. Any Task or Acceptance item not named above stays open.
+
 ## Problem
 
 The port executes RPNS scripts for several explicit events, but the per-frame `gRunEntityScript` wrapper and its cull-path call are not reproduced. That wrapper has distinct null/empty-script and health-argument behavior.
