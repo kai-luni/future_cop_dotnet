@@ -742,6 +742,77 @@ public sealed class PeriodicParticleEmitterTests
     }
 
     /// <summary>
+    /// Todo 255 open question (a), second attempt: the owner/link chain of the 172 declared children and
+    /// every retail reader of the emitter object's +0x0E/+0x12 header words. Writers: <c>gInitSpawnMotionState.c:121</c>
+    /// (<c>dest->unk0E = src->unk1E</c>), <c>gSpawnObjectFromTable.c:366</c> (<c>object->unk0E = work.slot</c>) and
+    /// :380 (<c>object->unk12 = work.half</c>), plus the message-1 re-run at <c>gHandlePeriodicEffect.c:84</c>
+    /// (<c>&obj->unk12</c>/<c>&obj->unk0e</c> out-params of <c>func_8003DB70</c>). Readers, each proven dead or
+    /// unreachable against asm/us/main.s: the three live loads of the emitter's +0x0E -
+    /// <c>gSpawnEmitterParticles.c:130-131</c> (0x80042B4C <c>lb $a2,0xE($s2)</c>), <c>gTickDampedParticleChain.c:168</c>
+    /// (0x80043CF4 <c>lb $a2,0xE($s1)</c>) and <c>gTickGravityParticleChain.c:165</c> (0x80043834) - all feed
+    /// argument 2 of <c>func_8003D9F8</c>, whose body (0x8003D9F8-0x8003DB68) never reads the incoming $a2 (only
+    /// <c>addiu $a2,$zero,...</c> writes ahead of its <c>func_8001006C</c> calls); the link reads at
+    /// <c>gBuildNodePlacement.c:189</c> (0x8003DC4C <c>lhu $v0,0x12($a1)</c>, the flags32-bit-8 template copy of
+    /// :176-190) and :226 (0x8003DD3C <c>lbu $v0,0xE($a1)</c>, the id -1 fallback of :221-229, which also needs
+    /// arg3 != 0). All seven <c>func_8003E984</c> call sites pass either link = 0 (0x8003FE5C, 0x800403A8,
+    /// 0x8004AF94, 0x8004B228, 0x8004BE6C) or arg3 = 0 (the child recursion 0x8003F254 and the lifecycle spawn
+    /// 0x8003F33C), so :226 is structurally dead; the only columns those two sites can spawn with an emitter as
+    /// link are the record's child column (payload +0x15, directly and through the <c>func_8003CAE4</c> timer's
+    /// object+0x06 = source+0x15) and the record's own column (payload +0x14, the path-B self-respawn, which
+    /// additionally needs a pool-guard refusal of message 1). This census pins that no installed cell and no
+    /// resolved child column carries flags32 bit 8, so :189 never fires either, and counts the emitter-to-emitter
+    /// chains of the owner/link graph. No production reader is missing, so nothing is ported.
+    /// </summary>
+    [ConftFact]
+    public void ShippedEmitterLinkColumnsNeverReachThePlacementWordReads()
+    {
+        string disc = LevelTerrainTests.FindDisc()!;
+        int records = 0, cells = 0, declared = 0, resolved = 0, unresolved = 0, emitterChildren = 0;
+        int ownFlag8 = 0, childFlag8 = 0, childIdMinus1 = 0, shortPayloads = 0;
+        foreach (var path in Directory.GetFiles(disc, "*.MIS", SearchOption.AllDirectories).OrderBy(p => p))
+        {
+            var bytes = File.ReadAllBytes(path);
+            var factory = SpawnTableFactory.FromMission(bytes);
+            for (int row = 0; row < 2; row++)
+                foreach (var record in EnemySpawnTable.ScanBankRecords(bytes, row))
+                {
+                    if (record.Kind != PeriodicParticleEmitter.KindByte) continue;
+                    records++;
+                    var live = factory.Resolve(row, record.Column);
+                    if (live?.Payload.AsSpan().SequenceEqual(record.Payload) != true) continue;
+                    cells++;
+                    // The path-B self-respawn column is the record's own column (payload +0x14), so its
+                    // source is this record and its flags32 bit 8 is read here.
+                    if (record.Payload.Length < 0x34) { shortPayloads++; continue; }
+                    if ((BinaryPrimitives.ReadUInt16LittleEndian(record.Payload.AsSpan(0x32)) & 8) != 0)
+                        ownFlag8++;
+                    if (record.ChildColumn == 0) continue;
+                    declared++;
+                    var child = factory.Resolve(row, record.ChildColumn);
+                    if (child is null) { unresolved++; continue; }
+                    resolved++;
+                    if (child.Kind == PeriodicParticleEmitter.KindByte) emitterChildren++;
+                    if ((BinaryPrimitives.ReadUInt16LittleEndian(child.Payload.AsSpan(0x32)) & 8) != 0)
+                        childFlag8++;
+                    if (unchecked((sbyte)child.Payload[0x1E]) == -1) childIdMinus1++;
+                }
+        }
+        _output.WriteLine($"records {records}, cells {cells}, declared {declared}, resolved {resolved}, " +
+            $"unresolved {unresolved}, emitter children {emitterChildren}, short payloads {shortPayloads}");
+        _output.WriteLine($"own-column flags32&8 {ownFlag8}, child flags32&8 {childFlag8}, child id -1 {childIdMinus1}");
+        Assert.Equal(431, records);
+        Assert.Equal(417, cells);
+        Assert.Equal(172, declared);
+        Assert.Equal(172, resolved);
+        Assert.Equal(0, unresolved);
+        Assert.Equal(0, emitterChildren);
+        Assert.Equal(0, shortPayloads);
+        Assert.Equal(0, ownFlag8);
+        Assert.Equal(0, childFlag8);
+        Assert.Equal(172, childIdMinus1);
+    }
+
+    /// <summary>
     /// Every live shipped kind-0x5E cell of the disc (431 records in 14 archives, 417 cells) through the production
     /// factory of its own mission (<see cref="SpawnTableFactory.FromMission"/>, gSpawnTypeAtOwner ->
     /// gSpawnObjectFromTable:325-326 -> func_800447F0): one emitter per created 0x5E object, period
