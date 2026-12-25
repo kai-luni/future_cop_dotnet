@@ -4,7 +4,7 @@ using Xunit;
 namespace FutureCop.Assets.Tests;
 
 /// <summary>
-/// Todo 356: the signed-word boundary of func_8001A750 gApproximateDistanceXzHalfMin
+/// pkg-1229: the signed-word boundary of func_8001A750 gApproximateDistanceXzHalfMin
 /// (<see cref="EnemyMath.ApproxDistanceXz"/>, src/FutureCop.Game/EnemyMath.cs:44-53) against the
 /// original routine, kept separate from the three-axis <see cref="EnemyMath.ApproxVectorLength"/>
 /// norm and the projectile leash tests.

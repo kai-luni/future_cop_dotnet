@@ -377,7 +377,7 @@ public abstract class LiveEntity
     /// 0x60 = 2 (RAM megabytes), 0x64 = 0 and 0x68 = 0xFF, but documents no value for 0x5C, the last
     /// word of the unused debug-break vector, and the game writes none (its only absolute low stores
     /// are 0x80..0x8C, asm func_80077340). The x of that phantom player is therefore unknown. No
-    /// shipped script issues selector 5 (todo 344 census), so the port refuses the read instead of
+    /// shipped script issues selector 5 (pkg-1229 census), so the port refuses the read instead of
     /// inventing a value: an empty slot throws.
     /// </remarks>
     private static int QueryPlayerSurfaceGap(LiveEntity entity, EntityWorld world)
@@ -816,7 +816,7 @@ public sealed class EntityWorld
     /// this to its real <c>_playerEntitySlots</c> and their live model-derived collision
     /// coordinates (the same coord <c>PlayerPairCoord</c> builds); a world without the binding
     /// answers null for both slots, which the selector-5 arm refuses like retail's null-page
-    /// read (no shipped script reaches it - todo 344 census).
+    /// read (no shipped script reaches it - pkg-1229 census).
     /// </summary>
     public Func<int, PlayerQuerySlot?>? PlayerEntitySlot { get; set; }
 

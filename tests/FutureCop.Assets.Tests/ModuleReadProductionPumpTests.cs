@@ -7,7 +7,7 @@ using Xunit;
 namespace FutureCop.Assets.Tests;
 
 /// <summary>
-/// Todo 337: the module-read ring pump wired into the production
+/// pkg-1229: the module-read ring pump wired into the production
 /// <see cref="PortraitPlayback.ServiceChunks"/> entry. The reusable-buffer submission, the read
 /// start/completion of gServiceModuleReadQueues (func_80028E58) / gStartNextModuleBufferRead
 /// (func_80028AB4), the completion callback (func_80028918), the recycle
@@ -15,7 +15,7 @@ namespace FutureCop.Assets.Tests;
 /// over the shared D_800A0B70 reader words, with the file-slot callees behind the explicit
 /// <see cref="ModuleReadHostAdapter"/> (a whole-image recording stand-in, not native hardware
 /// parity). The C ring cases are <c>tests/host/leaf_queue_r8_harness.c</c> of the decompilation
-/// repository; docs/todo/337-module-read-ring-scheduling.md.
+/// repository; the pkg-1229 delivery.
 /// </summary>
 public sealed class ModuleReadProductionPumpTests
 {

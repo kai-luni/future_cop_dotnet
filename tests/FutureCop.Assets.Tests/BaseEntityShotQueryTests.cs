@@ -7,7 +7,7 @@ using Xunit;
 namespace FutureCop.Assets.Tests;
 
 /// <summary>
-/// Todo 344: message 12 (<c>gQueryBaseEntityField</c>, <c>func_8002AB8C</c>) on the projectiles the
+/// pkg-1229: message 12 (<c>gQueryBaseEntityField</c>, <c>func_8002AB8C</c>) on the projectiles the
 /// running scene fires. The shooters are the missions' own armed entities and the player's own
 /// weapons; the only fixtures are the walker's position and a receiver that asks each projectile its
 /// words when message 11 hands it over.

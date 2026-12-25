@@ -95,7 +95,7 @@ public sealed partial class LevelScene
     // Per-frame scratch storage. The old draw queue allocated closures and used a LINQ sort; the
     // terrain vertex buffer and packet lists were also recreated. Reuse them between frames.
     private readonly List<DrawItem> _drawQueue = new();
-    // Test observation (todo 348 census): the distinct model ids the current render pass queued
+    // Test observation (pkg-1229 census): the distinct model ids the current render pass queued
     // through QueueModel, cleared at the start of each pass like the draw queue itself.
     private readonly HashSet<int> _passModelIds = new();
     private readonly byte[] _vertexBuffer = new byte[TerrainRender.VertexBufferBytes];
@@ -6676,7 +6676,7 @@ public sealed partial class LevelScene
     private Gte.Mat PickupMatrix(WeaponPickup item, Gte.Mat view) => PlacedMatrix(item.X, item.Y, item.Z, view);
 
     /// <summary>
-    /// Test observation (todo 348 census): the distinct model ids the last render pass queued
+    /// Test observation (pkg-1229 census): the distinct model ids the last render pass queued
     /// through <see cref="QueueModel"/>. Cleared at the start of every pass, so it describes the
     /// most recent <see cref="Render"/>/<see cref="RenderSplit"/> pass only.
     /// </summary>

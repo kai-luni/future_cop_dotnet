@@ -8,7 +8,7 @@ using Xunit;
 namespace FutureCop.Assets.Tests;
 
 /// <summary>
-/// Todo 348 residual: the host raw-clock/capped-delta separation through the real production
+/// pkg-1229 residual: the host raw-clock/capped-delta separation through the real production
 /// path <see cref="MenuFlow.Advance(double)"/> (tools/FcMainMenu), the frame step that plays
 /// gStepGameplayFrameTime (func_8002703C). Retail samples the raw gGameClock difference into
 /// gFrameTime inside its wait loop (gStepGameplayFrameTime.c:67-72) and caps only gFrameDelta

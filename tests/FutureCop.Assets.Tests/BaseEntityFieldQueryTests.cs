@@ -5,13 +5,13 @@ using Xunit;
 namespace FutureCop.Assets.Tests;
 
 /// <summary>
-/// Todo 344: the base message-12 field query (<c>gEntityBaseHandler.c:101-102</c> -&gt;
+/// pkg-1229: the base message-12 field query (<c>gEntityBaseHandler.c:101-102</c> -&gt;
 /// <c>gQueryBaseEntityField</c>, <c>func_8002AB8C</c>, <c>gQueryBaseEntityField.c:61-94</c>).
 /// Selector 0 sign-extends the s16 health at +0x1C, selectors 7/8 read the unsigned group/team
 /// bytes at +0x17/+0x18, unsupported selectors return 0; selectors 1-5 answer their C field
-/// reads since the todo 344 residual (covered by BaseEntityFieldSelectorTests).
+/// reads since the pkg-1229 residual (covered by BaseEntityFieldSelectorTests).
 /// The C leaf fixture is <c>tests/host/leaf_fewmore_b_harness.c:54-76</c> (@leaf 8002AB8C) of the
-/// decompilation repository; docs/todo/344-base-entity-health-group-and-team-queries.md.
+/// decompilation repository; the pkg-1229 delivery.
 /// </summary>
 public sealed class BaseEntityFieldQueryTests
 {
@@ -65,7 +65,7 @@ public sealed class BaseEntityFieldQueryTests
         Assert.Equal(0, entity.HandleMessage(FieldQueryMessage, world, -1));
         Assert.Equal(0, entity.HandleMessage(FieldQueryMessage, world, null)); // no selector word
 
-        // Selectors 1-5 answer their C field reads since the todo 344 residual: the +0x50/+0x54/
+        // Selectors 1-5 answer their C field reads since the pkg-1229 residual: the +0x50/+0x54/
         // +0x58/+0x84 words of this receiver (all 0 here) and, for selector 5, the refusal of the
         // unbound D_8009FA58 player table (BaseEntityFieldSelectorTests pins the reads).
         Assert.Equal(0, entity.HandleMessage(FieldQueryMessage, world, 1));

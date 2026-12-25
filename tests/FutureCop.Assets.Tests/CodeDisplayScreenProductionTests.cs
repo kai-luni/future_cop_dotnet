@@ -8,7 +8,7 @@ using Xunit;
 namespace FutureCop.Assets.Tests;
 
 /// <summary>
-/// Todo 342 production reach of gDecodeCodeDisplay: MenuFlow navigation to the hub's Password row,
+/// pkg-1229 production reach of gDecodeCodeDisplay: MenuFlow navigation to the hub's Password row,
 /// gPackCurrentProgressPassword/gPackInputRecord over the live session, and the command-0 draw of
 /// gUpdatePasswordScreen into the frames the desktop and Tizen hosts present.
 /// </summary>

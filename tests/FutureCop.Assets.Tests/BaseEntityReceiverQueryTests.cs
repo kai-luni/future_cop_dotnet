@@ -8,7 +8,7 @@ using Xunit;
 namespace FutureCop.Assets.Tests;
 
 /// <summary>
-/// Todo 344: message 12 (<c>gQueryBaseEntityField</c>, <c>func_8002AB8C</c>) on every receiver class
+/// pkg-1229: message 12 (<c>gQueryBaseEntityField</c>, <c>func_8002AB8C</c>) on every receiver class
 /// the shipped missions put into D_8009FA40, D_8009FA58 or the drone block. Expected values come from
 /// the raw tACT bytes and the C writers of the queried words, not from the port's own accessors.
 /// </summary>

@@ -6,7 +6,7 @@ using Xunit;
 namespace FutureCop.Assets.Tests;
 
 /// <summary>
-/// Todo 344 residual: Team18/Group17 seeding of every base-delegating receiver. Retail
+/// pkg-1229 residual: Team18/Group17 seeding of every base-delegating receiver. Retail
 /// gInitEntityBase (8002A5F4.c:118,120) copies the spawn source's +0x1C/+0x1D bytes into obj
 /// +0x18/+0x17 for every entity that runs the base create, so the message-12 selectors 7/8
 /// answer the record's group/team from load; the port previously seeded them only for

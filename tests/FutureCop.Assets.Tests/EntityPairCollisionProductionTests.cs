@@ -4,7 +4,7 @@ using Xunit;
 namespace FutureCop.Assets.Tests;
 
 /// <summary>
-/// Todo 334 (remaining arm): the production wiring of the func_800620D8 pair-test adapter
+/// pkg-1229 (remaining arm): the production wiring of the func_800620D8 pair-test adapter
 /// CollisionGridPairs.TestEntityPairCollision (src/FutureCop.Game/CollisionGridPairs.cs)
 /// through the real cell producer <see cref="PlayerCollisionCandidates.Update"/>
 /// (func_80062FB4: the gather, the grid step and the func_80062614 sweep, which dispatches each

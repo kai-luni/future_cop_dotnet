@@ -6,13 +6,13 @@ using Xunit;
 namespace FutureCop.Assets.Tests;
 
 /// <summary>
-/// Todo 344 residual: selectors 1-5 of the base message-12 field query
+/// pkg-1229 residual: selectors 1-5 of the base message-12 field query
 /// (<c>gEntityBaseHandler.c:101-102</c> -> <c>gQueryBaseEntityField</c>, <c>func_8002AB8C</c>,
 /// <c>gQueryBaseEntityField.c:61-94</c>). Selectors 1/2/3/4 read the s32 words at
 /// +0x50/+0x54/+0x58/+0x84 and selector 5 is the two-player surface distance of :72-85
 /// (func_8001A4E8 on the +0x5C vectors, minus both +0x68 radii, minimum kept, sign cleared).
 /// The C leaf fixture is <c>tests/host/leaf_fewmore_b_harness.c:54-76</c> (@leaf 8002AB8C) of the
-/// decompilation repository; docs/todo/344-base-entity-health-group-and-team-queries.md.
+/// decompilation repository; the pkg-1229 delivery.
 /// </summary>
 public sealed class BaseEntityFieldSelectorTests
 {
@@ -132,7 +132,7 @@ public sealed class BaseEntityFieldSelectorTests
     /// gRetireAndFreeAllEntities, written only by gInitPlayerUnit's slot registration) and
     /// func_8002AB8C dereferences both entries unconditionally (asm 0x8002AC20-0x8002AC64), reading
     /// the null page at absolute 0x5C/0x68 - contents outside the port's evidence. The port refuses
-    /// the read instead of inventing a value; no shipped script issues selector 5 (todo 344 census).
+    /// the read instead of inventing a value; no shipped script issues selector 5 (pkg-1229 census).
     /// </summary>
     [Fact]
     public void SelectorFive_WithAnEmptySecondSlot_RefusesTheNullPageRead()

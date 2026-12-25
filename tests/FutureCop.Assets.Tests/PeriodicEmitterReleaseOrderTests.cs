@@ -6,7 +6,7 @@ using Xunit;
 namespace FutureCop.Assets.Tests;
 
 /// <summary>
-/// Todo 354: successful kind-<c>0x5E</c> emitter teardown releases the secondary buffer, the
+/// pkg-1229: successful kind-<c>0x5E</c> emitter teardown releases the secondary buffer, the
 /// primary pool and the emitter in retail order with the correct shared live count at each free.
 /// Retail <c>gFreeEmitterObject</c> (<c>func_800427E8</c>, <c>gFreeEmitterObject.c:35-40</c>)
 /// subtracts the emitter's live count from <c>D_8009FAB0</c> first, then frees the optional

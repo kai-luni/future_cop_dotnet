@@ -5,7 +5,7 @@ using Xunit;
 namespace FutureCop.Assets.Tests;
 
 /// <summary>
-/// Todo 353: the complete 20-byte player-gauge template copy and the preservation of
+/// pkg-1229: the complete 20-byte player-gauge template copy and the preservation of
 /// <see cref="GaugeEdgeState.Pad11"/>, <see cref="GaugeEdgeState.Pad12"/> and
 /// <see cref="GaugeEdgeState.Sound"/> through real player initialization. Retail
 /// <c>gInitEntityGauge</c> (<c>func_8005A070</c>, <c>gInitEntityGauge.c:35</c>) copies

@@ -1,7 +1,7 @@
 namespace FutureCop.Assets.Tests;
 
 /// <summary>
-/// Input and output words of the message-11/13 functions of todo 334, recorded by interpreting the
+/// Input and output words of the message-11/13 functions of pkg-1229, recorded by interpreting the
 /// retail machine code of SLUS_007.39 (sha1 979ccf0ae0027a569a35a08f38e5d58a00d8db9b). Every function runs as
 /// shipped, with its callees; only the entity callbacks of the pair test and gApplyPlayerHitDamage under
 /// the player handler record their arguments instead. The inputs are seeded random words around the guards

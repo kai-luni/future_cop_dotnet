@@ -330,7 +330,7 @@ public class ModuleReadSchedulerTests
     /// The RVWS stop of func_80028918 worked from the C body (gCompleteModuleBufferRead.c:94-102):
     /// the first RVWS-headed buffer sets the seen byte and is queued, the second sets the stop
     /// byte, is recycled unparsed and ends the read chain - with the position advanced over it
-    /// (:88 runs ahead of the recycle), which is the advance todo 337 attributes to the read
+    /// (:88 runs ahead of the recycle), which is the advance pkg-1229 attributes to the read
     /// callback.
     /// </summary>
     [Fact]

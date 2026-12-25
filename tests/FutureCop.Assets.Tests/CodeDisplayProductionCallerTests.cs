@@ -5,7 +5,7 @@ using Xunit;
 namespace FutureCop.Assets.Tests;
 
 /// <summary>
-/// Todo 342 production-reach census. Retail's callers of gDecodeCodeDisplay (func_8007F128) are the
+/// pkg-1229 production-reach census. Retail's callers of gDecodeCodeDisplay (func_8007F128) are the
 /// command-0 draw of gUpdatePasswordScreen (func_8007F1F8, gUpdatePasswordScreen.c:193), ported and
 /// reached from the hub's Password row, and gDrawProfileDetailScreen (func_80080038, st944 gate,
 /// gDrawProfileDetailScreen.c:378), which needs the unported card transfer. The ten packed bytes at
