@@ -43,6 +43,52 @@ public sealed class CameraOverrideReaderTests
         Assert.Equal((5, 1), (after.Ticks, after.Steps));    // 11
     }
 
+    /// <summary>
+    /// <c>gStepGameplayFrameTime.c:67-72</c> against <c>:89-95</c>, with <c>gStepAnimations.c:79-80</c>:
+    /// the type-80 override rebinds only <c>gFrameDelta</c>, while the model waves follow the raw
+    /// <c>gFrameTime</c>. One initial 5-tick frame plus four focus-overridden 5-tick frames (control
+    /// bytes { 1, 4, 1, 0 }: delta 4*5 = 20 each) leave the raw clock at 25, so the wave bytes must
+    /// equal those of a no-focus scene that ran the same five raw frames - the raw-channel
+    /// expectation, not a value read back from this scene.
+    /// </summary>
+    [RetailFact]
+    public void FocusDeltaLeavesTheModelWavesOnTheRawClock()
+    {
+        var scene = Scene();
+        scene.AdvanceSoloFrame(5, 0, 0, AnalogPad.Digital);
+        SpawnFixed(scene, 0x8000, 0, 1, 4, 1, 0);
+        int clock = scene.PurchaseFrameTime;
+        for (int i = 0; i < 4; i++)
+            Assert.Equal(20, scene.AdvanceSoloFrame(5, 0, 0, AnalogPad.Digital).Ticks); // override engages
+        Assert.Equal(clock + 20, scene.PurchaseFrameTime); // raw gFrameTime keeps the host's 5 ticks
+
+        // Reference: the same five raw frames with no focus, where the delta is never rebound, so
+        // its wave bytes are the raw-channel expectation at wave time 25.
+        var reference = Scene();
+        for (int i = 0; i < 5; i++)
+            reference.AdvanceSoloFrame(5, 0, 0, AnalogPad.Digital);
+
+        var waves = new MisFile(RetailMissions.Find("CW/LAX1.MIS")!).Models
+            .Where(m => m.WaveAnimation is not null && m.WaveAnimation.Count > 0
+                && m.WaveAnimation.Entries.Length >= 8)
+            .ToArray();
+        Assert.NotEmpty(waves);
+        (int Id, int V1, int V2, int V3)[] WaveBytes(LevelScene s)
+        {
+            var bytes = new List<(int, int, int, int)>();
+            foreach (var wave in waves)
+            {
+                var model = s.ModelById(wave.Id)!;
+                int index = wave.WaveAnimation!.Entries[0];
+                if (index >= model.Polygons.Count) continue; // func_800135C0 skips the same way
+                var p = model.Polygons[index];
+                bytes.Add((wave.Id, p.V1, p.V2, p.V3));
+            }
+            return bytes.ToArray();
+        }
+        Assert.Equal(WaveBytes(reference), WaveBytes(scene));
+    }
+
     /// <summary>Both bytes must be set (<c>:89</c>), and the 0x3C cap comes after the override (<c>:93</c>).</summary>
     [ConftTheory]
     [InlineData(0, 4, 5)]

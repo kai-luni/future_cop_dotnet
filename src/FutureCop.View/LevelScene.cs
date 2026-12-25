@@ -2084,7 +2084,8 @@ public sealed partial class LevelScene
         StepMapTileAnimations(dt);
         // 8002703C.c:110-114: gStepAnimations(gFrameDelta) runs in the frame-time step, before the
         // passes below, so the frame that is drawn after this call already shows the stepped frame.
-        _modelWaveFrameTime = unchecked(_modelWaveFrameTime + dt);
+        // Its wave list reads the raw gFrameTime, not the delta argument (gStepAnimations.c:79-80).
+        _modelWaveFrameTime = unchecked(_modelWaveFrameTime + clockDelta);
         _modelWaves.Advance(_modelWaveFrameTime);
         if (!TextureAnimationsDisabled) _textureAnimations.Advance(dt);
 
