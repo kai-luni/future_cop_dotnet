@@ -492,6 +492,75 @@ public sealed class SceneSoundVoiceTests
     }
 
     [ConftFact]
+    public void ExpiryUsesPreviousAudibleAssignmentWhenListenerMovesOut()
+    {
+        CheckExpiryBoundary(previouslyAudible: true);
+    }
+
+    [ConftFact]
+    public void ExpiryUsesPreviousSilentAssignmentWhenListenerMovesIn()
+    {
+        CheckExpiryBoundary(previouslyAudible: false);
+    }
+
+    private static void CheckExpiryBoundary(bool previouslyAudible)
+    {
+        var scene = CreateConftScene(out var mixer);
+        var prop = scene.ObjectRegistry.SceneProps.Single(p => p.Id == 143);
+        var (sx, sz) = prop.SoundPosition();
+        int ground = LevelGround.Height(scene.Map, prop.X, 0x100000, prop.Z, out _);
+        scene.AttachWalker(new MechBody { X = prop.X, Y = ground, Z = prop.Z, Form = 0 });
+        int listenerX = sx;
+        scene.SoundListener = () => (listenerX, sz, 0);
+        scene.Render(new LevelCamera(0.0, 20.0, 0x1200));
+        var node = scene.FindScenePropVoiceNode(prop)!;
+        Assert.NotNull(node);
+        int slot = node.VoiceSlot;
+        Assert.True(slot >= 0);
+        int channel = scene.SceneSoundVoices.Slots[slot].Voice;
+        Assert.True(channel >= 0);
+        Assert.Same(node, scene.SceneSoundVoices.Slots[slot].Owner);
+        Assert.Equal((0x40000000 | prop.Id, prop.Voice), mixer.PositionalChannel(channel));
+        Assert.Equal((short)300, scene.SceneSoundVoices.Slots[slot].Timer);
+
+        listenerX = previouslyAudible ? sx : sx + 0x30000;
+        for (int i = 0; i < 30; i++)
+            scene.AdvanceSoloFrame(10, 0, 0, AnalogPad.Digital);
+        Assert.Equal((short)0, scene.SceneSoundVoices.Slots[slot].Timer);
+        Assert.Equal(slot, node.VoiceSlot);
+        Assert.Same(node, scene.SceneSoundVoices.Slots[slot].Owner);
+        Assert.Equal(channel, scene.SceneSoundVoices.Slots[slot].Voice);
+        Assert.Equal((0x40000000 | prop.Id, prop.Voice), mixer.PositionalChannel(channel));
+        Assert.Equal(previouslyAudible, mixer.IsPositionalChannelActiveSnapshot(channel));
+        var voice = mixer.ActiveVoices.Where(v => v.OwnerChannel == channel).ToArray();
+        if (previouslyAudible)
+            Assert.True(Assert.Single(voice).Priority > 0);
+        else
+            Assert.Empty(voice);
+
+        // The crossing occurs only on the expiry frame; no render refreshes the slot.
+        listenerX = previouslyAudible ? sx + 0x30000 : sx;
+        scene.AdvanceSoloFrame(1, 0, 0, AnalogPad.Digital);
+        if (previouslyAudible)
+        {
+            Assert.Equal(slot, node.VoiceSlot);
+            Assert.Same(node, scene.SceneSoundVoices.Slots[slot].Owner);
+            Assert.Equal(channel, scene.SceneSoundVoices.Slots[slot].Voice);
+            Assert.Equal((short)300, scene.SceneSoundVoices.Slots[slot].Timer);
+            Assert.Equal(0u, scene.SceneSoundVoices.FreeMask & (1u << slot));
+            Assert.Equal((0x40000000 | prop.Id, prop.Voice), mixer.PositionalChannel(channel));
+            Assert.False(mixer.IsPositionalChannelActiveSnapshot(channel));
+        }
+        else
+        {
+            Assert.Equal(-1, node.VoiceSlot);
+            Assert.NotEqual(0u, scene.SceneSoundVoices.FreeMask & (1u << slot));
+            Assert.Null(mixer.PositionalChannel(channel));
+        }
+        Assert.DoesNotContain(mixer.ActiveVoices, v => v.OwnerChannel == channel);
+    }
+
+    [ConftFact]
     public void AllocationRejection_ChannelPoolExhaustionAndInvalidVoiceLeaveSlotFree()
     {
         var bank = ConftBank();

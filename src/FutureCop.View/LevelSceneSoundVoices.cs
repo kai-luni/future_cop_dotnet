@@ -229,8 +229,7 @@ public sealed partial class LevelScene
             isChannelActive: (_, voice) =>
             {
                 if (SfxMixer is not { } mixer) return 0;
-                var (lx, lz, langle) = SoundListener?.Invoke() ?? DefaultSoundListener();
-                return mixer.IsPositionalChannelActive(voice, lx, lz, langle) ? 1 : 0;
+                return mixer.IsPositionalChannelActiveSnapshot(voice) ? 1 : 0;
             },
             stopChannel: (_, voice) => SfxMixer?.StopPositionalChannel(voice));
 
