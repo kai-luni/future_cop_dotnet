@@ -2162,9 +2162,10 @@ public sealed partial class LevelScene
 
         // gPrepareAndSubmitFrame.c:161-164: the views of a focus entity the load left behind.
         if (_frameIndex == 0) PlaceFocusViews();
-        // gStepGameplayFrameTime.c:89-95 may override gFrameDelta; gFrameTime (:71) never is. The
-        // raw channel is the host's raw elapsed diff when it carries one (a hitch above the 0x3C
-        // cap), else the frame delta itself; the focus override below rebinds only the simulation.
+        // gStepGameplayFrameTime.c:89-95 may override gFrameDelta while leaving gFrameTime alone.
+        // Unported demo playback (:98-107) rewrites both gFrameTime and gGameClock. The raw channel
+        // is the host's raw elapsed diff when it carries one (a hitch above the 0x3C cap), else the
+        // frame delta itself; the focus override below rebinds only the simulation.
         int clockDelta = rawClockDelta ?? dt;
         (dt, steps) = ApplyFocusFrameDelta(dt, steps);
 
