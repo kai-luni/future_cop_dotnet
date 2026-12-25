@@ -123,11 +123,22 @@ public sealed class PlayerUnit : LiveEntity
     /// byte (<c>gFindNearestOpposingEntity.c:67-69</c>), for a player seeker as for a candidate.
     /// The runtime id at obj+0x08 is the shared counter's (<see cref="EntityWorld.AssignRuntimeId"/>,
     /// <c>gSpawnQueuedEntity.c:57</c>).
+    /// The property is the same word as <see cref="LiveEntity.Team18"/> - both are obj+0x18 - so
+    /// the setter writes the live byte the message-12 selector-8 query and the 0x43 command arm
+    /// read (gDispatchQueuedEntityCommands.c:148-150); the scene seeds it from the actor record
+    /// in RegisterPlayerEntity.
     /// </summary>
-    public int Team { get; set; }
+    public int Team
+    {
+        get => Team18;
+        set => Team18 = unchecked((byte)value);
+    }
 
     /// <inheritdoc/>
     public override (int X, int Z) GroundPosition => (WorldX, WorldZ);
+
+    /// <inheritdoc/>
+    public override int Word54 => WorldY;
 
     /// <summary>obj+0x50/+0x54/+0x58, kept in sync with the walker body by the viewer.</summary>
     public int WorldX { get; set; }

@@ -146,6 +146,9 @@ public sealed class CactType11Entity : LiveEntity, ICsacNodeId, IEntityCommandTa
     public override (int X, int Z) GroundPosition => (X, Z);
 
     /// <inheritdoc/>
+    public override int Word54 => Y;
+
+    /// <inheritdoc/>
     public override CollisionCoord? PairCoord => Coord is null
         ? null
         : CollisionCoord.FromModel(X, Y, Z, Model, Animation.Frame, Basis);

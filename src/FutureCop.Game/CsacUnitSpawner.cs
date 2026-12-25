@@ -212,6 +212,12 @@ public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNod
         MessageHandler = messageHandler;
 
         var record = sourceSlot.Record;
+        // gInitEntityBase (8002A5F4.c:118,120): the live team/group bytes at obj +0x18/+0x17,
+        // seeded from the spawn record's +0x1C/+0x1D like the read-only Team/Group views above;
+        // the 0x42/0x43 command arms write the live bytes afterwards
+        // (gDispatchQueuedEntityCommands.c:145-150) and the message-12 selectors 7/8 read them.
+        Team18 = (byte)record.Team;
+        Group17 = (byte)record.U8(0x1D);
         if (EntityType == Type26EntityType)
         {
             _type26State15F = (byte)record.U8(0x48);
@@ -401,6 +407,9 @@ public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNod
 
     /// <inheritdoc/>
     public override (int X, int Z) GroundPosition => (X, Z);
+
+    /// <inheritdoc/>
+    public override int Word54 => Y;
 
     /// <summary>
     /// <see cref="IGroundSurface.Yaw"/>: the entity's answer to message 0xF, which neither the

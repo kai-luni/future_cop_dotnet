@@ -89,6 +89,12 @@ public sealed class CactClassFiveEntity : LiveEntity, ICsacNodeId, IGroundSurfac
         Z = record.Z;
         Team = record.Team;
         Group = record.U8(0x1D);
+        // gInitEntityBase (8002A5F4.c:118,120): the live team/group bytes at obj +0x18/+0x17,
+        // seeded from the same record words as the read-only views above; the 0x42/0x43 command
+        // arms write the live bytes (gDispatchQueuedEntityCommands.c:145-150) and the message-12
+        // selectors 7/8 read them.
+        Team18 = (byte)record.Team;
+        Group17 = (byte)record.U8(0x1D);
 
         // gInitEntityBase (8002A5F4.c:108-138)
         DamageScript = record.Scripts.ElementAtOrDefault(0);
@@ -364,6 +370,9 @@ public sealed class CactClassFiveEntity : LiveEntity, ICsacNodeId, IGroundSurfac
 
     /// <inheritdoc/>
     public override (int X, int Z) GroundPosition => (X, Z);
+
+    /// <inheritdoc/>
+    public override int Word54 => Y;
 
     /// <inheritdoc/>
     public override CollisionCoord? PairCoord => Coord;

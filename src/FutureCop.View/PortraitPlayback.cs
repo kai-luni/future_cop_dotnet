@@ -49,6 +49,7 @@ public sealed class PortraitPlayback
     private readonly ScriptEventRing _ring;
     private readonly byte[] _mission;
     private readonly ModuleReadScheduler _moduleRead = new();
+    private readonly ModuleReadHostAdapter _moduleReadHost;
     private int? _streamTable;
     private readonly CanmPortraitBank?[] _frames = new CanmPortraitBank?[ChunkSlots];
     private WveVlcTable? _table;
@@ -70,6 +71,9 @@ public sealed class PortraitPlayback
         ArgumentNullException.ThrowIfNull(mission);
         _ring = ring;
         _mission = mission;
+        // Todo 337: the explicit host adapter behind the ring pump - the file-slot callees over
+        // the whole mission image and the four-node boot supply (gInitModuleStream.c:154-168).
+        _moduleReadHost = new ModuleReadHostAdapter(mission, _moduleRead);
     }
 
     /// <summary>Active stream id <c>D_8009F6BC</c> (<c>gOutStreamId</c>); the step writes it out.</summary>
@@ -131,14 +135,23 @@ public sealed class PortraitPlayback
     /// (<c>state-&gt;unk08</c>), <see cref="ReadStopped"/> (<c>state-&gt;unk20</c>) and
     /// <see cref="ActiveStreamId"/> (<c>state-&gt;unk0C</c>). The request tail of
     /// <c>gServiceStreamRequestQueue.c:126-129</c> writes them through it and
-    /// <see cref="ServiceChunks"/> reads them back. What is not wired is the ring pump itself -
-    /// the reusable-buffer submission and the per-frame read start/completion of
-    /// <c>gServiceModuleReadQueues</c>/<c>gStartNextModuleBufferRead</c> - because the port loads
-    /// the mission image whole and has no file-slot layer or per-frame buffer producer yet
-    /// (todo 167); <see cref="ServiceChunks"/> keeps its documented whole-range delivery over
-    /// those words.
+    /// <see cref="ServiceChunks"/> reads them back. Since todo 337 the ring pump itself is wired
+    /// into the production <see cref="ServiceChunks"/> entry: the reusable-buffer submission and
+    /// the read start/completion of <c>gServiceModuleReadQueues</c>/<c>gStartNextModuleBufferRead</c>
+    /// run through <see cref="ModuleReadHostAdapter"/> (todo 337); the delivered whole-range walk
+    /// stays the authority for the final reader-word values because the whole-image host cannot
+    /// derive the file-slot terminal word <c>gFileSlotTable[index].unk08</c>
+    /// (gInitModuleStream.c:189-195).
     /// </summary>
     public ModuleReadScheduler ModuleRead => _moduleRead;
+
+    /// <summary>
+    /// The explicit host adapter binding the ring pump's file-slot callees to the whole mission
+    /// image (<see cref="ModuleReadHostAdapter"/>): the seek/read stand-ins, the resolved-slot
+    /// words and the four-node reusable-buffer supply. A recording stand-in over the whole image,
+    /// not native PS1 hardware parity.
+    /// </summary>
+    public ModuleReadHostAdapter ModuleReadHost => _moduleReadHost;
 
     /// <summary>
     /// The module read position <c>state-&gt;unk08</c> of <c>D_800A0B70</c>, held by
@@ -313,6 +326,11 @@ public sealed class PortraitPlayback
         }
         if (_walk.ReadStart < 0) return false;
         _chunksServed = true;
+        // Todo 337: the ring pump runs through this production entry before the delivered
+        // whole-range words are written - the reusable-buffer submission and the read
+        // start/completion of gServiceModuleReadQueues/gStartNextModuleBufferRead over the shared
+        // reader words, with the file-slot callees behind ModuleReadHost.
+        PumpModuleReads();
         // gCompleteModuleBufferRead.c:82-100 advances by the transferred amount before recycling
         // the second RVWS buffer. ReadEnd excludes that buffer because it is not parsed.
         ReadPosition = _walk.StoppedAtBoundary
@@ -340,6 +358,52 @@ public sealed class PortraitPlayback
             }
         }
         return queued;
+    }
+
+    /// <summary>
+    /// The module-read ring pump of todo 337, driven from the production <see cref="ServiceChunks"/>
+    /// entry once per request: <see cref="ModuleReadScheduler.ServiceModuleReadQueues"/>
+    /// (func_80028E58) drains the reusable list into the four-cell pending ring, starts the read
+    /// when the loader is idle (<see cref="ModuleReadScheduler.StartNextModuleBufferRead"/>,
+    /// func_80028AB4) and - with the nonzero low byte - collects the completion ring into the parse
+    /// list in ring order. The host read completes synchronously inside the read start, so the
+    /// completion callback (func_80028918) runs inline: it advances the shared read position,
+    /// queues or recycles the buffer (the second <c>RVWS</c>-headed buffer stops and recycles
+    /// unparsed) and its tail starts the next read unless the stop byte is set. Retail's async
+    /// arrival frames stay collapsed into this serving call, exactly as the delivered whole-range
+    /// path delivered the range at the frame close after the request (todo 167); the pass loop
+    /// stops when the read stops or a pass makes no progress.
+    /// </summary>
+    /// <remarks>
+    /// After the pump, the parse list is retired the way gParseStreamedModuleChunks retires each
+    /// delivered buffer through gRetireParsedModuleBuffer (func_80028D28): the port's chunk walk
+    /// reads the mission image, so no buffer is retained for chunk references (the node's
+    /// reference count stays 0) and every node returns to the reusable list through
+    /// <see cref="ModuleReadScheduler.RecycleModuleReadBuffer"/>. The delivered whole-range walk
+    /// remains the authority for the final reader-word values (see <see cref="ModuleRead"/>).
+    /// </remarks>
+    private void PumpModuleReads()
+    {
+        var read = _moduleRead;
+        int maxPasses = _mission.Length / Math.Max(1, read.ReadSize) + 8;
+        for (int pass = 0; pass < maxPasses; pass++)
+        {
+            int position = read.ReadPosition;
+            int completeIndex = read.CompleteReadIndex;
+            var parseHead = read.ParseHead;
+            read.ServiceModuleReadQueues(1);   // nonzero low byte: also collect the completion ring
+            if (read.ReadPosition == position && read.CompleteReadIndex == completeIndex
+                && ReferenceEquals(read.ParseHead, parseHead))
+                break;                          // no progress: the read stopped or stalled
+        }
+        // gRetireParsedModuleBuffer (func_80028D28): pop the parse head, clear the link and
+        // recycle the node (its reference count is 0 - the port retains no chunk references).
+        while (read.ParseHead is { } node)
+        {
+            read.ParseHead = node.Next;
+            node.Next = null;
+            read.RecycleModuleReadBuffer(node);
+        }
     }
 
     /// <summary>

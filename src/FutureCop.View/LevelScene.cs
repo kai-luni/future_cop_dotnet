@@ -1056,6 +1056,9 @@ public sealed partial class LevelScene
         {
             // 8002AA1C.c:128-130 and 8004D958.c:53-55 run the entity's damage and retire scripts.
             OnScript = (entity, script, arg1, arg2) => RunEntityScript(script, arg1, arg2, entity),
+            // gQueryBaseEntityField selector 5 (func_8002AB8C) reads both D_8009FA58 entries; the
+            // scene answers from its real player slots and their live model-derived pair coords.
+            PlayerEntitySlot = QueryPlayerEntitySlot,
             HasSlotDescriptor = slot => ObjectRegistry.GetSlotDescriptor(slot) is not null,
             OnRetireFootprint = (entity, record, mask) =>
             {
@@ -2677,14 +2680,41 @@ public sealed partial class LevelScene
     /// without a live body keeps the published frame-0 words; with no part pose on either side the
     /// narrow phase is mode 0, which returns 0x10001 without testing (func_80061CAC case 0).
     /// </summary>
-    private CollisionCoord PlayerPairCoord(PlayerTarget player)
+    private CollisionCoord PlayerPairCoord(PlayerTarget player) =>
+        PlayerPairCoord(player.RecordId, player.X, player.Y, player.Z);
+
+    /// <summary>
+    /// The pair coord of the player entity carrying <paramref name="recordId"/> at
+    /// (<paramref name="x"/>, <paramref name="y"/>, <paramref name="z"/>): the same live
+    /// model-derived coord <see cref="PlayerPairCoord(PlayerTarget)"/> builds, addressed by id so
+    /// the D_8009FA58 adapter can ask for a slot's entity without a <see cref="PlayerTarget"/>.
+    /// </summary>
+    private CollisionCoord PlayerPairCoord(int recordId, int x, int y, int z)
     {
-        MechBody? body = player.RecordId == Actor.Id ? _walker
-            : player.RecordId == _secondPlayerId ? _secondPlayer : null;
+        MechBody? body = recordId == Actor.Id ? _walker
+            : recordId == _secondPlayerId ? _secondPlayer : null;
         if (body is null)
-            return CoordOf(_parts[0].Model.Id, player.X, player.Y, player.Z);
+            return CoordOf(_parts[0].Model.Id, x, y, z);
         return CollisionCoord.FromModel(body.X, body.Y, body.Z, _parts[0].Model,
             body.InstanceFrame, body.Basis);
+    }
+
+    /// <summary>
+    /// The D_8009FA58 slot adapter of gQueryBaseEntityField selector 5
+    /// (<c>EntityWorld.PlayerEntitySlot</c>): slot 0 is the first player unit and slot 1 the
+    /// second, exactly as <c>_playerEntitySlots</c> holds them (<c>gInitPlayerUnit</c>
+    /// 800579D4.c:176-191 registers one entry per spawned player unit; a solo session leaves the
+    /// second entry empty, which retail dereferences through the null pointer - the base handler
+    /// refuses that read rather than inventing a value). The coord is the live model-derived pair
+    /// coord of the slot's unit, the same words the pair tests read (+0x5C vector, +0x68 radius).
+    /// </summary>
+    private PlayerQuerySlot? QueryPlayerEntitySlot(int slot)
+    {
+        if ((uint)slot >= (uint)_playerEntitySlots.Length) return null;
+        var unit = _playerEntitySlots[slot];
+        if (unit is null) return null;
+        var coord = PlayerPairCoord(unit.RecordId, unit.WorldX, unit.WorldY, unit.WorldZ);
+        return new PlayerQuerySlot(coord.X, coord.Y, coord.Z, coord.Radius);
     }
 
     /// <summary>

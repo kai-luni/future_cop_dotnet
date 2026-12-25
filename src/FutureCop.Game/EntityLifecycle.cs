@@ -71,6 +71,16 @@ public sealed record DirectHit(uint SourceWord, short Damage, byte Kind, LiveEnt
 public sealed record AreaHit(uint SourceWord, LiveEntity? Source, ushort Amount);
 
 /// <summary>
+/// One D_8009FA58 player slot as gQueryBaseEntityField selector 5 reads it
+/// (gQueryBaseEntityField.c:72-85): the +0x5C position vector (X/Y/Z at +0x5C/+0x60/+0x64) and
+/// the +0x68 instance radius of <c>gPlayerEntities[slot]</c>. The level scene binds
+/// <see cref="EntityWorld.PlayerEntitySlot"/> to its real player slots and their live
+/// model-derived collision coordinates; a null answer is the empty slot (the solo second
+/// entry), which retail dereferences anyway - see the selector-5 arm of the base handler.
+/// </summary>
+public readonly record struct PlayerQuerySlot(int X, int Y, int Z, int Radius);
+
+/// <summary>
 /// The entity header words the damage and retirement chain reads and writes, with the shared base
 /// handler gEntityBaseHandler (func_8002AD58) for the messages of that chain.
 /// </summary>
@@ -229,6 +239,22 @@ public abstract class LiveEntity
     /// <summary>obj+0x50 / +0x58: the position the active-list cull measures (8004DF28.c:119-129).</summary>
     public abstract (int X, int Z) GroundPosition { get; }
 
+    /// <summary>
+    /// obj+0x54: the y word of the position vector. gInitEntityBase copies the spawn source's
+    /// +0x0C word here (8002A5F4.c, the position triple into obj+0x50/+0x54/+0x58) and the movers
+    /// rewrite it. Classes that model the full position vector override this; the base answer is
+    /// 0, the word of an entity whose y the port does not model (recorded in the todo 344 census).
+    /// </summary>
+    public virtual int Word54 => 0;
+
+    /// <summary>
+    /// obj+0x84: the per-class word gQueryBaseEntityField selector 4 reads
+    /// (gQueryBaseEntityField.c:4). Its meaning is class-specific - the mover's current speed
+    /// (RailPathMover), the enemy state word (8005F6E8.c:78) - so the base answers 0 and each
+    /// class overrides it only where the port models the word with evidence (todo 344 census).
+    /// </summary>
+    public virtual int Word84 => 0;
+
     /// <summary>The entity's message handler (the function pointer at obj+0x04).</summary>
     public abstract int HandleMessage(int message, EntityWorld world, object? data);
 
@@ -254,32 +280,79 @@ public abstract class LiveEntity
             case 5: case 6: case 7: case 8: case 13: return 0;
             case 9: return data is AreaHit area ? StepCountdown(entity, world, area) : 0;
             case 11: case 14: return ApplyBaseDamage(message, entity, world, data);
-            case 12: return QueryBaseField(entity, data);                          // :101-102
+            case 12: return QueryBaseField(entity, world, data);                     // :101-102
             case 10: case 16: return 1;
             default: return -1;
         }
     }
 
     /// <summary>
-    /// gQueryBaseEntityField (<c>func_8002AB8C</c>, gQueryBaseEntityField.c:61-94), the header slice
-    /// of the message-12 field query: selector 0 sign-extends the s16 health at +0x1C (:62-63), 7 and
-    /// 8 read the unsigned group/team bytes at +0x17/+0x18 (:86-89), and an unsupported selector
-    /// returns 0 (:90-93, case 6/9/default). The reads have no side effects (:48-49). Selectors 1-5
-    /// (the +0x50/+0x54/+0x58/+0x84 words and the two-player surface distance) stay outside this
-    /// slice and keep the -1 answer the unknown-message fall-through gave them before case 12
-    /// existed (docs/todo/344-base-entity-health-group-and-team-queries.md).
+    /// gQueryBaseEntityField (<c>func_8002AB8C</c>, gQueryBaseEntityField.c:61-94), the message-12
+    /// field query of the base handler. Selector 0 sign-extends the s16 health at +0x1C (:62-63),
+    /// 1/2/3/4 read the s32 words at +0x50/+0x54/+0x58/+0x84 (:64-71, the asm cases at
+    /// 0x8002ABDC-0x8002AC08), 7 and 8 read the unsigned group/team bytes at +0x17/+0x18 (:86-89),
+    /// and an unsupported selector returns 0 (:90-93, case 6/9/default). Selector 5 is the
+    /// two-player surface distance of :72-85. The reads have no side effects (:48-49).
     /// </summary>
-    private static int QueryBaseField(LiveEntity entity, object? data)
+    private static int QueryBaseField(LiveEntity entity, EntityWorld world, object? data)
     {
         if (data is not int selector) return 0;
         switch (selector)
         {
             case 0: return entity.Health;      // :62-63, s16 +0x1C sign-extended
+            case 1: return entity.GroundPosition.X; // :64-65, s32 +0x50
+            case 2: return entity.Word54;      // :66-67, s32 +0x54
+            case 3: return entity.GroundPosition.Z; // :68-69, s32 +0x58
+            case 4: return entity.Word84;      // :70-71, s32 +0x84
+            case 5: return QueryPlayerSurfaceGap(entity, world); // :72-85
             case 7: return entity.Group17;     // :86-87, u8 +0x17
             case 8: return entity.Team18;      // :88-89, u8 +0x18
-            case 1: case 2: case 3: case 4: case 5: return -1; // slice boundary, unchanged
             default: return 0;                 // :90-93
         }
+    }
+
+    /// <summary>
+    /// The selector-5 arm of gQueryBaseEntityField (gQueryBaseEntityField.c:72-85, asm
+    /// func_8002AB8C at 0x8002AC0C-0x8002AC74): for both entries of D_8009FA58 the distance
+    /// func_8001A4E8 (gApproximateDistance3, <see cref="ShotMotion.OctagonalDistance"/>) between
+    /// the object's +0x5C vector and the player's +0x5C vector, minus both +0x68 radii, keeps the
+    /// minimum (:77-81, strict less-than, so a tie keeps the earlier slot), and the result is
+    /// returned with its sign cleared - <c>min - ((min &gt;&gt; 31) &amp; min)</c> (:83), which is
+    /// <c>max(min, 0)</c>: an overlapping (negative) gap answers 0.
+    /// </summary>
+    /// <remarks>
+    /// Retail dereferences both gPlayerEntities entries unconditionally (asm 0x8002AC20-0x8002AC64:
+    /// <c>lw $a1, 0($s0)</c> then <c>addiu $a1, $a1, 0x5C</c> with no null check). In a solo
+    /// session the second entry is null - gRetireAndFreeAllEntities (func_8004CCDC) clears both
+    /// slots and only gInitPlayerUnit (func_800579D4) writes the slot of a spawned player unit,
+    /// one per solo session - so a solo selector-5 query reads the words at absolute addresses
+    /// 0x5C..0x64 and 0x68 of the null page, whose contents are boot-state dependent and outside
+    /// this port's evidence. No shipped script issues selector 5 (todo 344 census), so the port
+    /// refuses the read instead of inventing a value: an empty slot throws.
+    /// </remarks>
+    private static int QueryPlayerSurfaceGap(LiveEntity entity, EntityWorld world)
+    {
+        var coord = entity.PairCoord;
+        int[] self = { coord?.X ?? 0, coord?.Y ?? 0, coord?.Z ?? 0 };
+        int selfRadius = coord?.Radius ?? 0;
+        int min = int.MaxValue;                                        // :73
+        for (int slot = 0; slot < 2; slot++)                           // :74-82, two iterations
+        {
+            PlayerQuerySlot? player = world.PlayerEntitySlot?.Invoke(slot);
+            if (player is null)
+                throw new InvalidOperationException(
+                    "gQueryBaseEntityField selector 5 dereferences both D_8009FA58 entries "
+                    + "unconditionally (asm func_8002AB8C at 0x8002AC20-0x8002AC64); slot "
+                    + slot + " is empty, which retail reads through the null pointer (absolute "
+                    + "0x5C/0x68) - contents outside the port's evidence, no shipped script "
+                    + "reaches this (todo 344 census).");
+            int[] other = { player.Value.X, player.Value.Y, player.Value.Z };
+            int dist = unchecked(ShotMotion.OctagonalDistance(self, other)
+                - (selfRadius + player.Value.Radius));                 // :77-78
+            if (dist < min)                                            // :79-81
+                min = dist;
+        }
+        return min - ((min >> 31) & min);                              // :83, sign cleared
     }
 
     /// <summary>
@@ -564,6 +637,9 @@ public sealed class ProjectileContact : LiveEntity
     /// <inheritdoc/>
     public override (int X, int Z) GroundPosition => _position;
 
+    /// <inheritdoc/>
+    public override int Word54 => _y;
+
     /// <summary>
     /// func_80036624 for the chain's messages. Message 11 sets the health to -1 so the next frame
     /// sweep retires the projectile (80036624.c:155-156); the penetrating class 0x15 of :146-154 is
@@ -654,6 +730,17 @@ public sealed class EntityWorld
 
     /// <summary>D_8009F7A0: the last runtime id handed out.</summary>
     public int IdCounter { get; private set; }
+
+    /// <summary>
+    /// The D_8009FA58 player table behind gQueryBaseEntityField selector 5
+    /// (gQueryBaseEntityField.c:22,72-85): <c>slot</c> is 0 or 1 and the answer carries that
+    /// entry's +0x5C vector and +0x68 radius, or null for an empty slot. The level scene binds
+    /// this to its real <c>_playerEntitySlots</c> and their live model-derived collision
+    /// coordinates (the same coord <c>PlayerPairCoord</c> builds); a world without the binding
+    /// answers null for both slots, which the selector-5 arm refuses like retail's null-page
+    /// read (no shipped script reaches it - todo 344 census).
+    /// </summary>
+    public Func<int, PlayerQuerySlot?>? PlayerEntitySlot { get; set; }
 
     /// <summary>
     /// <c>gInterpretEntityScript(script, arg1, arg2, entity)</c> (func_80069D68) for the damage script

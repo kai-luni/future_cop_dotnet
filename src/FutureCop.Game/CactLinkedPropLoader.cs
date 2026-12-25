@@ -30,6 +30,12 @@ public abstract class CactLinkedPropBase : LiveEntity, IEntityCommandTarget, ICs
         Animation = animation;
         Team = record.Team;
         Group = record.U8(0x1D);
+        // gInitEntityBase (8002A5F4.c:118,120): the live team/group bytes at obj +0x18/+0x17,
+        // seeded from the same record words as the read-only views above; the 0x42/0x43 command
+        // arms write the live bytes (gDispatchQueuedEntityCommands.c:145-150) and the message-12
+        // selectors 7/8 read them.
+        Team18 = (byte)record.Team;
+        Group17 = (byte)record.U8(0x1D);
 
         // gInitEntityBase (8002A5F4.c:108-138) + gInitObjectFromDef.c:275-335
         DamageScript = record.Scripts.ElementAtOrDefault(0);
@@ -96,6 +102,9 @@ public abstract class CactLinkedPropBase : LiveEntity, IEntityCommandTarget, ICs
 
     /// <inheritdoc/>
     public override (int X, int Z) GroundPosition => (X, Z);
+
+    /// <inheritdoc/>
+    public override int Word54 => Y;
 
     /// <inheritdoc/>
     public override CollisionCoord? PairCoord => Coord is null
@@ -246,6 +255,12 @@ public sealed class LinkedPropBaseEntity : LiveEntity, ICsacNodeId
         Z = pose.Tz;
         Team = record.Team;
         Group = record.U8(0x1D);
+        // gInitEntityBase (8002A5F4.c:118,120): the live team/group bytes at obj +0x18/+0x17,
+        // seeded from the same record words as the read-only views above; the 0x42/0x43 command
+        // arms write the live bytes (gDispatchQueuedEntityCommands.c:145-150) and the message-12
+        // selectors 7/8 read them.
+        Team18 = (byte)record.Team;
+        Group17 = (byte)record.U8(0x1D);
         Animation = animation;
 
         // gInitEntityBase (8002A5F4.c:108-138) reads the type-11 spawn's source record - the same
@@ -318,6 +333,9 @@ public sealed class LinkedPropBaseEntity : LiveEntity, ICsacNodeId
 
     /// <inheritdoc/>
     public override (int X, int Z) GroundPosition => (X, Z);
+
+    /// <inheritdoc/>
+    public override int Word54 => Y;
 
     /// <inheritdoc/>
     public override CollisionCoord? PairCoord => Coord;
