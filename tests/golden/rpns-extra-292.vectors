@@ -1,0 +1,12 @@
+# Per-todo synthetic corpus for func_80069D68 (gInterpretEntityScript).
+# run.sh replays these hand-written bytecode probes against the unchanged C VM;
+# they are not disc data and are not claimed to occur in any shipped script.
+#
+# Format (same stdin format as rpns-purchase.vectors):
+# name script_hex s25 s26 s27 s28 s29 s30 varIdx varVal s3 -> ret s25 s26 s27 s28 s29 s30 varVal sfx spwCnt spwId spwCmd spwArg2 evtId
+#
+# `01 00` pushes -1, `99` pushes session slot 25, and ops 48 (`30`) and 52
+# (`34`) add and subtract respectively. Both push the slot index, not its new
+# balance (gInterpretEntityScript.c:267-269,279-281,408-415).
+session_add_292_pushes_index 0100993000 0 0 0 0 0 0 0 0 0 -> 25 -1 0 0 0 0 0 0 0 0 -1 -1 -1 -1
+session_sub_292_pushes_index 0100993400 0 0 0 0 0 0 0 0 0 -> 25 1 0 0 0 0 0 0 0 0 -1 -1 -1 -1

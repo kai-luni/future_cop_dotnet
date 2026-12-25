@@ -68,10 +68,13 @@ public class SkyCaptainSceneTests
         Assert.Equal(2, d.Ai.Mode);                                   // 800331CC.c:201
         Assert.Equal(d.Ai.Pos, d.Body.DC);                            // 800330E8.c mode 2
         Assert.Same(d.Ai, d.Drone.Ai);
-        // Difficulty 4: +0xF4 += 1 * 1056 (800331CC.c:174), health -= 1 * (h >> 2) (:186).
-        Assert.Equal((4800 << 12) / 300 + 1056, d.Body.F4);
+        // A fresh system holds round word 0 (gGameMain.c:207), the strategy level gInitStrategicDrone
+        // reads: +0xF4 -= (3 - 0) << 11 (gInitStrategicDrone.c:171-172) and health
+        // -= ((7 - 0) >> 1) * (h >> 2) = 3 * 0x40 from the record's 0x100 (:184-187).
+        Assert.Equal(0, sys.Difficulty);
+        Assert.Equal((4800 << 12) / 300 - (3 << 11), d.Body.F4);
         Assert.Equal(sys.BaseF4, d.Body.F4);
-        Assert.Equal(0xC0, d.Body.F1E);
+        Assert.Equal(0x40, d.Body.F1E);
         Assert.Equal(0x3000, d.Ai.PromoteTo);
     }
 
@@ -243,10 +246,16 @@ public class SkyCaptainSceneTests
         if (path is null) Assert.NotEqual("1", Environment.GetEnvironmentVariable("FC_REQUIRE_RETAIL"));
         if (path is null) return;
 
-        var scene = new LevelScene(path);
+        // Round word 4 (the fifth round of the 1P loop): the level enters the mode-2 air batch through
+        // the distance bias s1 -= level << 16 and n -= (2 - (level >> 2)) * 2
+        // (gUpdateDroneStrategy.c:697-708), and at a fresh session's level 0 the same six credits buy
+        // no aircraft in this placement. The walk builds the round-4 ladder record 295 (band 3..5).
+        var scene = new LevelScene(path) { SessionRoundWord = 4 };
         scene.EnableMechMovement();
         scene.EnableFiring();
         var sky = Assert.IsType<SkyCaptainSystem>(scene.SkyCaptain);
+        Assert.Equal(4, sky.Difficulty);
+        Assert.Equal(295, sky.Record!.Id);
         Assert.False(sky.EnableBuildOrderSpawner);
         sky.EnableBuildOrderSpawner = true;
         var drone = Assert.IsType<StrategicDrone>(sky.Drone);
@@ -287,6 +296,10 @@ public class SkyCaptainSceneTests
         // Place the camera anchor at the spawned unit and verify the scene renders real model faces.
         scene.Walker!.X = unit.X; scene.Walker.Y = unit.Y; scene.Walker.Z = unit.Z;
         scene.AttachWalker(scene.Walker);
+        // PR #90 review round 1: pin the controlled caller camera (UseOrbitElevationAndBoomForTests) -
+        // this render inspects the spawned unit's drawn faces through the explicit fixture
+        // LevelCamera, not the production chase eye (same pin as PurchasePathTests).
+        scene.UseOrbitElevationAndBoomForTests = true;
         scene.Render(new LevelCamera(0.0, 20.0, 0x1200));
         Assert.True(scene.BuiltUnitPrimitives > 0, "spawned unit produced no rendered faces");
     }
@@ -353,8 +366,9 @@ public class SkyCaptainSceneTests
         Assert.Equal(2, field.Score.Score[1]);
 
         // Now verify tank spawning from Mode-0 economy (FB0) with organic credits: run a fresh scene
-        // where 15 organic captures fund Mode-0 tank production (F74 < 2, S4C = 4 -> n >= 10).
-        var tankScene = new LevelScene(path);
+        // where 15 organic captures fund Mode-0 tank production (F74 < 2, S4C = 4 -> n >= 10), again at
+        // round word 4.
+        var tankScene = new LevelScene(path) { SessionRoundWord = 4 };
         tankScene.EnableMechMovement();
         tankScene.EnableFiring();
         var tankSky = Assert.IsType<SkyCaptainSystem>(tankScene.SkyCaptain);
@@ -505,5 +519,71 @@ public class SkyCaptainSceneTests
         sys.Economy.FB0 += 1;
         sys.Advance(1, Flat);
         Assert.Single(sys.BuiltUnits);
+    }
+
+    private static (SkyCaptainSystem sys, int[] session) SpawnWithBoundSession(
+        int difficulty, int seed, int priorTanks, int priorHelis, int priorFb0, int priorFb4)
+    {
+        var sys = new SkyCaptainSystem
+        {
+            Difficulty = difficulty,
+            Random = new RetailRandom(seed),
+        };
+        var session = new int[0x40];
+        sys.Economy.BindSessionBank(session);
+        session[RpnsVmState.SessionTanksP2] = priorTanks;
+        session[RpnsVmState.SessionHelisP2] = priorHelis;
+        sys.Economy.FB0 = priorFb0;
+        sys.Economy.FB4 = priorFb4;
+        sys.SpawnFromRecords(new[] { Record(SkyCaptainSystem.SkyCaptainType, 0x00400000, 0, 0x00400000) },
+            (0, 0, 0), Flat);
+        return (sys, session);
+    }
+
+    [Theory]
+    [InlineData(2)] // 4th RetailRandom draw & 3 == 2 -> 9 + 2 - 1 == 10 (exact v == 10)
+    [InlineData(8)] // 4th RetailRandom draw & 3 == 3 -> 9 + 3 - 1 == 11, clamped to v == 10
+    public void SpawnFromRecords_PositiveDifficulty_V10_PreservesBoundSessionHelisAndClearsFb4(int seed)
+    {
+        const int priorHelis = 7;
+        const int priorFb4 = 5;
+        var (sys, session) = SpawnWithBoundSession(
+            difficulty: 1, seed: seed, priorTanks: 3, priorHelis: priorHelis, priorFb0: 4, priorFb4: priorFb4);
+
+        Assert.Equal(10, sys.Economy.F74);
+        Assert.Equal(10, session[RpnsVmState.SessionTanksP2]);
+        Assert.Equal(10, sys.Economy.FB0);
+        Assert.Equal(0, sys.Economy.FB4);
+        Assert.Equal(priorHelis, sys.Economy.F78);
+        Assert.Equal(priorHelis, session[RpnsVmState.SessionHelisP2]);
+    }
+
+    [Fact]
+    public void SpawnFromRecords_PositiveDifficulty_BelowCap_WritesBothHeliCounts()
+    {
+        // seed 1: 4th RetailRandom draw & 3 == 0 -> v = 9 + 0 - 1 = 8 (< 10), 10 - v = 2.
+        var (sys, session) = SpawnWithBoundSession(
+            difficulty: 1, seed: 1, priorTanks: 3, priorHelis: 7, priorFb0: 4, priorFb4: 5);
+
+        Assert.Equal(8, sys.Economy.F74);
+        Assert.Equal(8, session[RpnsVmState.SessionTanksP2]);
+        Assert.Equal(8, sys.Economy.FB0);
+        Assert.Equal(2, sys.Economy.FB4);
+        Assert.Equal(2, sys.Economy.F78);
+        Assert.Equal(2, session[RpnsVmState.SessionHelisP2]);
+    }
+
+    [Fact]
+    public void SpawnFromRecords_ZeroDifficulty_ZerosTankAndHeliCounts()
+    {
+        var (sys, session) = SpawnWithBoundSession(
+            difficulty: 0, seed: 8, priorTanks: 3, priorHelis: 7, priorFb0: 4, priorFb4: 5);
+
+        Assert.Equal(0, sys.Economy.F74);
+        Assert.Equal(0, session[RpnsVmState.SessionTanksP2]);
+        Assert.Equal(0, sys.Economy.FB0);
+        Assert.Equal(0, sys.Economy.FB4);
+        Assert.Equal(0, sys.Economy.F78);
+        Assert.Equal(0, session[RpnsVmState.SessionHelisP2]);
     }
 }

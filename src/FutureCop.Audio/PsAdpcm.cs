@@ -3,14 +3,21 @@ namespace FutureCop.Assets;
 /// <summary>PlayStation SPU ADPCM frames, 16 bytes to 28 signed PCM samples.</summary>
 public static class PsAdpcm
 {
+    public static short[] Decode(ReadOnlySpan<byte> data) => new PsAdpcmState().Decode(data);
+}
+
+/// <summary>SPU predictor history retained between consecutive frame-aligned buffers.</summary>
+public sealed class PsAdpcmState
+{
     private static readonly int[] Coeff1 = { 0, 60, 115, 98, 122 };
     private static readonly int[] Coeff2 = { 0, 0, -52, -55, -60 };
+    private int s1, s2;
 
-    public static short[] Decode(ReadOnlySpan<byte> data)
+    public short[] Decode(ReadOnlySpan<byte> data)
     {
         if (data.Length % 16 != 0) throw new InvalidDataException("ADPCM data is not frame aligned.");
         var output = new short[data.Length / 16 * 28];
-        int s1 = 0, s2 = 0, dst = 0;
+        int dst = 0;
         for (int p = 0; p < data.Length; p += 16)
         {
             int shift = data[p] & 15, filter = data[p] >> 4;

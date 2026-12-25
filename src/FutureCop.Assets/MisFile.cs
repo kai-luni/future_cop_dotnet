@@ -8,7 +8,13 @@ namespace FutureCop.Assets;
 /// record header; this avoids depending on the not-fully-documented record stride.
 /// </summary>
 public readonly record struct ResourceReference(string Type, int Id);
-public readonly record struct PlayerSpawn(int X, int Z, short Heading, sbyte GroundSelector, ushort Health);
+public readonly record struct PlayerSpawn(int X, int Z, short Heading, sbyte GroundSelector, ushort Health)
+{
+    /// <summary>Source +0x1A, copied to entity +0x1A by gInitEntityBase.c:131.</summary>
+    public short ContactDamage { get; init; } = 0;
+    /// <summary>Source +0x14, copied to entity +0x24 by gInitEntityBase.c:133.</summary>
+    public uint Flags { get; init; } = 0;
+}
 public sealed record PlayerActor(int Id, IReadOnlyList<ResourceReference> Resources)
 {
     public PlayerSpawn? Spawn { get; init; }
@@ -26,6 +32,8 @@ public sealed class MisFile
     public IReadOnlyList<int> SectionOffsets { get; }
     public IReadOnlyList<Model> Models { get; }
     public IReadOnlyList<PlayerActor> PlayerActors { get; }
+    /// <summary>Assigned player slots, including gaps between occupied slots.</summary>
+    public IReadOnlyDictionary<int, PlayerActor> PlayerSlots { get; }
 
     private static readonly uint CobjTag = ChunkReader.TagValue("Cobj");
     private static readonly uint CtrlTag = ChunkReader.TagValue("CTRL");
@@ -37,12 +45,13 @@ public sealed class MisFile
         _data = File.ReadAllBytes(path);
         SectionOffsets = ReadSections();
         Models = ReadModels();
-        PlayerActors = ReadPlayerActors();
+        PlayerSlots = ReadPlayerActors();
+        PlayerActors = PlayerSlots.OrderBy(pair => pair.Key).Select(pair => pair.Value).ToArray();
     }
 
-    private IReadOnlyList<PlayerActor> ReadPlayerActors()
+    private IReadOnlyDictionary<int, PlayerActor> ReadPlayerActors()
     {
-        var actors = new List<PlayerActor>();
+        var slots = new SortedDictionary<int, PlayerActor>();
         uint tact = ChunkReader.TagValue("tACT"), lsra = ChunkReader.TagValue("aRSL");
         for (int p = 0; p + 12 <= _data.Length; p += 4)
         {
@@ -69,11 +78,27 @@ public sealed class MisFile
                     BinaryPrimitives.ReadInt32LittleEndian(spawn[0x10..]),
                     BinaryPrimitives.ReadInt16LittleEndian(spawn[0x24..]),
                     unchecked((sbyte)spawn[0x26]),
-                    BinaryPrimitives.ReadUInt16LittleEndian(spawn[0x18..])) };
+                    BinaryPrimitives.ReadUInt16LittleEndian(spawn[0x18..]))
+                {
+                    ContactDamage = BinaryPrimitives.ReadInt16LittleEndian(spawn[0x1A..]),
+                    Flags = BinaryPrimitives.ReadUInt32LittleEndian(spawn[0x14..]),
+                } };
             }
-            actors.Add(actor);
+            // gInitPlayerUnit.c:176-189: prefer the signed byte at spawn +0x27 when free;
+            // -1 or an occupied preference takes the first vacant slot. Missing spawn data
+            // has no preference and remains in archive order.
+            int preferred = length >= 0x30 ? unchecked((sbyte)_data[p + 0x2f]) : -1;
+            if (preferred < -1)
+                throw new InvalidDataException($"Actor {id} has invalid preferred player slot {preferred}");
+            int slot = preferred;
+            if (slot == -1 || slots.ContainsKey(slot))
+            {
+                slot = 0;
+                while (slots.ContainsKey(slot)) slot++;
+            }
+            slots.Add(slot, actor);
         }
-        return actors;
+        return slots;
     }
 
     private IReadOnlyList<int> ReadSections()
@@ -109,11 +134,16 @@ public sealed class MisFile
     /// Reassembles a streamed SHOC/SDAT payload (with FILL read-block skips) starting at
     /// <paramref name="headerStart"/> (24 bytes before the Cobj/Cbmp record tag).
     /// </summary>
-    public static byte[]? ReassembleStreamedPayload(byte[] data, int headerStart, int payloadSize)
+    public static byte[]? ReassembleStreamedPayload(ReadOnlySpan<byte> data, int headerStart, int payloadSize) =>
+        ReassembleStreamedPayload(data, headerStart, payloadSize, 60, false);
+
+    /// <summary>Reassembles a stream with the caller's header and packet-padding rules.</summary>
+    public static byte[]? ReassembleStreamedPayload(ReadOnlySpan<byte> data, int headerStart, int payloadSize,
+        int minimumHeaderLength, bool trimFinalPacket)
     {
-        if (headerStart < 0 || headerStart + 8 > data.Length) return null;
-        int headerLength = BinaryPrimitives.ReadInt32LittleEndian(data.AsSpan(headerStart + 4));
-        if (headerLength < 60 || headerLength > data.Length - headerStart) return null;
+        if (headerStart < 0 || headerStart > data.Length - 8) return null;
+        int headerLength = BinaryPrimitives.ReadInt32LittleEndian(data[(headerStart + 4)..]);
+        if (headerLength < minimumHeaderLength || headerLength > data.Length - headerStart) return null;
         int packet = headerStart + headerLength;
         if (payloadSize < 0 || payloadSize > data.Length) return null;
         var payload = new byte[payloadSize];
@@ -121,23 +151,25 @@ public sealed class MisFile
         uint fillTag = ChunkReader.TagValue("FILL");
         uint shocTag = ChunkReader.TagValue("SHOC");
         uint sdatTag = ChunkReader.TagValue("SDAT");
-        while (copied < payload.Length && packet + 20 <= data.Length)
+        while (copied < payload.Length && packet <= data.Length - 4)
         {
-            uint tag = BinaryPrimitives.ReadUInt32LittleEndian(data.AsSpan(packet));
-            int length = (int)BinaryPrimitives.ReadUInt32LittleEndian(data.AsSpan(packet + 4));
-            if (length < 12 || length > data.Length - packet) return null;
+            uint tag = BinaryPrimitives.ReadUInt32LittleEndian(data[packet..]);
             if (tag == fillTag)
             {
-                // func_8002902C skips the remainder of the read block.
+                // gParseStreamedModuleChunks.c:94-104,188-190: FILL skips the read block.
                 packet = (int)(((long)packet / 0x6000 + 1) * 0x6000);
                 continue;
             }
-            uint subtype = BinaryPrimitives.ReadUInt32LittleEndian(data.AsSpan(packet + 16));
-            if (tag != shocTag || subtype != sdatTag ||
-                length < 20 || length - 20 > payload.Length - copied)
+            if (packet > data.Length - 20) return null;
+            int length = (int)BinaryPrimitives.ReadUInt32LittleEndian(data[(packet + 4)..]);
+            if (length < 12 || length > data.Length - packet) return null;
+            uint subtype = BinaryPrimitives.ReadUInt32LittleEndian(data[(packet + 16)..]);
+            if (tag != shocTag || subtype != sdatTag || length < 20 ||
+                (!trimFinalPacket && length - 20 > payload.Length - copied))
                 return null;
-            Buffer.BlockCopy(data, packet + 20, payload, copied, length - 20);
-            copied += length - 20;
+            int toCopy = Math.Min(length - 20, payload.Length - copied);
+            data.Slice(packet + 20, toCopy).CopyTo(payload.AsSpan(copied));
+            copied += toCopy;
             packet += length;
         }
         return copied == payload.Length ? payload : null;
@@ -233,7 +265,9 @@ public sealed class MisFile
                             BinaryPrimitives.ReadInt16LittleEndian(span.Slice(i + 4))));
                     break;
                 case "3DBB":
-                    // func_80012E48 keeps chunk + 8; func_800518A8 reads records at pointer + 8.
+                    // Relocation keeps chunk +8 (count) and overwrites +12 (stride).
+                    // From +16 the 16-byte records are grouped by part, then by frame.
+                    model.CollisionPartCount = chunk.Index;
                     for (int i = 4; i + 16 <= span.Length; i += 16)
                     {
                         var bound = new short[8];
@@ -254,6 +288,17 @@ public sealed class MisFile
                             BinaryPrimitives.ReadInt32LittleEndian(r.Slice(12))));
                     }
                     break;
+                case "3DAL":
+                    // The header index is the count; the original repeats the first entry unchanged.
+                    if (chunk.Index >= 0 && (chunk.Index == 0 || span.Length >= 8))
+                        model.WaveAnimation = new ModelWaveAnimation(chunk.Index, span.ToArray());
+                    break;
+                case "3DTA":
+                    // func_80012E48:66-73: the chunk header becomes the AnimNode (count = chunk
+                    // index, entries at chunk + 0x0C), src becomes animEnd + src and dst becomes
+                    // triangleList + dst. The frame words live after the entry table.
+                    ReadTextureAnimations(model, span, chunk.Index);
+                    break;
                 case "3DMI":
                     model.MeshTable = new short[span.Length / 2];
                     for (int i = 0; i < model.MeshTable.Length; i++)
@@ -262,6 +307,43 @@ public sealed class MisFile
             }
         }
         return model.Polygons.Count > 0 || model.Header.Length > 0 ? model : null;
+    }
+
+    /// <summary>
+    /// Reads the entries of a 3DTA chunk. Entry layout matches the retail AnimEntry
+    /// (func_800136C8:4-13): max, cur, type, flags, rate (s16), timer (s16), src and dst offsets.
+    /// </summary>
+    private static void ReadTextureAnimations(Model model, ReadOnlySpan<byte> span, int count)
+    {
+        if (count < 0 || count * 16 > span.Length) return;
+        int table = count * 16;
+        for (int i = 0; i < count; i++)
+        {
+            var e = span.Slice(i * 16, 16);
+            int width = (e[3] & 1) != 0 ? 4 : 3;
+            int src = BinaryPrimitives.ReadInt32LittleEndian(e.Slice(8));
+            int dst = BinaryPrimitives.ReadInt32LittleEndian(e.Slice(12));
+            var frames = new ushort[e[0]][];
+            bool complete = true;
+            for (int f = 0; f < e[0] && complete; f++)
+            {
+                var frame = new ushort[width];
+                for (int k = 0; k < width; k++)
+                {
+                    int o = table + src + f * width * 2 + k * 2;
+                    if (src < 0 || o < table || o + 2 > span.Length)
+                    {
+                        complete = false;
+                        break;
+                    }
+                    frame[k] = BinaryPrimitives.ReadUInt16LittleEndian(span.Slice(o));
+                }
+                frames[f] = frame;
+            }
+            if (!complete || dst < 0 || dst >= 0x10000) continue;
+            model.TextureAnimations.Add(new TextureAnimation(e[0], e[2], e[3],
+                BinaryPrimitives.ReadInt16LittleEndian(e.Slice(4)), (ushort)dst, frames));
+        }
     }
 
     private static List<Vertex> ReadVertexList(ReadOnlySpan<byte> span)

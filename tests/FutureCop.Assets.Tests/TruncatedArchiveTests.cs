@@ -65,12 +65,6 @@ public class TruncatedArchiveTests
     [Fact]
     public void TruncatedSectChunkRaisesInvalidData()
     {
-        var grdb = new byte[40];
-        BinaryPrimitives.WriteUInt32LittleEndian(grdb.AsSpan(0), ChunkReader.TagValue("GRDB"));
-        BinaryPrimitives.WriteUInt32LittleEndian(grdb.AsSpan(4), 40);
-        BinaryPrimitives.WriteUInt32LittleEndian(grdb.AsSpan(0x0C + 4), 1);  // width
-        BinaryPrimitives.WriteUInt32LittleEndian(grdb.AsSpan(0x0C + 8), 1);  // height
-
         using var sect = new MemoryStream();
         using (var w = new BinaryWriter(sect, Encoding.UTF8, true))
         {
@@ -81,7 +75,7 @@ public class TruncatedArchiveTests
         using var mission = new MemoryStream();
         using (var w = new BinaryWriter(mission, Encoding.UTF8, true))
         {
-            Resource(w, "Cptc", 1, grdb);
+            Resource(w, "Cptc", 1, Grdb1x1());
             Resource(w, "Ctil", 2, sect.ToArray());
         }
         string path = WriteTemp(mission.ToArray());
@@ -91,6 +85,60 @@ public class TruncatedArchiveTests
             Assert.Contains("truncated", ex.Message);
         }
         finally { File.Delete(path); }
+    }
+
+    /// <summary>
+    /// Transferred SLFX assertions from gParseMapSectionChunks (func_800639D4; cf. leaf_scene_harness.c):
+    /// top nibble 1 sets SlfxFlag = 1 and masks ~0xFC before lookup and store (0x100000FF -> 0x10000003),
+    /// other top nibbles stay unmasked (0x200000FF), and a third word with different raw bits that
+    /// normalizes to 0x10000003 (0x10000007) deduplicates to index 0 with Count = 2.
+    /// LevelMap.FromBytes loads Ctil records in file order (assigning TileSet 0, 1, 0); ScTA relocation is not tested here.
+    /// </summary>
+    [Fact]
+    public void SlfxNormalizesBeforeDeduplicationAcrossFileOrderedSections()
+    {
+        using var mission = new MemoryStream();
+        using (var w = new BinaryWriter(mission, Encoding.UTF8, true))
+        {
+            Resource(w, "Cptc", 1, Grdb1x1());
+            Resource(w, "Ctil", 2, SectWithSlfx(0x100000FFu));
+            Resource(w, "Ctil", 3, SectWithSlfx(0x200000FFu));
+            Resource(w, "Ctil", 4, SectWithSlfx(0x10000007u));
+        }
+
+        var map = LevelMap.FromBytes(mission.ToArray());
+
+        Assert.Equal(2, map.TileDefinitions.Count);
+        Assert.Equal((byte)1, map.TileDefinitions.SlfxFlag);
+        Assert.Equal(0x10000003u, map.TileDefinitions.Value(0));
+        Assert.Equal(0x200000FFu, map.TileDefinitions.Value(1));
+        Assert.Equal((sbyte)0, map.Section(2)!.TileSet);
+        Assert.Equal((sbyte)1, map.Section(3)!.TileSet);
+        Assert.Equal((sbyte)0, map.Section(4)!.TileSet);
+        Assert.Equal(1, map.TileDefinitions.CountAfterSection(2));
+        Assert.Equal(2, map.TileDefinitions.CountAfterSection(3));
+        Assert.Equal(2, map.TileDefinitions.CountAfterSection(4));
+    }
+
+    private static byte[] Grdb1x1()
+    {
+        var grdb = new byte[40];
+        BinaryPrimitives.WriteUInt32LittleEndian(grdb.AsSpan(0), ChunkReader.TagValue("GRDB"));
+        BinaryPrimitives.WriteUInt32LittleEndian(grdb.AsSpan(4), 40);
+        BinaryPrimitives.WriteUInt32LittleEndian(grdb.AsSpan(0x0C + 4), 1);  // width
+        BinaryPrimitives.WriteUInt32LittleEndian(grdb.AsSpan(0x0C + 8), 1);  // height
+        return grdb;
+    }
+
+    private static byte[] SectWithSlfx(uint slfxWord)
+    {
+        using var payload = new MemoryStream();
+        using (var w = new BinaryWriter(payload, Encoding.UTF8, true))
+        {
+            Chunk(w, "Sect", 0, new byte[0x3C0]);               // minimum valid 0x3CC-byte Sect chunk
+            Chunk(w, "SLFX", unchecked((int)slfxWord), Array.Empty<byte>());
+        }
+        return payload.ToArray();
     }
 
     /// <summary>

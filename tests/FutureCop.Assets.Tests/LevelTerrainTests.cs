@@ -132,7 +132,7 @@ public class LevelTerrainTests
             checkedCases++;
         }
         Assert.Equal(lines.Count, checkedCases + directives);
-        Assert.Equal(141, checkedCases);
+        Assert.Equal(156, checkedCases);
     }
 
     [Fact]

@@ -126,7 +126,8 @@ public class WeaponSoundTests
         var mixer = new SoundMixer(bank);
 
         Assert.True(mixer.RefreshWeaponLoop(0x1A));
-        Assert.Equal(1, mixer.ActiveVoiceCount);
+        // The loop voice plus the two reserved D_800A1810 handles (gInitSoundPools.c:97-101).
+        Assert.Equal(3, mixer.ActiveVoiceCount);
         Assert.Equal(1, mixer.ActiveWeaponLoopCount);
         Assert.Equal(SoundMixer.WeaponLoopRefreshTicks, mixer.GetWeaponLoopTicksRemaining(0x1A));
 
@@ -134,7 +135,7 @@ public class WeaponSoundTests
         var buf = new short[16000 * 2];
         mixer.MixInto(buf);
         Assert.True(Rms(buf) > 500, "Looping minigun PCM should remain audible across wrap.");
-        Assert.Equal(1, mixer.ActiveVoiceCount);
+        Assert.Equal(3, mixer.ActiveVoiceCount);
 
         // First StepTicks consumes unk4 grace tick (800462D0.c:192-193), leaving status at 30
         mixer.StepTicks(5);
@@ -156,7 +157,8 @@ public class WeaponSoundTests
         Assert.Equal(2, mixer.ActiveWeaponLoopCount);
         mixer.StepTicks(1);
         Assert.Equal(0, mixer.ActiveWeaponLoopCount);
-        Assert.Equal(0, mixer.ActiveVoiceCount);
+        // Both loop voices expired; only the two reserved handles remain active.
+        Assert.Equal(2, mixer.ActiveVoiceCount);
     }
 
     [RetailFact]
@@ -239,16 +241,26 @@ public class WeaponSoundTests
                 ? level!.RefreshWeaponLoop(ev.SoundId) : level!.PlayEffect(ev.SoundId));
         };
         flow.LevelTicksAdvanced += ticks => level?.StepTicks(ticks);
-        flow.HandleKey(Down); flow.HandleKey(Down); flow.HandleKey(Enter); flow.HandleKey(Enter);
-        flow.HandleKey(Enter); // Activate zone list.
-        flow.HandleKey(Right);
+        // gRunInteractiveScreenLoop (func_80027EE4) runs func_800462D0 every front-end frame before
+        // the menu update, so each key press meets the menu voices decayed by the frames since the
+        // last one (gUpdateSoundVoiceAssignments.c:216-225). Without it the FE 0x47 bank (unk14 = 4)
+        // keeps four move voices at priority 276 and func_80046B04 drops the fifth move sound
+        // (gAllocPrioritySoundVoice.c:70, :80-81). One clamped update (0x12C ticks) per press.
+        void PressMenuKey(uint key)
+        {
+            menu.StepTicks(SoundMixer.MaxVoiceUpdateDeltaTicks);
+            flow.HandleKey(key);
+        }
+        PressMenuKey(Down); PressMenuKey(Down); PressMenuKey(Enter); PressMenuKey(Enter);
+        PressMenuKey(Enter); // Activate zone list.
+        PressMenuKey(Right);
         Assert.Equal(MenuFlow.MenuSoundMove, events[^1]);
-        flow.HandleKey(LeftForSoundTest);
-        flow.HandleKey(Enter); // Open loadout.
-        flow.HandleKey(Down); flow.HandleKey(Right);
+        PressMenuKey(LeftForSoundTest);
+        PressMenuKey(Enter); // Open loadout.
+        PressMenuKey(Down); PressMenuKey(Right);
         Assert.Equal(MenuFlow.MenuSoundMove, events[^1]);
-        flow.HandleKey(116); flow.HandleKey(116); flow.HandleKey(116); // Return to ready.
-        flow.HandleKey(Enter);
+        PressMenuKey(116); PressMenuKey(116); PressMenuKey(116); // Return to ready.
+        PressMenuKey(Enter);
         Assert.Equal(MenuScreen.Scene, flow.Screen);
         flow.HandleKeyRelease(Enter);
         flow.HandleKey(52); // X11 Z: primary weapon.

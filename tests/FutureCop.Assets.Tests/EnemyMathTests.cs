@@ -30,11 +30,31 @@ public sealed class EnemyMathTests
     [Fact]
     public void AddScaled_AliasingAllowed()
     {
-        // 8001ACA4.c: the out pointer may alias a; components are computed one at a time.
+        // 8001ACA4.c:34-69: the out pointer may alias a; components are computed one at a time.
         int[] a = { 5, -6, 7 };
         int[] b = { 1, -2, 3 };
-        EnemyMath.AddScaled(a, b, 5, out var result);
-        Assert.Equal(new[] { 5, -7, 7 }, result);
+        EnemyMath.AddScaled(a, b, 5, a);
+        Assert.Equal(new[] { 5, -7, 7 }, a);
+        Assert.Equal(new[] { 1, -2, 3 }, b);
+    }
+
+    [Fact]
+    public void AddScaled_DestinationAliasAndDistinctOutputMatchLeafOracle()
+    {
+        // leaf_follow_b_harness.c:151-158: mid32(0x10000 * 1) = 1; a == out aliasing.
+        int[] aliased = { 1, 2, 3 };
+        int[] direction = { 0x10000, 0x10000, 0x10000 };
+        EnemyMath.AddScaled(aliased, direction, 1, aliased);
+        Assert.Equal(new[] { 2, 3, 4 }, aliased);
+        Assert.Equal(new[] { 0x10000, 0x10000, 0x10000 }, direction);
+
+        // Distinct-output control: base and direction remain untouched.
+        int[] distinctBase = { 1, 2, 3 };
+        int[] distinctOut = { -1, -1, -1 };
+        EnemyMath.AddScaled(distinctBase, direction, 1, distinctOut);
+        Assert.Equal(new[] { 1, 2, 3 }, distinctBase);
+        Assert.Equal(new[] { 2, 3, 4 }, distinctOut);
+        Assert.Equal(new[] { 0x10000, 0x10000, 0x10000 }, direction);
     }
 
 
@@ -76,9 +96,32 @@ public sealed class EnemyMathTests
     [InlineData(new[] { 0x10000, 0, 0 }, 0x10000)]
     [InlineData(new[] { 0x10000, 0x10000, 0x10000 }, 0x18000)]
     [InlineData(new[] { -0x400, 0x200, 0x80 }, 0x4A0)]
+    [InlineData(new[] { 12, -20, 100 }, 108)]
+    [InlineData(new[] { 1, 2, 3 }, 3)]
     public void ApproxVectorLength_MatchesSortAndQuarter(int[] v, int expected)
     {
         Assert.Equal(expected, EnemyMath.ApproxVectorLength(v));
+    }
+
+    [Fact]
+    public void ApproxVectorLength_MinimumWordWrapsLikeTheMipsNegu()
+    {
+        // gApproxVectorLength.c:37-48 negates with `if (a < 0) a = -a`, which the retail
+        // listing asm/us/main.s:12098-12110 lowers to negu: negu(0x80000000) wraps back to
+        // 0x80000000 instead of throwing like Math.Abs(int). The signed slt swaps
+        // (main.s:12112-12131) then sort the wrapped word below zero, addu wraps b + c and
+        // sra is arithmetic (main.s:12132-12133), so each axis permutation returns
+        // 0 + (int.MinValue >> 2) = -536870912 and leaves the input untouched. Checked
+        // against the unchanged decomp unit under qemu-mipsel (tests/host toolchain) and
+        // the same C compiled with -fwrapv.
+        foreach (int axis in new[] { 0, 1, 2 })
+        {
+            int[] v = new int[3];
+            v[axis] = int.MinValue;
+            int[] before = (int[])v.Clone();
+            Assert.Equal(-536870912, EnemyMath.ApproxVectorLength(v));
+            Assert.Equal(before, v);
+        }
     }
 
 

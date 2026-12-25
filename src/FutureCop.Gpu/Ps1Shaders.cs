@@ -20,8 +20,9 @@ namespace FutureCop.Gpu;
 public static class Ps1Shaders
 {
     public const string Vertex = @"attribute vec2 aPosition;   // PS1 screen pixels, origin top-left
-attribute vec2 aTexCoord;   // page-local texel coordinates 0..255
+attribute vec2 aTexCoord;   // texel coordinates: page-local 0..255 plus the page's atlas offset
 attribute vec3 aColor;      // modulation colour 0..255
+attribute float aMode;      // Ps1AlphaMode, constant across a triangle
 
 uniform vec4 uScreen;       // 320.0, 240.0, 0.0, 0.0
 
@@ -29,6 +30,7 @@ uniform vec4 uScreen;       // 320.0, 240.0, 0.0, 0.0
 // shader mirrors the qualifier (see the note there).
 varying highp vec2 vTexCoord;
 varying highp vec3 vColor;
+varying highp float vMode;
 
 void main()
 {
@@ -42,6 +44,7 @@ void main()
     gl_Position = vec4(ndc, 0.0, 1.0);
     vTexCoord = aTexCoord;
     vColor = aColor;
+    vMode = aMode;
 }
 ";
 
@@ -56,58 +59,94 @@ precision mediump float;
 #endif
 
 uniform sampler2D uTexture;
-uniform float uAlphaMode;   // 0 = single pass, 1 = semi pass, 2 = opaque pass, 3 = backdrop
-uniform float uColorScale;  // 1.0 normally, 0.25 for ABR3 (quarter addition)
+uniform vec4 uTexScale;     // xy: 1 / texture size in texels (page atlas, single page or offscreen frame)
 uniform vec4 uBackdrop;     // frame background, written by the backdrop quad
 
 varying FC_VARYING vec2 vTexCoord;
 varying FC_VARYING vec3 vColor;
+varying FC_VARYING float vMode;
+
+// Output for the blend state result = src.rgb + dst * (1 - src.a) (see Ps1AlphaMode): the
+// semi-transparent colour is pre-scaled by its ABR. ABR 0 averages (fg/2, alpha 0.5), ABR 1 adds
+// (fg, alpha 0), ABR 3 adds a quarter (fg/4, alpha 0). ABR 2 is drawn under the reverse-subtract
+// state, which takes fg as is.
+vec4 semiColor(vec3 fg, float abr)
+{
+    if (abr < 0.5) return vec4(fg * 0.5, 0.5);
+    if (abr > 2.5) return vec4(fg * 0.25, 0.0);
+    return vec4(fg, 0.0);
+}
 
 void main()
 {
-    // GLView owns its framebuffer and clears it itself, so a frame without geometry keeps showing
-    // whatever was in the window. The backdrop quad therefore paints the whole screen with a
-    // colour that arrives as a vec4 uniform - glClearColor cannot be used because float
-    // parameters do not survive the softfp/hardfp boundary on the device.
-    if (uAlphaMode > 3.5)
+    float mode = floor(vMode + 0.5);
+
+    if (mode > 12.5)
     {
-        // Untextured model polygon: the CPU path (LevelScene.FlatFace) fills the triangle with one
-        // colour, so the shader writes the interpolated vertex colour and samples nothing.
-        gl_FragColor = vec4(vColor * (1.0 / 255.0), 1.0);
+        // Overlay layer: premultiplied colour and coverage, one texel per PS1 pixel, top row first.
+        gl_FragColor = texture2D(uTexture, vTexCoord * uTexScale.xy);
         return;
     }
 
-    if (uAlphaMode > 2.5)
+    if (mode > 11.5)
     {
+        // Present: the offscreen PS1-resolution frame, one source pixel per block of window pixels.
+        gl_FragColor = vec4(texture2D(uTexture, vTexCoord * uTexScale.xy).rgb, 1.0);
+        return;
+    }
+
+    if (mode > 10.5)
+    {
+        // GLView owns its framebuffer and clears it itself, so a frame without geometry keeps
+        // showing whatever was in the window. The backdrop quad therefore paints the whole screen
+        // with a colour that arrives as a vec4 uniform - glClearColor cannot be used because float
+        // parameters do not survive the softfp/hardfp boundary on the device.
         gl_FragColor = uBackdrop;
+        return;
+    }
+
+    if (mode > 5.5)
+    {
+        // Untextured polygon: the CPU path (LevelScene.FlatFace / DrawPointTile) fills the triangle
+        // with the vertex colour and samples nothing, so nothing is discarded either.
+        vec3 flatColor = vColor * (1.0 / 255.0);
+        if (mode < 6.5) gl_FragColor = vec4(flatColor, 1.0);
+        else gl_FragColor = semiColor(flatColor, mode - 7.0);
         return;
     }
 
     // PS1 texel coordinates are integers that name texel centres, so shift by half a texel before
     // normalising: this makes the sampler pick round(u,v) like LevelScene.Tri does, not floor(u,v).
-    vec4 texel = texture2D(uTexture, (vTexCoord + vec2(0.5, 0.5)) * (1.0 / 256.0));
+    vec4 texel = texture2D(uTexture, (vTexCoord + vec2(0.5, 0.5)) * uTexScale.xy);
 
     // alpha 0 = texel 0x0000 (transparent), 0.5 = STP bit set, 1.0 = opaque.
-    if (uAlphaMode < 0.5)
-    {
-        if (texel.a < 0.25) discard;                      // single pass: drop 0x0000 only
-    }
-    else if (uAlphaMode < 1.5)
-    {
-        if (texel.a < 0.25 || texel.a > 0.75) discard;     // semi pass: STP texels only
-    }
-    else
-    {
-        if (texel.a < 0.75) discard;                      // opaque pass: non-STP texels only
-    }
+    if (texel.a < 0.25) discard;
+    bool stp = texel.a < 0.75;
 
     // PS1 modulation: texel * (colour / 128). The colour range is 0..255, so the factor reaches 2.0
     // and must NOT be clamped - LevelScene.Tri computes min(255, texel * cm / 128), i.e. it
     // saturates the result. Clamping the factor here would cap every bright texel at its raw value.
-    vec3 modulate = vColor * (1.0 / 128.0);
-    // ABR3 quarters the saturated foreground colour before adding it to the background.
-    vec3 rgb = min(texel.rgb * modulate, vec3(1.0));
-    gl_FragColor = vec4(rgb * uColorScale, texel.a);
+    vec3 rgb = min(texel.rgb * (vColor * (1.0 / 128.0)), vec3(1.0));
+
+    if (mode > 4.5)
+    {
+        if (stp) discard;                                // ABR 2 second pass: non-STP texels only
+        gl_FragColor = vec4(rgb, 1.0);
+        return;
+    }
+    if (mode > 2.5 && mode < 3.5)
+    {
+        if (!stp) discard;                               // ABR 2 first pass: STP texels only
+        gl_FragColor = vec4(rgb, 0.0);
+        return;
+    }
+    // A primitive without the semi flag draws every non-transparent texel opaque, STP or not.
+    if (mode < 0.5 || !stp)
+    {
+        gl_FragColor = vec4(rgb, 1.0);
+        return;
+    }
+    gl_FragColor = semiColor(rgb, mode - 1.0);
 }
 ";
 }

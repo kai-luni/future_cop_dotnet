@@ -5,6 +5,7 @@ public static class PrecinctAssaultMenus
 {
     public const uint MainMenu = 0x800A3808;          // D_800A3808 gMenuDescriptor
     public const uint PlayerSetup = 0x800A37A8;       // D_800A37A8
+    public const uint PlayerSetup2P = 0x800A37D8;     // D_800A37D8
     public const uint BriefingSkip = 0x800A3688;      // D_800A3688, bypassed by func_8007B004
     public const uint Hub1P = 0x800A38C8;             // D_800A38C8, pushed by func_8007A5F0 (1P split)
     public const uint Hub2PSplit = 0x800A3898;        // D_800A3898, pushed by func_8007A5F0 (2P menu)
@@ -12,6 +13,7 @@ public static class PrecinctAssaultMenus
     public const uint LevelSelect = 0x800A3838;       // D_800A3838 gScreenDescriptor
     public const uint Loadout1P = 0x800A3628;         // D_800A3628
     public const uint Loadout2P = 0x800A3658;         // D_800A3658
+    public const uint AudioOptions = 0x800A3778;       // D_800A3778 gAudioOptionsMenuDescriptor
 }
 
 /// <summary>The 0xF4-byte session block behind gGameSession (D_8009FA94); only proven fields.</summary>
@@ -49,6 +51,12 @@ public sealed class PrecinctAssaultLoadoutColumn
 /// </summary>
 public sealed class PrecinctAssaultFrontEnd
 {
+    public PrecinctAssaultFrontEnd()
+    {
+        Panels = new FrontEndPanelService(this);
+        Panels.RefreshUnlocks = UpdateMainMenuUnlocks;
+    }
+    public FrontEndPanelService Panels { get; }
     public PrecinctAssaultSession Session { get; } = new();
 
     public byte FrontEndListFlag;        // D_8009F3C0 unlock-all cheat
@@ -64,22 +72,43 @@ public sealed class PrecinctAssaultFrontEnd
     public byte PrecinctProgress;        // D_8009F459
     public int SelectLock;               // D_800A35CC
     public byte BriefingShown;           // D_8009F3E6 gLayoutPointerFlagA
+    public byte CrimeWarRulesShown;      // D_8009F3E7 gLayoutPointerFlagB
     public int DeferredTransition;       // D_8009F8C8
     public string? PendingMovie;         // D_8009F8C4
     public int PlayerSelection;          // D_8009F8F0
     public int PlayerSelection2;         // D_8009F8F4
     public int[] Ready = new int[2];     // D_8009F8E0 / D_8009F8E4
     public int ActivePlayer;             // D_8009F8B8
-    public sbyte[] MenuDepth = new sbyte[2]; // D_8009F8C0 / D_8009F8C1
+    public sbyte[] MenuDepth = new sbyte[2]; // D_8009F8C0 / D_8009F8C1 (also the per-player name-edit flag, gHandleNameEntryGrid.c:95-100)
     public sbyte SelectedRow;            // D_8009F87E
     public sbyte LineCount;              // D_8009F87F
     public byte UiHold;                  // D_8009F8BD
+    /// <summary>
+    /// D_800A6FE0: the front-end name table, nine bytes per player (eight characters plus the NUL
+    /// gDecodeGlyphsToName writes at dst[len]). The field starts on the executable defaults
+    /// D_8009F474/D_8009F47C (asm/us/main.s:167457-167465 holds "Play 1"/"Play 2"); boot replaces
+    /// them with the text ids 0xC8/0xD2 when those resolve (gSetupTitleScreenPlayerNames.c:53-64).
+    /// The loadout screen draws the slots (gDrawLoadoutScreen.c:79-81,108).
+    /// </summary>
+    public byte[] PlayerNameTable { get; } = BootNameTable();
+    /// <summary>D_800A3928: the eight glyph cells per player the name edit session encodes into and
+    /// decodes from (gHandleNameEntryGrid.c:97,102).</summary>
+    public byte[] NameEntryCells { get; } = new byte[2 * NameEntryGlyphs.CellCount];
+    /// <summary>D_8009F8F8: the glyph cursor word per player, zeroed when a session opens
+    /// (gHandleNameEntryGrid.c:101).</summary>
+    public int[] NameEntryCursor { get; } = new int[2];
     public string ModuleName = PrecinctAssaultData.InitialModuleName; // D_8009B300
     public string? PendingModule;        // D_8009F3EC
     public byte LoadScreen = PrecinctAssaultData.InitialLoadScreen;  // D_8009F3F0
     public byte ReturnMode;              // D_8009F45A (1 Crime War, 2 Precinct Assault)
     public byte RowClear;                // D_8009FA10
     public int ScreenState;              // D_8009FA00 (5 = leave the front end, start the level)
+    /// <summary>
+    /// D_8009F9A8: the mirror of the state block's unk10 that gGameMain refreshes every frame
+    /// (gGameMain.c:150). It is 0 once the front end is interactive again, which is the value
+    /// gResumeFrontEndForReturnMode.c:67 requires before it grows the progress window.
+    /// </summary>
+    public int PendingScreenState;
     /// <summary>D_8009F924/926/928: loadout row index [column, player].</summary>
     public sbyte[,] LoadoutSelection = new sbyte[3, 2];
     public PrecinctAssaultLoadoutColumn[] LoadoutTable = PrecinctAssaultData.InitialLoadoutTable
@@ -97,6 +126,12 @@ public sealed class PrecinctAssaultFrontEnd
     public Dictionary<uint, byte> MenuBytes { get; } = new();
     /// <summary>Descriptor +0x24 parent links keyed by descriptor address.</summary>
     public Dictionary<uint, uint> MenuParent { get; } = new();
+    /// <summary>Descriptor +0x10 enter callbacks keyed by descriptor address (gSetupFrontEndMenus.c unk10 stores).</summary>
+    public Dictionary<uint, Action> MenuEnterCallbacks { get; } = new();
+    /// <summary>Descriptor +0x14 exit callbacks keyed by descriptor address (gPopMenuPanel.c:44-46).</summary>
+    public Dictionary<uint, Action> MenuExitCallbacks { get; } = new();
+    /// <summary>Descriptors whose +0x10 is gEnterGameHubMenuCallback (D_8007B3F4); gActivateMenuPanel.c:78-80 re-runs it.</summary>
+    public HashSet<uint> HubEnterDescriptors { get; } = new();
 
     // Events recorded instead of calling UI/sound code.
     public List<uint> PushedMenus { get; } = new();          // func_80078650(menu, 1)
@@ -111,6 +146,17 @@ public sealed class PrecinctAssaultFrontEnd
     public MissionRecord SelectedRecord =>
         PrecinctAssaultData.MissionRecords[PrecinctAssaultData.MissionList(ListTable)[SelectedMission]];
     private int SelectedRecordIndex => SelectedRecord.Index;
+
+    /// <summary>
+    /// gCrimeWarProgress[gMissionListMode]: D_8009F458 is an array the list draw
+    /// (gDrawProfileSlotList.c:157,190) and func_800782EC (:70-75) index with D_8009F889, so mode 0
+    /// (Crime War) uses D_8009F458 and mode 1 (Precinct Assault) its neighbour D_8009F459.
+    /// </summary>
+    public byte ListProgress
+    {
+        get => ListMode == 0 ? CrimeWarProgress : PrecinctProgress;
+        set { if (ListMode == 0) CrimeWarProgress = value; else PrecinctProgress = value; }
+    }
 
     /// <summary>func_800776B8 gSetupCrimeWarMissionList.</summary>
     public void SetupCrimeWarMissionList()
@@ -136,12 +182,83 @@ public sealed class PrecinctAssaultFrontEnd
         ListCount = (byte)(UnlockFlag + 4);
     }
 
+    /// <summary>Latched unlock state used by gUpdateMainMenuUnlocks.c:48-61.</summary>
+    public byte PausedMenuFlag, LockedMenuFlag;
+    public MainMenu MainMenu { get; } = new();
+
+    // gUpdateMainMenuUnlocks.c:46-62: once enabled, the two entries stay enabled.
+    public void UpdateMainMenuUnlocks()
+    {
+        if (FrontEndListFlag != 0 || PausedMenuFlag != 0 || CrimeWarProgress == 8)
+        {
+            PausedMenuFlag = 1;
+            MainMenu.Enable(2);
+        }
+        if (FrontEndListFlag != 0 || LockedMenuFlag != 0 ||
+            PrecinctAssaultData.PrecinctAssaultMissionList.All(index => RecordState[index] == 10))
+        {
+            LockedMenuFlag = 1;
+            MainMenu.Enable(5);
+        }
+    }
+
     /// <summary>func_80077FFC gUpdatePrecinctUnlockFlag: the fifth map unlocks when the first four are state 10.</summary>
     public void UpdatePrecinctUnlockFlag()
     {
         var l = PrecinctAssaultData.PrecinctAssaultMissionList;
         UnlockFlag = (byte)(RecordState[l[0]] == 10 && RecordState[l[1]] == RecordState[l[0]]
             && RecordState[l[2]] == RecordState[l[1]] && RecordState[l[3]] == RecordState[l[2]] ? 1 : 0);
+    }
+
+    /// <summary>
+    /// func_800782EC gResumeFrontEndForReturnMode (gResumeFrontEndForReturnMode.c:50-110).
+    /// Retail runs it from gSetupFrontEndMenus.c:276 when the front end is set up again, i.e. after a
+    /// mission was left: D_8009F45A == 1 is the Crime War return mode gFinalizeMissionLoadout writes for
+    /// +0x5C == 0 (gFinalizeMissionLoadout.c:70-75). While D_8009F9A8 is 0 (:67) and the cursor stands on
+    /// the row the progress counter has reached (:70), the counter of the active list mode advances and
+    /// the window grows by one row unless that exhausts the list (:71-75). A moved counter raises
+    /// D_8009FA10 (:78-81), the flag that makes the hub clear the row. Both mode 1 and mode 2 end in
+    /// gRouteFrontEndModeMenu (:82,:109); the mode-2 record scan (:84-103) is not ported (no host path
+    /// writes those records), and modes 3/0 activate the title descriptor D_800A38F8 (:106-108), which
+    /// the host does not port because it boots past the title screen.
+    /// </summary>
+    public void ResumeFrontEndForReturnMode()
+    {
+        switch (ReturnMode)
+        {
+            case 1:
+                if (PendingScreenState == 0)
+                {
+                    if (SelectedMission == (sbyte)ListProgress && SelectedMission < (sbyte)ListCount)
+                    {
+                        ListProgress = (byte)(ListProgress + 1);
+                        if ((sbyte)ListProgress < (sbyte)ListCount)
+                        {
+                            SelectedMission++;
+                            ListMax++;
+                        }
+                    }
+                }
+                if (SavedCrimeWarProgress != CrimeWarProgress) RowClear = 1;
+                Panels.RouteMode();
+                break;
+            case 2:
+                Panels.RouteMode();
+                break;
+        }
+    }
+
+    /// <summary>func_8007B3F4 gEnterGameHubMenu (gEnterGameHubMenu.c:46-55), the +0x10 enter callback
+    /// of the three hub descriptors: reparent the active descriptor to the main menu D_800A3808 and,
+    /// when D_8009FA10 is set with a non-split or one-player session, re-select from item 3. The
+    /// descriptor byte 0 writes model the gSelectEnabledMenuItem results the host reads as its hub
+    /// row (the default focus pass leaves item 0, the gated re-selection item 3).</summary>
+    public void EnterGameHubMenu()
+    {
+        MenuParent[ActiveMenu] = PrecinctAssaultMenus.MainMenu;
+        SetMenuByte(ActiveMenu, 0);
+        if (RowClear != 0 && (Session.Split == 0 || Session.Players == 1))
+            SetMenuByte(ActiveMenu, 3);
     }
 
     /// <summary>func_8007A4CC gSelectPrecinctAssault1P (main-menu entry 3).</summary>
@@ -167,6 +284,25 @@ public sealed class PrecinctAssaultFrontEnd
         SetupPrecinctAssaultMissionList();
         QueueBriefing();
         SetMenuByte(0x800A368B, 5);
+    }
+
+    /// <summary>D_80012088 (gCwRulesMovieName), queued once by <see cref="SelectCrimeWar2P"/>.</summary>
+    public const string CrimeWarRulesMovieName = "cwrules.wve";
+
+    /// <summary>func_8007A450 gSelectCrimeWar2P (main-menu entry 1): two players, non-split Crime
+    /// War, transition 4 and the one-shot rules movie. Leaves state unchanged for other selectors.</summary>
+    public void SelectCrimeWar2P(int action)
+    {
+        if (action != 3) return;
+        SavedCrimeWarProgress = 0;
+        Session.Players = 2; Session.Split = 0;
+        SetMenuByte(0x800A377D, 0);   // gAudioOptionsMenuMode
+        SetMenuByte(0x800A386D, 0);   // gCrimeWarHubMenuInputMode
+        CrimeWarProgress = 0;
+        SetupCrimeWarMissionList();
+        DeferredTransition = 4;
+        PendingMovie = null;
+        if (CrimeWarRulesShown == 0) { CrimeWarRulesShown = 1; PendingMovie = CrimeWarRulesMovieName; }
     }
 
     private void QueueBriefing()
@@ -225,6 +361,122 @@ public sealed class PrecinctAssaultFrontEnd
         if (Ready[player] != 0)
         {
             if (player == 1) p2 = 110; else p1 = 110;
+        }
+    }
+
+    /// <summary>D_8009F474/D_8009F47C: the executable default player names copied when the text
+    /// ids 0xC8/0xD2 do not resolve (asm/us/main.s:167457-167465 holds "Play 1"/"Play 2").</summary>
+    public const string DefaultPlayer1Name = "Play 1";
+    public const string DefaultPlayer2Name = "Play 2";
+
+    private static byte[] BootNameTable()
+    {
+        var table = new byte[18];
+        CopyName(table, 0, DefaultPlayer1Name);
+        CopyName(table, 1, DefaultPlayer2Name);
+        return table;
+    }
+
+    /// <summary>gBiosStrcpy into one nine-byte slot: the bytes plus the NUL; the rest of the slot
+    /// keeps its previous content (zero in the boot image).</summary>
+    private static void CopyName(byte[] table, int player, string name)
+    {
+        int slot = player * 9;
+        for (int i = 0; i < name.Length; i++) table[slot + i] = (byte)name[i];
+        table[slot + name.Length] = 0;
+    }
+
+    /// <summary>func_8007799C gSetupTitleScreenPlayerNames (gSetupTitleScreenPlayerNames.c:53-64):
+    /// resolves the text ids 0xC8/0xD2 into the two name-table slots when the string exists and
+    /// is shorter than nine bytes, otherwise copies the executable defaults. <paramref name="lookup"/>
+    /// is gLookupTextString (func_80089914); null means it returned 0, so both names take the
+    /// defaults (:57,:64).</summary>
+    public void SetupTitleScreenPlayerNames(Func<ushort, string?>? lookup)
+    {
+        for (int player = 0; player < 2; player++)
+        {
+            string? text = lookup?.Invoke((ushort)(player == 0 ? 0xC8 : 0xD2));
+            CopyName(PlayerNameTable, player,
+                text is { Length: < 9 } ? text : player == 0 ? DefaultPlayer1Name : DefaultPlayer2Name);
+        }
+    }
+
+    /// <summary>The committed name of one player: the C string in its nine-byte D_800A6FE0 slot
+    /// (gDecodeGlyphsToName writes the characters and the NUL at dst[len], gDecodeGlyphsToName.c:34-46;
+    /// boot strcpy writes its own NUL). This is the string gDrawLoadoutScreen.c:79-81,108 draws.</summary>
+    public string PlayerName(int player)
+    {
+        var slot = PlayerNameTable.AsSpan(player * 9, 9);
+        int len = slot.IndexOf((byte)0);
+        if (len < 0) len = slot.Length;
+        Span<char> chars = stackalloc char[len];
+        for (int i = 0; i < len; i++) chars[i] = (char)slot[i];
+        return new string(chars);
+    }
+
+    /// <summary>func_8007ABBC gHandleNameEntryGrid, state actions (gHandleNameEntryGrid.c:94-151);
+    /// the draw (action 0, :153-206) reads NameEntryCells/NameEntryCursor/MenuDepth. The player
+    /// index is D_8009F8B8 and every field is per player: the edit flag is MenuDepth[player]
+    /// (D_8009F8C0), the cursor NameEntryCursor[player] (D_8009F8F8), the cells NameEntryCells
+    /// (D_800A3928 + player * 8) and the name PlayerNameTable (D_800A6FE0 + player * 9). Actions:
+    /// 3 toggles the edit session, 4/5 step the glyph under the cursor, 1/2 move the cursor;
+    /// 4/5/1/2 are gated on the edit flag being set.</summary>
+    public void HandleNameEntryGrid(int action, int player)
+    {
+        switch (action)
+        {
+            case 3: // accept: toggle the edit session (:94-103)
+                if (MenuDepth[player] != 0)
+                {
+                    // Leaving decodes the cells back into the name table and clears the flag (:97-98).
+                    NameEntryGlyphs.Decode(PlayerNameTable.AsSpan(player * 9, 9),
+                        NameEntryCells.AsSpan(player * NameEntryGlyphs.CellCount, NameEntryGlyphs.CellCount),
+                        NameEntryGlyphs.CellCount, NameEntryGlyphs.Alphabet);
+                    MenuDepth[player] = 0;
+                }
+                else
+                {
+                    MenuDepth[player] = 1;                 // :100
+                    NameEntryCursor[player] = 0;           // :101
+                    NameEntryGlyphs.Encode(PlayerNameTable.AsSpan(player * 9, 9),
+                        NameEntryCells.AsSpan(player * NameEntryGlyphs.CellCount, NameEntryGlyphs.CellCount),
+                        NameEntryGlyphs.Alphabet);         // :102
+                }
+                break;
+            case 4: // up: step the glyph down, wrapping 0 to D_8009F87C - 1 (:106-118)
+                if (MenuDepth[player] != 0)
+                {
+                    Sounds.Add(0x46);                      // :109
+                    ref byte down = ref NameEntryCells[player * NameEntryGlyphs.CellCount + NameEntryCursor[player]];
+                    if (down != 0) down--;
+                    else down = (byte)(NameEntryGlyphs.Alphabet.Length - 1);
+                }
+                break;
+            case 5: // down: step the glyph up, wrapping D_8009F87C to 0 (:120-131)
+                if (MenuDepth[player] != 0)
+                {
+                    Sounds.Add(0x46);                      // :123
+                    ref byte up = ref NameEntryCells[player * NameEntryGlyphs.CellCount + NameEntryCursor[player]];
+                    up++;
+                    if (up >= NameEntryGlyphs.Alphabet.Length) up = 0;
+                }
+                break;
+            case 1: // right: move the cursor right, wrapping 8 to 0 (:133-141)
+                if (MenuDepth[player] != 0)
+                {
+                    NameEntryCursor[player]++;
+                    if (NameEntryCursor[player] >= NameEntryGlyphs.CellCount) NameEntryCursor[player] = 0;
+                    Sounds.Add(0x47);                      // :140
+                }
+                break;
+            case 2: // left: move the cursor left, wrapping below 0 to 7 (:143-151)
+                if (MenuDepth[player] != 0)
+                {
+                    NameEntryCursor[player]--;
+                    if (NameEntryCursor[player] < 0) NameEntryCursor[player] = NameEntryGlyphs.CellCount - 1;
+                    Sounds.Add(0x47);                      // :150
+                }
+                break;
         }
     }
 
@@ -406,5 +658,9 @@ public sealed class PrecinctAssaultFrontEnd
         ScreenState = 5;
     }
 
-    private void Push(uint menu) => PushedMenus.Add(menu);
+    private void Push(uint menu)
+    {
+        PushedMenus.Add(menu);
+        Panels.Activate(menu, true);
+    }
 }

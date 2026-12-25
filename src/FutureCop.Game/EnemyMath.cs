@@ -1,3 +1,5 @@
+using FutureCop.Game.Mech;
+
 namespace FutureCop.Game;
 
 /// <summary>Vector math units of the Precinct Assault enemy chain (ports of the retail
@@ -10,15 +12,18 @@ public static class EnemyMath
     /// taking the middle 32 bits of the 64-bit product per component
     /// (src/game/8001ACA4.c:34-69). The out array may alias a.
     /// </summary>
+    public static void AddScaled(int[] a, int[] b, int scale, int[] result)
+    {
+        for (int i = 0; i < 3; i++)
+            result[i] = unchecked(a[i] + MechMath.Fmul(b[i], scale));
+    }
+
+    /// <summary>Allocating overload of <see cref="AddScaled(int[], int[], int, int[])"/>.</summary>
     public static void AddScaled(int[] a, int[] b, int scale, out int[] result)
     {
         result = new int[3];
-        for (int i = 0; i < 3; i++)
-            result[i] = unchecked(a[i] + FmulMiddle32(b[i], scale));
+        AddScaled(a, b, scale, result);
     }
-
-    /// <summary>The (hi &lt;&lt; 16) | (lo &gt;&gt; 16) idiom of a signed mult: bits 16..47 of the product.</summary>
-    private static int FmulMiddle32(int a, int b) => unchecked((int)(((long)a * b) >> 16));
 
     /// <summary>
     /// func_8001AB78 gVectorScaleInPlace: multiplies the three components by the
@@ -28,7 +33,7 @@ public static class EnemyMath
     public static void ScaleInPlace(int scale, int[] v)
     {
         for (int i = 0; i < 3; i++)
-            v[i] = FmulMiddle32(v[i], scale);
+            v[i] = MechMath.Fmul(v[i], scale);
     }
 
     /// <summary>
@@ -50,16 +55,23 @@ public static class EnemyMath
 
     /// <summary>
     /// func_80019F54 gApproxVectorLength: max + (mid + min) / 4 of the absolute
-    /// components (src/game/80019F54.c:44-71).
+    /// components (src/game/utilities/gApproxVectorLength.c:31-61).
     /// </summary>
     public static int ApproxVectorLength(int[] v)
     {
-        int a = Math.Abs(v[0]);
-        int b = Math.Abs(v[1]);
-        int c = Math.Abs(v[2]);
-        // Two conditional swaps sort a >= b >= c (signed negation is used ibid.).
+        // gApproxVectorLength.c:37-48 negates with `if (x < 0) x = -x`; the retail listing
+        // asm/us/main.s:12103-12115 lowers that to negu, which wraps int.MinValue back to
+        // int.MinValue instead of throwing like Math.Abs(int).
+        int a = v[0];
+        if (a < 0) a = unchecked(-a);
+        int b = v[1];
+        if (b < 0) b = unchecked(-b);
+        int c = v[2];
+        if (c < 0) c = unchecked(-c);
+        // Two conditional swaps sort a >= b >= c with the signed slt of main.s:12114-12122.
         if (a < b) (a, b) = (b, a);
         if (a < c) (a, c) = (c, a);
+        // addu wraps the sum and sra is the arithmetic shift (main.s:12130-12133).
         return unchecked(a + ((b + c) >> 2));
     }
 

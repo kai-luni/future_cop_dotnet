@@ -22,7 +22,7 @@
 //   FC_VIEW_STATIC=1       force the rigid single-list path
 //   FC_VIEW_FRAME=<n>      animation frame of the scripted/bone path (default 0)
 //   FC_VIEW_TEXTURED=1     render textured polygons (or pass 'textured' / '--textured' on CLI)
-//   FC_VIEW_SHOT_SLOW=<n> slow motion of the shot flight (default 300, 1 = retail)
+//   FC_VIEW_SHOT_SLOW=<n> slow motion of the shot flight (default 1 = retail)
 //   FC_VIEW_SHOT_AIM=<deg> divergence of a shot from straight ahead (default 15)
 //   FC_VIEW_SHOT_SCALE=<f> draw scale of the projectile model (default 1.5)
 //   FC_VIEW_SHOTS=<n>      fire <n> projectiles for a still capture
@@ -58,7 +58,7 @@ var options = new ViewerOptions(
     BoneFrame: EnvInt("FC_VIEW_FRAME", 0),
     ForceStatic: Environment.GetEnvironmentVariable("FC_VIEW_STATIC") == "1",
     Textured: texturedFlag || Environment.GetEnvironmentVariable("FC_VIEW_TEXTURED") == "1",
-    ShotSlowMotion: EnvDouble("FC_VIEW_SHOT_SLOW", 300.0),
+    ShotSlowMotion: EnvDouble("FC_VIEW_SHOT_SLOW", 1.0),
     ShotAimDegrees: EnvDouble("FC_VIEW_SHOT_AIM", 15.0),
     ShotScale: EnvDouble("FC_VIEW_SHOT_SCALE", 1.5),
     CameraElevation: EnvDouble("FC_VIEW_CAM_ELEV", 45.0),

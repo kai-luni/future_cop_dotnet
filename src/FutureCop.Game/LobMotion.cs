@@ -66,7 +66,9 @@ public static class LobMotion
     /// func_8005E624:79-196. Writes the launch vector into <paramref name="out"/>
     /// (<c>x</c>, <c>y</c>, <c>z</c> in 16.16) and touches nothing else.
     /// </summary>
-    /// <param name="angle">Descriptor word def + 0x12; the magnitude becomes <c>angle * 300</c>.</param>
+    /// <param name="angle">Registry word def + 0x12 (already divided by 300 at load, see
+    /// <see cref="FutureCop.Assets.ShotDefinition.SpeedWord"/>), passed as <c>&lt;&lt; 4</c>; the
+    /// magnitude becomes <c>angle * 300</c>.</param>
     /// <param name="src">Launch position (<c>x</c>, <c>y</c>, <c>z</c>).</param>
     /// <param name="dst">Aim point (<c>x</c>, <c>y</c>, <c>z</c>).</param>
     /// <param name="scale">Descriptor word def + 0x16 (the arc word), passed as <c>&lt;&lt; 4</c>.</param>
@@ -87,8 +89,8 @@ public static class LobMotion
         int s1 = unchecked(angle * SpeedScale);
         int t = MechMath.Fmul(scale, len);
         int q = unchecked(MechMath.Fmul(s1, s1) >> 1);
-        // A zero divisor makes the retail divu return 0xFFFFFFFF (MIPS divu-by-zero), which the
-        // MULU16 then turns into a saturated product. Kept explicit so the port never divides by zero.
+        // A zero divisor is a guarded `break 7` in retail (0x8005E6EC here). Deviation: the port
+        // continues with the hardware LO value 0xFFFFFFFF (see Divu) instead of the console lockup.
         int d = MechMath.FmulU(t, Divu(0x80000000u, unchecked((uint)q)));
         int s0 = d / 2;
 
@@ -137,11 +139,36 @@ public static class LobMotion
         return new[] { vec[0], MechMath.Fmul(sin, s1), vec[1] };
     }
 
-    /// <summary>MIPS <c>divu</c>: division by zero yields 0xFFFFFFFF in LO.</summary>
+    /// <summary>
+    /// MIPS <c>divu</c> with the retail guard collapsed: a zero divisor yields 0xFFFFFFFF in LO.
+    /// Deviation: retail never gets past a zero divisor here (see remarks).
+    /// </summary>
     /// <remarks>
-    /// 8005E624:118 divides <c>k / (u32)q</c> with <c>k = 0x80000000</c>. The port keeps that
-    /// dividend fixed and only varies the divisor, so the helper takes the divisor as a signed word
-    /// reinterpreted as unsigned - the C casts it to <c>u32</c> in exactly the same places.
+    /// <para>
+    /// 8005E624:114/121/127/136/142/170/177 divide <c>k / (u32)q</c> with <c>k = 0x80000000</c>. The
+    /// port keeps that dividend fixed and only varies the divisor, so the helper takes the divisor as
+    /// a signed word reinterpreted as unsigned - the C casts it to <c>u32</c> in exactly the same
+    /// places.
+    /// </para>
+    /// <para>
+    /// Retail guards all seven of those divisions with <c>bnez</c> + <c>break 7</c> (asm
+    /// 0x8005E6E0/0x8005E6EC, 0x8005E730/0x8005E73C, 0x8005E770/0x8005E77C, 0x8005E7B8/0x8005E7C4 and
+    /// 0x8005E7FC/0x8005E808 for the <c>q</c> and half-length sites, 0x8005E8AC/0x8005E8B8 and
+    /// 0x8005E8F8/0x8005E904 for the two <c>a0</c> rescales), so a zero divisor raises a break
+    /// exception instead of leaving a LO value behind. Nothing in the game handles that exception:
+    /// the game's own vector hook (installer func_80077340) is never called, so the BIOS handler
+    /// runs, and the retail kernel treats a BRK as an unresolved exception - DeliverEvent(F0000010h,
+    /// 1000h) followed by SystemErrorUnresolvedException, an endless self-jump (psx-spx, BIOS
+    /// "BREAK-Functions" and "BRK(1C00h) Division by zero"). Retail therefore never resumes after
+    /// the <c>break</c>. The 0xFFFFFFFF returned here is what the hardware <c>divu</c> puts in LO
+    /// for a zero divisor (psx-spx, "CPU ALU Opcodes"): a deviation that keeps the port running
+    /// where the console locks up. Shipped player lob shots do not reach it: they solve with the
+    /// load-scaled speed word (<see cref="FutureCop.Assets.ShotDefinition.SpeedWord"/>), for
+    /// which <c>s0</c> stays positive unless the planar distance is a few units. The file word 4096
+    /// would make <c>s0</c> zero and reach the negative <c>a0</c> rescale - divu 0x8005E8AC, guard
+    /// 0x8005E8B0, <c>break 7</c> 0x8005E8B8; the 0x8005E8F8/0x8005E904 pair is the positive
+    /// rescale, reached only when <c>v2 &gt; 0</c>.
+    /// </para>
     /// </remarks>
     private static int Divu(uint value, uint divisor) =>
         divisor == 0 ? -1 : unchecked((int)(value / divisor));

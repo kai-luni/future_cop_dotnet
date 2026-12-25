@@ -95,9 +95,36 @@ public interface IGpuApi
 
     void TexParameteri(int target, int pname, int param);
 
+    /// <summary>glTexSubImage2D: replaces a rectangle of the bound texture's level.</summary>
+    void TexSubImage2D(int target, int level, int xOffset, int yOffset, int width, int height,
+        int format, int type, IntPtr pixels);
+
+    // ------------------------------------------------------------ framebuffers
+
+    int GenFramebuffer();
+
+    void BindFramebuffer(int target, int framebuffer);
+
+    void FramebufferTexture2D(int target, int attachment, int textureTarget, int texture, int level);
+
+    /// <summary>glCheckFramebufferStatus; <see cref="GlEnums.FramebufferComplete"/> when usable.</summary>
+    int CheckFramebufferStatus(int target);
+
+    void DeleteFramebuffer(int framebuffer);
+
+    /// <summary>glGetIntegerv for single-value names (for example the current framebuffer binding).</summary>
+    int GetInteger(int pname);
+
     // ------------------------------------------------------- state and drawing
 
     void Viewport(int x, int y, int width, int height);
+
+    /// <summary>
+    /// glScissor. The rectangle is in framebuffer pixels with the origin at the bottom left, like
+    /// GL; the renderer pairs it with <see cref="Enable"/> / <see cref="Disable"/> of
+    /// <see cref="GlEnums.ScissorTest"/> to clip a region pass to its own draw area.
+    /// </summary>
+    void Scissor(int x, int y, int width, int height);
 
     void Clear(int mask);
 

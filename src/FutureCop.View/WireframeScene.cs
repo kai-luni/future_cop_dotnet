@@ -13,10 +13,11 @@ namespace FutureCop.View;
 /// about 6.8 s for the whole transform), 4 = about 1.7 s.
 /// </param>
 /// <param name="ShotSlowMotion">
-/// Slow motion of the projectile flight. The mover is retail-exact in <see cref="Shot.Tick"/>, and at
-/// retail speed a 4Da shot (speed word 0x2000 &lt;&lt; 4) covers its whole leash within a single frame,
-/// so the viewer divides the step: 300 stretches that flight to about a second, 1 is retail. The
-/// ratio between fast and slow weapons stays the retail one.
+/// Slow motion of the projectile flight. The mover is retail-exact in <see cref="Shot.Tick"/>, and
+/// with the load-scaled words of the registry a 4Da shot (def + 0x12 = 27 &lt;&lt; 4) covers its
+/// 131072-unit leash in 331 ticks, about one second: 1 runs the shot at retail speed and the viewer
+/// needs no divisor. Larger values divide the step for a closer look; the ratio between fast and slow
+/// weapons stays the retail one.
 /// </param>
 /// <param name="ShotAimDegrees">
 /// Divergence of a fired shot from straight ahead, in degrees: 0 fires along the mech's facing, 90
@@ -31,7 +32,7 @@ namespace FutureCop.View;
 /// </param>
 public sealed record ViewerOptions(int ModelId = 30, bool Assembly = false, int BoneFrame = 0,
     bool ForceStatic = false, bool Textured = false, double TransformSpeed = 4.0,
-    double ShotSlowMotion = 300.0, double ShotAimDegrees = 15.0, double ShotScale = 1.5,
+    double ShotSlowMotion = 1.0, double ShotAimDegrees = 15.0, double ShotScale = 1.5,
     double CameraElevation = 45.0, double CameraDistanceMetres = 45.0,
     bool AutoFire = true, double FireRateScale = 0.1);
 
@@ -122,8 +123,9 @@ public sealed class WireframeScene
 
         _assemblyMode = options.Assembly;
         _transformSpeed = options.TransformSpeed > 0 ? options.TransformSpeed : 4.0;
-        // Retail crosses the leash of a 4Da shot within one frame; the viewer stretches that
-        // flight by ShotSlowMotion so the rocket stays readable (300 -> about one second).
+        // The load-scaled registry words give a 4Da shot a 331-tick flight, about one second at
+        // retail time, so the default runs the mover at factor 1 and ShotSlowMotion only divides the
+        // step for a closer look (see ViewerOptions.ShotSlowMotion).
         _shotSpeed = 1.0 / Math.Max(1.0, options.ShotSlowMotion);
         _shotAim = options.ShotAimDegrees;
         _shotScale = options.ShotScale > 0 ? options.ShotScale : 1.0;
@@ -602,19 +604,19 @@ public sealed class WireframeScene
 
         if (face.Type == 3)
         {
-            RasterizeTriangle(x0, y0, u0, v0, x1, y1, u1, v1, x2, y2, u2, v2, hasRec, rec);
+            RasterizeTriangle(x0, y0, u0, v0, x1, y1, u1, v1, x2, y2, u2, v2, hasRec, rec, face.Semi);
         }
         else if (face.Type == 4)
         {
             // Work holds (v0, v1, v3, v2) in (Xy0, Xy1, Xy2, Xy3).
-            RasterizeTriangle(x0, y0, u0, v0, x1, y1, u1, v1, x2, y2, u3, v3, hasRec, rec);
-            RasterizeTriangle(x1, y1, u1, v1, x3, y3, u2, v2, x2, y2, u3, v3, hasRec, rec);
+            RasterizeTriangle(x0, y0, u0, v0, x1, y1, u1, v1, x2, y2, u3, v3, hasRec, rec, face.Semi);
+            RasterizeTriangle(x1, y1, u1, v1, x3, y3, u2, v2, x2, y2, u3, v3, hasRec, rec, face.Semi);
         }
         else
         {
             // Billboards (type 5/6) store (top-left, top-right, bottom-left, bottom-right).
-            RasterizeTriangle(x0, y0, u0, v0, x1, y1, u1, v1, x2, y2, u2, v2, hasRec, rec);
-            RasterizeTriangle(x1, y1, u1, v1, x3, y3, u3, v3, x2, y2, u2, v2, hasRec, rec);
+            RasterizeTriangle(x0, y0, u0, v0, x1, y1, u1, v1, x2, y2, u2, v2, hasRec, rec, face.Semi);
+            RasterizeTriangle(x1, y1, u1, v1, x3, y3, u3, v3, x2, y2, u2, v2, hasRec, rec, face.Semi);
         }
     }
 
@@ -622,7 +624,7 @@ public sealed class WireframeScene
         int x0, int y0, int u0, int v0,
         int x1, int y1, int u1, int v1,
         int x2, int y2, int u2, int v2,
-        bool hasRec, TextureRecord rec)
+        bool hasRec, TextureRecord rec, bool semi = false)
     {
         int area = (x1 - x0) * (y2 - y0) - (y1 - y0) * (x2 - x0);
         if (area == 0) return;
@@ -664,10 +666,28 @@ public sealed class WireframeScene
                 double b2 = w2 * invArea;
                 int u = (int)Math.Round(b0 * u0 + b1 * u1 + b2 * u2);
                 int v = (int)Math.Round(b0 * v0 + b1 * v1 + b2 * v2);
-                var (r, g, b, transparent) = _textures!.Vram.SampleRgb(rec.Tpage, rec.Clut, u, v);
+                ushort raw = _textures!.Vram.SampleRaw(rec.Tpage, rec.Clut, u, v);
+                var (r, g, b, transparent) = Vram.Abgr1555ToRgb(raw);
                 if (transparent) continue;
 
                 int dst = (y * Width + x) * 3;
+                // Semi-transparent face: PS1 blends the texel when its STP bit (15) is set, using the
+                // ABR mode of the texture page (tpage bits 5..6). See LevelScene.Tri for the same table.
+                if (semi && (raw & 0x8000) != 0)
+                {
+                    int br = Rgb[dst], bg = Rgb[dst + 1], bb = Rgb[dst + 2];
+                    switch ((rec.Tpage >> 5) & 3)
+                    {
+                        case 0:
+                            r = (byte)((br + r) >> 1); g = (byte)((bg + g) >> 1); b = (byte)((bb + b) >> 1); break;
+                        case 1:
+                            r = (byte)Math.Min(255, br + r); g = (byte)Math.Min(255, bg + g); b = (byte)Math.Min(255, bb + b); break;
+                        case 2:
+                            r = (byte)Math.Max(0, br - r); g = (byte)Math.Max(0, bg - g); b = (byte)Math.Max(0, bb - b); break;
+                        default:
+                            r = (byte)Math.Min(255, br + (r >> 2)); g = (byte)Math.Min(255, bg + (g >> 2)); b = (byte)Math.Min(255, bb + (b >> 2)); break;
+                    }
+                }
                 Rgb[dst] = r;
                 Rgb[dst + 1] = g;
                 Rgb[dst + 2] = b;

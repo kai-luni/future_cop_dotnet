@@ -26,6 +26,6 @@ public class DronePositionTests
             Assert.Equal(v[14], actual.SessionFieldE0);
             count++;
         }
-        Assert.Equal(4, count);
+        Assert.Equal(5, count);
     }
 }

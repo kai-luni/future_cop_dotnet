@@ -112,7 +112,12 @@ public class LevelSceneRetirementTests
         walker.X = outpost.X;
         walker.Z = outpost.Z - 0xE000;
         walker.Angle = 0;
-        for (int frame = 0; frame < 600 && !outpost.Freed; frame++)
+        // Ten 44a hits of 25 (doubled to 50 by the type-11 child, RocketSlotHitTests) retire the 500
+        // health, and each cycle costs the cached reload of 150 ticks plus the ~200-tick flight of the
+        // load-scaled speed pair (def + 0x08 = (8 << 12) / 218 = 150, gScaleRegistryObjectFields.c:44;
+        // def + 0x12 = 27, gScaleDefinitionSubrecordFields.c:33). At one tick per frame of
+        // this legacy driver the budget has to cover about 3500 frames.
+        for (int frame = 0; frame < 6000 && !outpost.Freed; frame++)
         {
             scene.HeldPadWord = FirePad;
             scene.AdvanceWalker(1, 0, AnalogPad.Digital);
@@ -163,6 +168,148 @@ public class LevelSceneRetirementTests
         outpost.Health = -1;
         world.ProcessDeferredUpdates();
         Assert.Equal(new byte[] { 0x72, 0x21 }, columns);
+    }
+
+    /// <summary>
+    /// Todo 249: a production retire killed by a type-2 owner forwards the retail record
+    /// (func_8002A810, gRetireEntityBase.c:112-133) through the View hook into the production spawn
+    /// gate func_800402DC (gSpawnTypeAtOwner.c:93 -> gCreateModelNode parent / gSpawnObjectFromTable
+    /// arg3). This observes the record at <see cref="MapObjectRegistry.SpawnFactory"/> - the spawn
+    /// consumer - not merely at the EntityWorld.OnRetireFootprint hand-over. The kill runs the
+    /// production message-14 damage handler (gApplyEntityBaseDamage, 8002AA1C.c:106-120) and the
+    /// production retire/footprint chain (ProcessDeferredUpdates -> message 4 -> func_8003B898).
+    /// </summary>
+    [ConftFact]
+    public void RetireFootprintDeliversTheType2OwnerRecordToTheSpawnGate()
+    {
+        var scene = new LevelScene(FindMission()!);
+        scene.EnableObjectives();
+        var registry = scene.ObjectRegistry;
+        var world = scene.Entities!;
+        var outpost = scene.Objectives!.Objectives.Single(o => o.Id == 113);
+
+        // Spawn table for the footprint gate (as the mission load populates it): slot 4, mode 2
+        // reads Unk0 = 0x21 at item 1; the kind-2 hit sets Flags19 bit 4 so (Flags19 >> 3) & 0x1E = 2
+        // selects item 1.
+        outpost.SlotIndex = 4;
+        registry.SetSlotDescriptor(4, new SlotSpawnDescriptor(0, 0, 1, 0,
+            new[] { default, new SlotSpawnItem(0x21, 0x72, 0, 0) }));
+        registry.SetSpawnCell(0, 0x21, 1);
+        registry.SetSpawnCell(0, 0x72, 1);
+
+        // Capture the record at the production spawn gate (func_800402DC:93). Only the retire
+        // footprint carries a record; refresh/primary spawns pass null (8002A810.c:113).
+        RetireOwnerRecord? delivered = null;
+        int recordCalls = 0;
+        registry.SpawnFactory = (_, _, _, arg2, _, _) =>
+        {
+            if (arg2 is not null) { recordCalls++; delivered = arg2; }
+            return 1;
+        };
+
+        world.CullActive(outpost.X, outpost.Z);
+        // A real type-2 projectile carrying a flight axis (gInitKind15Projectile.c:147-152).
+        var shot = new ProjectileContact(12, 600, 0, outpost.X, outpost.Z, outpost.Y,
+            flightAxis: new[] { 0x10000, 0x8000, -0x4000 });
+        world.Spawn(shot);
+        // Production message-14 damage: a kind-2 DirectHit from the projectile books
+        // SourceUnitWord = attacker.RuntimeId | 0x40000000 (8002AA1C.c:117) and sets the Flags19
+        // kind bits (:107-108), lethal to the 500-health outpost.
+        outpost.HandleMessage(14, world, new DirectHit((uint)shot.RecordId, 600, Kind: 2, Attacker: shot));
+        world.ProcessDeferredUpdates();
+        world.SweepRetired();
+
+        Assert.True(outpost.Freed, $"outpost not retired, health {outpost.Health}");
+        Assert.True(recordCalls > 0, "the retire footprint reached no record-bearing spawn gate call");
+        // gRetireEntityBase.c:117-125: +0x49 = 2, +0x04/+0x08/+0x0C = owner +0x78/+0x7C/+0x80,
+        // +0x40 = owner +0x1A.
+        var record = Assert.IsType<RetireOwnerRecord>(delivered);
+        Assert.Equal(2, record.Word49);
+        Assert.Equal(shot.Word78, record.Word04);
+        Assert.Equal(shot.Word7C, record.Word08);
+        Assert.Equal(shot.Word80, record.Word0C);
+        Assert.Equal(shot.Word1A, record.Word40);
+    }
+
+    /// <summary>
+    /// Retail solo-frame order (800271A4.c:178-180): <c>gCullActiveEntitiesSolo</c> runs before
+    /// weapon updates. An unlocked half-1 beam's radial pass must see entities newly spawned or
+    /// entering active range in the same <see cref="LevelScene.AdvanceWalker"/> call.
+    /// </summary>
+    [ConftFact]
+    public void ActiveBeamHitsNewlySpawnedAndNewlyInRangeEntitiesInSameAdvanceWalkerFrame()
+    {
+        var scene = new LevelScene(FindMission()!);
+        scene.EnableMechMovement();
+        scene.EnableFiring();
+
+        var world = scene.Entities!;
+        var weapons = scene.Weapons!;
+        var walker = scene.Walker!;
+        weapons.BeamHitWorld = world;
+        weapons.BeamSourceWord = (uint)scene.Actor.Id | 0x8000u;
+        var beamDef = weapons.RecordOf(WeaponSlots.PrimarySlot)!.HalfB!;
+        Assert.Equal(0x0A, beamDef.Action);
+        Assert.True(beamDef.DamageWord > 0);
+
+        // Start one entity outside ActiveRange so frame 0 excludes it from world.Active.
+        var movedIn = new BeamTargetEntity(9001, walker.X + EntityWorld.ActiveRange + 0x10000, walker.Y, walker.Z);
+        world.Spawn(movedIn);
+        scene.AdvanceWalker(1, 0, AnalogPad.Digital);
+        Assert.DoesNotContain(movedIn, world.Active);
+
+        // Between two AdvanceWalker calls: move the out-of-range entity into range and spawn a new
+        // entity (EntityWorld.Spawn only appends to Units, not Active), both on the beam segment.
+        movedIn.MoveTo(walker.X + 0x1000, walker.Y, walker.Z);
+        var spawned = new BeamTargetEntity(9002, walker.X + 0x1800, walker.Y, walker.Z);
+        world.Spawn(spawned);
+        Assert.DoesNotContain(movedIn, world.Active);
+        Assert.DoesNotContain(spawned, world.Active);
+
+        // Put both targets within the positive-damage portion of the unlocked beam's spread.
+        weapons.Beams.Add(new Beam(beamDef, walker.X, walker.Y + 0x1000, walker.Z,
+            new[] { 0x10000, 0, 0 }, 0x180));
+
+        scene.AdvanceWalker(1, 0, AnalogPad.Digital);
+
+        var spawnedHit = Assert.Single(spawned.Hits);
+        var movedInHit = Assert.Single(movedIn.Hits);
+        Assert.Equal((ushort)beamDef.ObjWord00, spawnedHit.Amount);
+        Assert.Equal((ushort)1, movedInHit.Amount);
+    }
+
+    private sealed class BeamTargetEntity : LiveEntity
+    {
+        private readonly int _recordId;
+        private int _x, _y, _z;
+
+        public List<AreaHit> Hits { get; } = new();
+
+        public BeamTargetEntity(int recordId, int x, int y, int z)
+        {
+            _recordId = recordId;
+            Health = 1000;
+            MaxHealth = 1000;
+            MoveTo(x, y, z);
+        }
+
+        public void MoveTo(int x, int y, int z)
+        {
+            _x = x;
+            _y = y;
+            _z = z;
+            Coord = new CollisionCoord(x, y, z, 0x800, 0x400, 0x400);
+        }
+
+        public override int RecordId => _recordId;
+        public override int DispatchType => 5;
+        public override (int X, int Z) GroundPosition => (_x, _z);
+
+        public override int HandleMessage(int message, EntityWorld world, object? data)
+        {
+            if (message == 9 && data is AreaHit hit) Hits.Add(hit);
+            return BaseHandler(message, this, world, data);
+        }
     }
 }
 
