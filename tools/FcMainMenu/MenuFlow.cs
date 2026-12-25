@@ -1607,21 +1607,25 @@ public sealed class MenuFlow
             externalPad = AnalogPad.Digital;
         }
 
-        // func_8002703C (gStepGameplayFrameTime.c:93-95) caps one step at 0x3C ticks and loses the
-        // excess on a hitch; it never truncates a normal frame, because retail's delta is already a
-        // whole-tick difference of gGameClock. The host's dt is a wall-clock duration, so the
-        // fractional part is carried into the next frame instead of being dropped: truncating it
-        // every frame made the clock run slow at 144 Hz and stop entirely above 300 Hz.
+        // func_8002703C (gStepGameplayFrameTime.c:67-72) samples the raw gGameClock difference into
+        // gFrameTime inside its wait loop, before any smoothing; only gFrameDelta is capped at 0x3C
+        // (:93-95). The host's dt is a wall-clock duration, so the fractional part is carried into
+        // the next frame instead of being dropped: truncating it every frame made the clock run slow
+        // at 144 Hz and stop entirely above 300 Hz. The raw whole-tick difference therefore advances
+        // the clock, while the capped delta drives the simulation and the locomotion substeps
+        // (gUpdatePlayerEntity.c:238-242: the unkB6 accumulator counts arg1 = gFrameDelta, not the
+        // raw diff), so a hitch above 60 ticks keeps its full excess in the clock only.
         _tickRemainder += seconds * RetailClock.TicksPerSecond;
-        int frameTicks = (int)_tickRemainder;
-        _tickRemainder -= frameTicks;
-        if (frameTicks > 0x3C) frameTicks = 0x3C;
+        int rawTicks = (int)_tickRemainder;
+        _tickRemainder -= rawTicks;
+        int frameTicks = rawTicks > 0x3C ? 0x3C : rawTicks;
         _pendingWalkerTicks += frameTicks;
         // D_8009FAA4 (gFrameTime) is a monotonically growing s32 clock in retail (8002703C.c:15,71).
         // HUD consumers test bit 0x40 (8006BF44.c:79, 8006C080.c:72), bit 0x80 (80047F30.c:194,217,256;
         // 80047BE8.c:18,78-79 via u8 load >= 0x80), and bits 0x180 (8005A9C4.c:125), so do not truncate
-        // the clock to 8 bits.
-        int frameTime = unchecked(Globals.FrameTime + frameTicks);
+        // the clock to 8 bits. The scene's raw-clock channel (gFrameTime readers: the model waves,
+        // map-light grid, proximity and pad clocks) receives the same raw diff below.
+        int frameTime = unchecked(Globals.FrameTime + rawTicks);
         Globals = Globals with { FrameTime = frameTime };
         int steps = (int)(_pendingWalkerTicks / 8);
         _pendingWalkerTicks -= steps * 8;
@@ -1647,14 +1651,15 @@ public sealed class MenuFlow
             // +0x5C term, only the pause/map gate :207,211 and the pause sound :327 read it), so
             // every two-player session drives this entry.
             uint secondFlags = MechInput.TranslatePadButtons(_padWords[1], players, 0);
-            Level.AdvanceSplitFrame(frameTicks, steps, flags, externalPad, secondFlags, pad2);
+            Level.AdvanceSplitFrame(frameTicks, steps, flags, externalPad, secondFlags, pad2, rawTicks);
         }
         else
         {
             // One solo frame with the retail phase order (800271A4.c:177-217): gFrameDelta stays the
-            // frame's own clock delta, the substeps only say how much locomotion the frame carries.
+            // frame's own capped clock delta, the substeps only say how much locomotion the frame
+            // carries, and the raw diff steps the gFrameTime channel (8002703C.c:71).
             // The scene owns cull, message 6, map zones, deferred updates, spawners and the sweep.
-            Level.AdvanceSoloFrame(frameTicks, steps, flags, externalPad);
+            Level.AdvanceSoloFrame(frameTicks, steps, flags, externalPad, rawTicks);
         }
         Camera = Camera with { PresetState = Level.ChaseCamera.State };
         SecondCamera = SecondCamera with { PresetState = Level.SecondChaseCamera.State };
