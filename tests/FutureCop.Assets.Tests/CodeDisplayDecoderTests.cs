@@ -126,7 +126,7 @@ public sealed class CodeDisplayDecoderTests
         Assert.Equal(0xCC, display[CodeDisplayDecoder.DisplayBufferBytes - 1]); // buf[11] untouched
     }
 
-    // The verified code-entry caller: the state-5 draw of func_8007F1F8 calls
+    // The verified code-entry caller: the command-0 draw of func_8007F1F8 calls
     // func_8007F128(0xA0, 0xAD, 0xF, 2, 4, 8) (gUpdatePasswordScreen.c:193), which forwards
     // (buf, 0xA0, 0xAD, 0xF, 0, 4, 8, 2) to func_800788F0 (gDecodeCodeDisplay.c:97).
     [Fact]

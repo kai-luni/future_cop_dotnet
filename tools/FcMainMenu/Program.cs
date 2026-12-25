@@ -579,7 +579,7 @@ sealed class MenuWindow : IDisposable
     private GCHandle menuPin;
     private IntPtr menuImage;
     /// <summary>Renders the production menu-frame raster (main menu and panels) and uploads it to the target.</summary>
-    private void DrawMenuBackground(FrontEndBackdrop? backdrop)
+    private void DrawMenuBackground(FrontEndBackdrop? backdrop, MenuPanel? panel = null)
     {
         menuRgb ??= new byte[width * height * 3];
         menuPixels ??= new byte[width * height * 4];
@@ -590,7 +590,7 @@ sealed class MenuWindow : IDisposable
                 menuPin.AddrOfPinnedObject(), (uint)width, (uint)height, 32, 0);
             if (menuImage == IntPtr.Zero) { menuPin.Free(); throw new InvalidOperationException("Could not create X11 image."); }
         }
-        FrontEndBackdrop.RenderMenuFrame(menuRgb, backdrop);
+        X11PanelLayout.RenderFrame(menuRgb, backdrop, panel);
         // Feed the host page-conversion surface's displayed 320x256 RGB555 page from the rendered
         // menu raster so gPlayVideoFile.c:156-227 captures the live menu surround for mode-0x26 clips.
         movieSurface.CaptureFromRgb24(menuRgb, width, height, 2);
@@ -777,7 +777,7 @@ sealed class MenuWindow : IDisposable
     public void DrawPanel(MenuPanel panel, string? unavailableArchive, string? failedMission, FrontEndBackdrop? backdrop = null) {
         // Retail panel backdrop (todo 275): the composed descriptor picture over the flat fill;
         // RenderMenuFrame keeps the 0x10182e flat fill when no backdrop is available.
-        DrawMenuBackground(backdrop);
+        DrawMenuBackground(backdrop, panel);
         Text(panel.Heading, 50, 0x73c5ff);
         if (panel.Round is { } round) Text(round, 68, 0xffffff);
         foreach (var row in X11PanelLayout.Rows(panel.Entries, panel.Selected, width, MeasureText))

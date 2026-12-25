@@ -24,14 +24,15 @@ namespace FutureCop.Game;
 /// Draw arguments (gDecodeCodeDisplay.c:97): <c>gDrawAlignedMultilineText(buf, a0, a1, a2, 0,
 /// arg5, arg6, a3)</c> forwards x, y and colour, the constant 0, alignX/alignY and the font
 /// argument last. The verified callers are the code-entry screen <c>func_8007F1F8</c>, whose
-/// state-5 draw calls <c>func_8007F128(0xA0, 0xAD, 0xF, 2, 4, 8)</c>
-/// (gUpdatePasswordScreen.c:193), and the profile detail screen <c>func_80080038</c>, which calls
+/// command-0 draw (source label <c>state_5</c>; the retail table <c>jtbl_800121A4</c> maps command 0
+/// to it) calls <c>func_8007F128(0xA0, 0xAD, 0xF, 2, 4, 8)</c> (gUpdatePasswordScreen.c:193), and the
+/// profile detail screen <c>func_80080038</c>, which calls
 /// <c>func_8007F128(0xA0, 0x25, 0xF, 2, 4, 8)</c> when <c>gSaveProfileImage-&gt;st944 != 0</c>
-/// (gDrawProfileDetailScreen.c:378). Neither screen nor the packed-byte producers
-/// (<c>func_8007EA78</c>, <c>gPackCurrentProgressPassword</c>) is ported, so nothing in the
-/// managed front end calls the adapter yet; no password unlock or checksum behaviour is inferred
-/// here - whether the <c>+i</c> rotation is obfuscation or part of the code checksum is Unknown
-/// in the source (gDecodeCodeDisplay.c:86-87).
+/// (gDrawProfileDetailScreen.c:378). The first is ported as
+/// <see cref="FutureCop.Assets.PrecinctAssaultFrontEnd.DrawPasswordScreen"/>; the profile screen
+/// needs the unported card transfer. No password unlock or checksum behaviour is inferred here -
+/// whether the <c>+i</c> rotation is obfuscation or part of the code checksum is Unknown in the
+/// source (gDecodeCodeDisplay.c:86-87).
 /// </para>
 /// </remarks>
 public static class CodeDisplayDecoder
@@ -153,5 +154,44 @@ public static class CodeDisplayDecoder
         Span<byte> buf = stackalloc byte[DisplayBufferBytes];
         DecodeCodeDisplay(packedBytes, buf, hexDigitTable, octalDigitTable);
         draw(buf, x, y, colour, 0, alignX, alignY, font);
+    }
+}
+
+/// <summary>
+/// <c>gPackInputRecord</c> (<c>func_8007E8D8</c>, gPackInputRecord.c:36-132), the only writer of the
+/// ten packed code bytes <c>D_800A3938</c>.
+/// </summary>
+public static class ProgressPasswordPacker
+{
+    /// <summary>
+    /// Packs the thirteen inputs in C argument order. Both sums run over the unadjusted inputs; the
+    /// all-ten case then folds <paramref name="l"/> into <paramref name="f"/> and <paramref name="g"/>.
+    /// Bytes 0, 2 and 8 only combine two 2-bit fields, so they never exceed 0x0F.
+    /// </summary>
+    public static void PackInputRecord(Span<byte> output, uint a, uint b, uint c, uint d, uint e, uint f,
+        uint g, uint h, uint i, uint j, uint k, uint l, uint m)
+    {
+        unchecked
+        {
+            uint sum = e + f + g + h + i + l;                                // :74-78
+            uint total = sum + a + b + c + j + k + m + d;                    // :81-87
+            uint check = total & 3;
+            if ((f & 255) == 10 && (g & 255) == 10 && (h & 255) == 10 && (i & 255) == 10)
+            {
+                uint fold = l & 255;                                         // :97-108
+                f += fold >= 6 ? 5 : fold;
+                g += fold >= 6 ? fold - 5 : 0;
+            }
+            output[0] = (byte)((sum & 3) | ((i & 3) << 2));
+            output[1] = (byte)((e & 3) | (a << 2));
+            output[2] = (byte)(check | ((f & 3) << 2));
+            output[3] = (byte)(((e >> 2) & 3) | (d << 2));
+            output[4] = (byte)g;
+            output[5] = (byte)(b | ((i >> 1) & 6));
+            output[6] = (byte)h;
+            output[7] = (byte)(j | (k << 1) | (c << 2));
+            output[8] = (byte)(((f >> 2) & 3) | (((total & 15) >> 2) << 2));
+            output[9] = (byte)(m | (check << 1));
+        }
     }
 }
