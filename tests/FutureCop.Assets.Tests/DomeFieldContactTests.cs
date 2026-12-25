@@ -142,6 +142,11 @@ public sealed class DomeFieldContactTests
         friendly.Flags &= ~1u;   // the "not targetable" bit of gInitActorFromSpawn.c:236-241
         foreach (var candidate in new LiveEntity[] { beyond, ignored, friendly })
             scene.Entities!.Spawn(candidate);
+        int touches = 0;
+        scene.WalkerWorld!.Candidates.HitTrace = (receiver, partner, _) =>
+        {
+            if (receiver == friendly && partner == scene.PlayerUnit) touches++;
+        };
 
         scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, WeaponInput.PrimaryMask, AnalogPad.Digital);
         Assert.True(weapons.DomeActive);
@@ -151,7 +156,12 @@ public sealed class DomeFieldContactTests
 
         Assert.Empty(beyond.Hits);                                        // :314-326
         Assert.Empty(ignored.Hits);                                       // :311
-        Assert.Equal(500, friendly.Health);                               // :308
+        // :308. The dome takes nothing; the player's hull, which stands in the objective, costs it his
+        // +0x1A on each contact frame, whatever the team (gTestEntityPairCollision.c:98-100,
+        // gApplyEntityBaseDamage.c:87-103).
+        Assert.Equal(1, scene.PlayerUnit!.Word1A);
+        Assert.Equal(41, touches);
+        Assert.Equal(500 - touches, friendly.Health);
     }
 
     /// <summary>

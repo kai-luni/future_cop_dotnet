@@ -5,11 +5,11 @@ namespace FutureCop.Assets.Tests;
 
 /// <summary>
 /// Todo 334 (remaining arm): the production wiring of the func_800620D8 pair-test adapter
-/// <see cref="CollisionGridPairs.TestEntityPairCollision"/> (src/FutureCop.Game/CollisionGridPairs.cs:279)
+/// CollisionGridPairs.TestEntityPairCollision (src/FutureCop.Game/CollisionGridPairs.cs)
 /// through the real cell producer <see cref="PlayerCollisionCandidates.Update"/>
 /// (func_80062FB4: the gather, the grid step and the func_80062614 sweep, which dispatches each
-/// admitted pair to the whole of func_800620D8 - the :76-90 append and then the :91-100 narrow
-/// phase with the message-11 exchange, PlayerCollisionCandidates.cs:176-182 at this base).
+/// admitted pair to the whole of func_800620D8 - the :76-90 append and then the :91-105 narrow
+/// phase with the message-11 exchange or the closest-partner update).
 /// <para>
 /// Every arm but the null-argument and same-entity ones drives the real producer
 /// (<see cref="PlayerCollisionCandidates.Update"/>) with a collision list, a clip session and a
@@ -21,7 +21,7 @@ namespace FutureCop.Assets.Tests;
 /// <para>
 /// Arm census against the original C (gTestEntityPairCollision.c at reference
 /// b0b3084dbdc67f316ce746b6da90429d120397e7): the C embeds the coord in the object and has no
-/// world parameter, so the null-world and null-coordinate arms are port boundary arms; it has no
+/// world parameter, so the null-world arm is a port boundary arm; it has no
 /// self-pair guard, and the port's D_800A8F90 build lists each entity once, so the same-entity arm
 /// is pinned at the adapter boundary too. The round-8 traversal cases themselves stay in
 /// <see cref="CollisionGridPairTraversalTests"/>; this suite adds only the producer-to-consumer
@@ -174,27 +174,24 @@ public sealed class EntityPairCollisionProductionTests
     }
 
     [Fact]
-    public void NullCoordinateStopsTheMessageHalfAtTheAdapter()
+    public void GatheredCoordinateCarriesTheMessageHalfWithoutAnOwnPairCoord()
     {
-        // Through the real producer: the gather places an entity by its list coord, so an entity
-        // whose own PairCoord is null still enters the grid and the traversal dispatches its pair
-        // (witnessed by the message-10 approvals); the adapter's null-coordinate gate
-        // (CollisionGridPairs.cs:287, the port assumption CollisionCellGrid.Insert documents)
-        // then stops the message half. The C embeds the coord in the object
-        // (gTestEntityPairCollision.c:4), so it has no such arm; the port models an absent coord
-        // record as null.
+        // Through the real producer: the gather places an entity by its list coord, and the narrow
+        // phase reads the same record. The C has one coordinate per object
+        // (gTestEntityPairCollision.c:4, :45-49), so an entity whose own PairCoord is null, as a
+        // player's is, still exchanges message 11.
         var withCoord = Probe(0x800200);
         var withoutCoord = new PairProbe { Flags = 0x800200 };     // PairCoord null
         var entryCoord = new CollisionCoord(Base, 0, Base, 0x100, 0x10, 0x10);
         var (candidates, grid) = Run((withCoord, withCoord.Coord!.Value), (withoutCoord, entryCoord));
 
         Assert.Equal(2, grid.NodeCount);
-        AssertSingleMessage10(withCoord, withoutCoord);             // dispatch witnesses
-        AssertSingleMessage10(withoutCoord, withCoord);
+        Assert.Equal(new (int, LiveEntity?)[] { (10, withoutCoord), (11, withoutCoord) }, withCoord.Received);
+        Assert.Equal(new (int, LiveEntity?)[] { (10, withCoord), (11, withCoord) }, withoutCoord.Received);
         Assert.Equal(0, candidates[0].Count);
         Assert.Equal(0, candidates[1].Count);
 
-        // The same arm directly at the adapter boundary: no throw, no message.
+        // The adapter without a gather has no coordinate to read: no throw, no message.
         var world = new EntityWorld();
         var probe = new PairProbe { Flags = 0x200 };
         CollisionGridPairs.TestEntityPairCollision(world, probe, withCoord, 0x200);
@@ -245,12 +242,12 @@ public sealed class EntityPairCollisionProductionTests
         // Through the real producer: the player slot carries 0x40000000 and the :75 bit 0x200,
         // the partner carries the append bit 0x40, and the colliding coords put d below 0x1800,
         // so :76-90 appends the partner to the player's bucket with its +0x08 id and the partner
-        // itself (gTestEntityPairCollision.c:86-89). The message half stops at the adapter's
-        // null-coordinate gate: the player slot carries no PairCoord at this base (the gather
-        // places it from the walker body), as the PlayerCollisionCandidates class remark
-        // documents.
+        // itself (gTestEntityPairCollision.c:86-89). The message half (:91-100) then runs on the same
+        // coordinates: the partner gets message 11 from the player, and the player rejects the
+        // partner's flag 0x40 (gHandlePlayerHitMessage.c:105-107).
         var player = new PlayerUnit(77, 0, 0, 0, 100) { SlotC1 = 0, Flags = 0x40000200, RuntimeId = 77 };
         var partner = Probe(0x40);
+        partner.Word1A = 9;
         var playerCoord = new CollisionCoord(Base, 0, Base, 0x100, 0x10, 0x10);
         var (candidates, grid) = Run((player, playerCoord), (partner, partner.Coord!.Value));
 
@@ -259,6 +256,9 @@ public sealed class EntityPairCollisionProductionTests
         Assert.Equal(1, bucket.Count);
         Assert.Equal(partner.RuntimeId, bucket.Entries[0].Id);
         Assert.Same(partner, bucket.Entries[0].Target);
-        Assert.Empty(partner.Received);             // no gate flags asked, no message 11 delivered
+        var hit = Assert.Single(partner.Received);  // no gate flags asked, one message 11
+        Assert.Equal(11, hit.Message);
+        Assert.Same(player, hit.Partner);
+        Assert.Equal(100, player.Health);
     }
 }

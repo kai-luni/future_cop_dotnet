@@ -262,6 +262,55 @@ public sealed class EnemyEntity
             Queue = new AttackCommandQueue(queue);
     }
     public SpawnBlock? SpawnBlock { get; set; }   // +0x9C
+
+    /// <summary>The live entity whose block this view copies, once a producer has named it.</summary>
+    public LiveEntity? Source { get; set; }
+
+    /// <summary>True for a view outside <see cref="EnemyWorld.Entities"/>, which no producer keeps in step.</summary>
+    private bool _detached;
+
+    /// <summary>
+    /// A block for an entity the attack world does not publish (a lift, a prop, a carrier without a
+    /// slot). It stays out of the acquisition table and follows its entity in <see cref="FollowSource"/>.
+    /// </summary>
+    internal static EnemyEntity DetachedViewOf(LiveEntity entity)
+    {
+        var view = new EnemyEntity
+        {
+            Source = entity,
+            _detached = true,
+            Mode16 = (byte)entity.DispatchType,
+            Word14 = unchecked((ushort)entity.RecordId),
+        };
+        view.FollowSource();
+        return view;
+    }
+
+    /// <summary>Copies the live id and position words of a detached view's entity.</summary>
+    internal void FollowSource()
+    {
+        if (!_detached || Source is not { } entity) return;
+        var centre = entity.QueryCoord;
+        Id = entity.RuntimeId;
+        (PositionX, PositionY, PositionZ) = (entity.Word50, entity.Word54, entity.Word58);
+        (Vec5CX, Vec5CY, Vec5CZ, Radius68) = (centre.X, centre.Y, centre.Z, centre.Radius);
+        Type18 = entity.Team18;
+        Team14 = entity.Team18;
+        FlagWord24 = entity.Flags;
+    }
+
+    /// <summary>
+    /// The entity behind this view. The linked props and outposts create theirs without naming it, so
+    /// those are found by the type and record id the view carries.
+    /// </summary>
+    internal LiveEntity? ResolveSource(EntityWorld world)
+    {
+        if (Source is not null) return Source;
+        foreach (var unit in world.Units)
+            if (unit.RuntimeId > 0 && unit.DispatchType == Mode16 && (ushort)unit.RecordId == Word14)
+                return Source = unit;
+        return null;
+    }
     /// <summary>
     /// Mode-3 line-of-sight verdict of func_800684AC per candidate; SkyCaptainSystem.BindMap wires it
     /// to MechCollision.Ray (see HasLineOfSightTo).
@@ -309,6 +358,29 @@ public sealed class EnemyWorld
         var e = new EnemyEntity { Id = _nextId++ };
         Entities.Add(e);
         return e;
+    }
+
+    private readonly System.Runtime.CompilerServices.ConditionalWeakTable<LiveEntity, EnemyEntity> _detachedViews = new();
+
+    /// <summary>
+    /// The block obj+0xB8 points at for <paramref name="entity"/>: the one its producer publishes in
+    /// <see cref="Entities"/>, or a private one that never becomes an acquisition candidate.
+    /// </summary>
+    internal EnemyEntity TargetViewOf(LiveEntity entity)
+    {
+        ArgumentNullException.ThrowIfNull(entity);
+        if ((entity as MountedCarrierChildEntity)?.AttackOwner is { } mounted) return mounted;
+        foreach (var view in Entities)
+            if (ReferenceEquals(view.Source, entity)) return view;
+        if (entity is CactLinkedPropBase or CaptureObjective)
+            foreach (var view in Entities)
+                if (view.Source is null && view.Id > 0 && view.Mode16 == entity.DispatchType
+                    && view.Word14 == (ushort)entity.RecordId)
+                {
+                    view.Source = entity;
+                    return view;
+                }
+        return _detachedViews.GetValue(entity, EnemyEntity.DetachedViewOf);
     }
 
     public Func<uint> Random { get; set; } = () => 0u;

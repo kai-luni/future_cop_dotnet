@@ -20,7 +20,7 @@ namespace FutureCop.Assets.Tests;
 /// (<c>gHandleType11EntityMessages.c:84-90</c>), so one 25-damage bullet costs the outpost 50 - the
 /// same doubling <c>RocketSlotHitTests.FacingRocketHitReducesOutpostHealth</c> pins for a neutral
 /// outpost. The outpost then mirrors its health onto the part
-/// (<c>gHandleLinkedPropEntity.c:154-161</c>), which is why both words end at 450.
+/// (<c>gHandleLinkedPropEntity.c:154-161</c>), which is why both words end 50 lower.
 /// </para>
 /// </summary>
 public sealed class PlayerFireOwnEmplacementTests
@@ -47,12 +47,22 @@ public sealed class PlayerFireOwnEmplacementTests
         // the outpost runs gTryCaptureObjective (8002D1A0.c:140-148, :196-211), so the emplacement is
         // the player's own from here on.
         (walker.X, walker.Y, walker.Z) = (outpost.X, outpost.Y, outpost.Z);
+        int touches = 0;
+        scene.WalkerWorld!.Candidates.HitTrace = (receiver, _, _) =>
+        {
+            if (receiver == outpost || receiver == outpost.ChildPart) touches++;
+        };
         PadFrame(scene, PadButtons.None);
         PadFrame(scene, PadButtons.L1, steps: 0);
         Assert.Equal(1, outpost.CaptureMode);
         Assert.Equal(weapons.OwnerTeam, outpost.Team);
         Assert.Equal(1, outpost.Team);
-        Assert.Equal(500, outpost.Health);
+        // Standing on it costs the outpost the player's +0x1A of 1 per contact: in each of the two
+        // frames its own (gHandleLinkedPropEntity.c:150-153) and the one its part forwards
+        // (gHandleType11EntityMessages.c:84-90).
+        Assert.Equal(1, scene.PlayerUnit!.Word1A);
+        Assert.Equal(4, touches);
+        Assert.Equal(500 - 4, outpost.Health);
         // 8002C584.c:301: the outpost carries 0x800000, so the pair pass does ask its message 10 -
         // and gets the identity answer of gHandleLinkedPropEntity.c:141-149 back, i.e. approval.
         Assert.NotEqual(0u, outpost.Flags & LiveEntity.PairGateFlag);
@@ -84,7 +94,8 @@ public sealed class PlayerFireOwnEmplacementTests
         Assert.Equal(2 * shot.Definition.ObjWord00, lost);
         // 8002D664.c:154-161 mirrors the outpost's health onto the type-11 child part.
         Assert.Equal(outpost.Health, outpost.ChildPart!.Health);
-        Assert.Equal(450, outpost.ChildPart.Health);
+        Assert.Equal(500 - 4 - 50, outpost.ChildPart.Health);
+        Assert.Equal(4, touches);
     }
 
     /// <summary>One frame with the pad word the caller stored in <see cref="LevelScene.HeldPadWord"/>.</summary>

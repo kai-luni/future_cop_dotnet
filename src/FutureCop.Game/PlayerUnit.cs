@@ -349,9 +349,13 @@ public sealed class PlayerUnit : LiveEntity
                 // (+0xDC), which has no entity in the port.
                 return data == this || IsPlatform(data) ? 0 : 1;
             case 11:
-                if (data is not ProjectileContact contact) return 0;
-                if ((contact.Flags & 0x40) != 0) return 0;                                       // func_800584BC:83-85
-                ApplyHit(contact.Word1A, (uint)contact.RecordId);                                  // :117-119
+                // gHandlePlayerHitMessage.c:95-111 reads the partner itself as the hit record: flags
+                // +0x24, amount +0x1A, source +0x08 and, as the kind at +0x06, byte 2 of its handler
+                // pointer. The enemy-fire pass sends its contact before the contact has an id; its
+                // record id stands in there.
+                if (data is not LiveEntity other || (other.Flags & 0x40) != 0) return 0;
+                ApplyHit(other.Word1A, (uint)(other.RuntimeId > 0 ? other.RuntimeId : other.RecordId),
+                    unchecked((byte)(other.HandlerAddress >> 16)));
                 return 0;
             case 14:
                 if (data is not DirectHit direct) return 0;

@@ -111,7 +111,7 @@ public sealed class CsacSpawnerSlot
 /// no <c>Csac</c> record takes.
 /// </para>
 /// <para>
-/// Type 5: no rail-mover contact or animation-driven death sequence (800382B4.c:176-201,205-247).
+/// Type 5: no animation-driven death sequence (800382B4.c:176-201,205-247).
 /// All 10 CONFT records have empty damage scripts and scoring retire scripts; the base path
 /// retains the latter without reproducing the contact behavior or the timing of death.
 /// </para>
@@ -130,7 +130,7 @@ public sealed class CsacSpawnerSlot
 /// shipped runtime contact witness remains open (todo 253).
 /// </para>
 /// </remarks>
-public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNodeId, IGroundSurface, IEntityCommandTarget
+public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNodeId, IGroundSurface, IEntityCommandTarget, IType26Actor
 {
     private readonly Func<int, int, int?>? _groundSampler;
     private readonly Func<int, int, int, int>? _querySurfaceHeight;
@@ -226,6 +226,8 @@ public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNod
         RetireScript = record.Scripts.ElementAtOrDefault(1);
         FrameScript = record.Scripts.ElementAtOrDefault(2); // gInitEntityBase.c:107-110
         Health = MaxHealth = unchecked((short)record.Health);
+        Word1A = unchecked((short)record.U16(0x1A));   // gInitEntityBase.c:131
+        Flags19 = (byte)Math.Min(record.U8(0x1F), 15); // :122-126
         Flags = record.Flags & 0xFFBFFFFFu;
         if ((Flags & IgnoreHitsFlag) != 0) Flags |= RetiredFlag;
         // gInitEntityBase seeds the model UV offset bytes from the spawn record
@@ -279,6 +281,7 @@ public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNod
                         rail.TargetSpeed = rail.BaseSpeed;
                 }
                 RailMover = rail;
+                Flags |= RailMoverContact.RailEntityFlag;                    // gInitRailSegment.c:220
                 SyncFromRailMover();
             }
         }
@@ -350,6 +353,7 @@ public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNod
             // The unit's own entity block: func_80060238 uses it as the actor and
             // func_800600E8 as the search context (8004E80C.c:113-134 reads its position).
             _attackOwner = attackWorld.NewOwner();
+            _attackOwner.Source = this;
             _attackOwner.Id = id;
             _attackOwner.Mode16 = (byte)EntityType;
             _attackOwner.Type18 = (byte)Team;
@@ -529,15 +533,41 @@ public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNod
                     Children[i] = null;
                 }
             }
-            int result28 = BaseHandler(message, this, world, data);
+            int result28 = ContactRail is { } carrierRail && message is 11 or 13
+                ? HandleRailContact(message, carrierRail, world, data)
+                : BaseHandler(message, this, world, data);
             if (message is 9 or 11 or 14)
                 SyncChildDamage(world);           // gHandleType28Entity.c:114-141
             SyncLinkedBase(message);
             return result28;
         }
-        int result = BaseHandler(message, this, world, data);
+        int result = ContactRail is { } rail && message is 11 or 13
+            ? HandleRailContact(message, rail, world, data)
+            : BaseHandler(message, this, world, data);
         SyncLinkedBase(message);
         return result;
+    }
+
+    /// <inheritdoc/>
+    internal override RailPathMover? ContactRail =>
+        Handler != EntityHandlerKind.CameraOverride && RailMover is { IsInitialized: true } rail ? rail : null;
+
+    byte IType26Actor.State15F { get => _type26State15F; set => _type26State15F = value; }
+    byte IType26Actor.Flags160 => _type26Flags160;
+    short IType26Actor.SpeedLimit158 => _type26SpeedLimit158;
+    AttackSlot? IType26Actor.TargetSlot => ArmyHandler?.Slot;
+    EnemyWorld? IType26Actor.TargetWorld => _attackWorld;
+
+    /// <summary>
+    /// Messages 11 and 13 of the rail types: gHandleType5Entity.c:187-201 (types 5, 20 and 28) and
+    /// gHandleType26Entity.c:98-108.
+    /// </summary>
+    private int HandleRailContact(int message, RailPathMover rail, EntityWorld world, object? data)
+    {
+        if (message == 13) RailMoverContact.UpdateApproachSpeed(this, rail);
+        else if (EntityType == Type26EntityType) Type26TargetContact.Handle(message, this, this, rail, world, data);
+        else RailMoverContact.Resolve(message, this, rail, world, data);
+        return 0;
     }
 
     /// <summary>
@@ -1064,6 +1094,7 @@ public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNod
     {
         if (LinkedTurret is not { Slot.Definition: not null } && LinkedProp is not { Slot.Definition: not null }) return;
         _attackOwner = LinkedPropPlacement.CreateAttackOwner(attackWorld, EntityType, Team, RecordId);
+        _attackOwner.Source = this;
         SyncAttackOwner();
     }
 
@@ -1081,6 +1112,7 @@ public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNod
         // (StepArmyAttack), exactly like the C, which passes the entity block on every caller.
         if (CommandQueue is { } commands)
             _attackOwner.BindCommandQueue(commands);
+        ArmyHandler?.Slot.Target18?.FollowSource();
         if (LinkedProp is { } prop)
         {
             prop.SyncAttackOwner(_attackOwner, X, Y, Z, Team, Flags);

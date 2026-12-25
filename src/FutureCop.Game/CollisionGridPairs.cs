@@ -267,27 +267,74 @@ public static class CollisionGridPairs
     }
 
     /// <summary>
-    /// The production func_800620D8 adapter (gTestEntityPairCollision.c:35-108) as the port models
-    /// it: the :75 flag gate, the :91-96 narrow phase through <see cref="EntityPairCollision"/>
-    /// (no math duplicated here) and the :98-100 message-11 exchange, which the port delivers with
-    /// the partner as the message data, as <see cref="LiveEntity.ApplyBaseDamage"/> reads it.
-    /// The :76-90 player-candidate append belongs to <see cref="PlayerCollisionCandidates"/>, whose
-    /// func_80062FB4 sweep (PlayerCollisionCandidates.cs:176-182 at this base) is this adapter's
-    /// production caller, dispatching each admitted pair here right after its own append. The
-    /// :101-105 closest/distance update is not modelled - no ported subsystem owns those words yet.
+    /// func_800620D8 (gTestEntityPairCollision.c:35-108) after its :76-90 candidate append, which
+    /// <see cref="PlayerCollisionCandidates"/> runs right before this call: the narrow phase and the
+    /// message-11 exchange (:91-100), or else the closest-partner words (:101-105).
+    /// </summary>
+    /// <remarks>
+    /// The callbacks take the partner as the hit record, which is what retail passes. Their fourth
+    /// argument, the part mask (with its halves swapped for <paramref name="b"/>), is not forwarded: no
+    /// message-11 handler of gGetEntityHandlerForType reads it. It reaches <paramref name="trace"/> only.
+    /// </remarks>
+    /// <param name="ca">obj+0x28 of <paramref name="a"/> as the gather resolved it.</param>
+    /// <param name="cb">obj+0x28 of <paramref name="b"/> as the gather resolved it.</param>
+    /// <param name="trace">Test observation, invoked with (receiver, partner, mask) right before each callback.</param>
+    public static void TestEntityPairCollision(EntityWorld world, LiveEntity a, LiveEntity b,
+        in CollisionCoord ca, in CollisionCoord cb, uint combinedFlags,
+        Action<LiveEntity, LiveEntity, uint>? trace = null)
+    {
+        ArgumentNullException.ThrowIfNull(world);
+        ArgumentNullException.ThrowIfNull(a);
+        ArgumentNullException.ThrowIfNull(b);
+        if (EntityPairCollision.Separation(ca, cb) is not { } distance) return;   // :45-73
+        if ((combinedFlags & 0x200) != 0 && distance < 0)                         // :75, :91
+        {
+            distance = 0;                                                         // :93
+            uint hit = EntityPairCollision.ReachesPartTest(ca, cb) ? EntityPairCollision.PartHitMask(ca, cb) : 0; // :94-95
+            if (hit != 0)
+            {
+                trace?.Invoke(a, b, hit);
+                a.HandleMessage(11, world, b);                                    // :99
+                trace?.Invoke(b, a, (hit << 16) | (hit >> 16));
+                b.HandleMessage(11, world, a);                                    // :100
+                return;
+            }
+        }
+        short near = unchecked((short)(distance >> 8));                           // :102
+        if (near < a.Distance90 && (b.Flags & ClosestFlag) != 0) (a.Distance90, a.Closest88) = (near, b); // :103
+        if (near < b.Distance90 && (a.Flags & ClosestFlag) != 0) (b.Distance90, b.Closest88) = (near, a); // :104
+    }
+
+    /// <summary>obj+0x24 bit of an entity its neighbours keep as their closest partner (:103-104).</summary>
+    public const uint ClosestFlag = 0x2000;
+
+    /// <summary>
+    /// The pair test over the entities' own <see cref="LiveEntity.PairCoord"/>, for a caller without a
+    /// gather. The frame sweep passes the gathered coordinates instead.
     /// </summary>
     public static void TestEntityPairCollision(EntityWorld world, LiveEntity a, LiveEntity b, uint combinedFlags)
     {
         ArgumentNullException.ThrowIfNull(world);
         ArgumentNullException.ThrowIfNull(a);
         ArgumentNullException.ThrowIfNull(b);
-        if ((combinedFlags & 0x200) == 0) return;                    // :75
-        var ca = a.PairCoord;
-        var cb = b.PairCoord;
-        if (ca is null || cb is null) return;                        // port assumption, see CollisionCellGrid.Insert
-        if (!EntityPairCollision.ReachesPartTest(ca.Value, cb.Value)) return; // :45-73, :91-94
-        if (EntityPairCollision.PartHitMask(ca.Value, cb.Value) == 0) return; // :95
-        a.HandleMessage(11, world, b);                               // :99
-        b.HandleMessage(11, world, a);                               // :100
+        if (a.PairCoord is not { } ca || b.PairCoord is not { } cb) return;
+        TestEntityPairCollision(world, a, b, ca, cb, combinedFlags);
+    }
+
+    /// <summary>
+    /// gDispatchEntityMsg0D (func_8004EC74): message 13 to every list entry that has a closest partner,
+    /// then the reset of obj+0x88 and obj+0x90. It runs at the end of the frame, after the pair sweep.
+    /// </summary>
+    public static void DispatchClosestMessages(EntityWorld world, IReadOnlyList<CollisionListEntry> list)
+    {
+        ArgumentNullException.ThrowIfNull(world);
+        ArgumentNullException.ThrowIfNull(list);
+        foreach (var (entity, _) in list)
+        {
+            if (entity.RuntimeId <= 0 || entity.Closest88 is null) continue;      // :48
+            entity.HandleMessage(13, world, null);                                // :49
+            entity.Closest88 = null;                                              // :50
+            entity.Distance90 = LiveEntity.NoClosestDistance;                     // :51
+        }
     }
 }

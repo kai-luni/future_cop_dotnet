@@ -285,6 +285,24 @@ public abstract class LiveEntity
         Group17 = unchecked((byte)record.U8(0x1D));
     }
 
+    /// <summary>obj+0x04: the retail address of the message handler (<see cref="RetailEntityHandler"/>).</summary>
+    public virtual uint HandlerAddress => RetailEntityHandler.AddressOf(this);
+
+    /// <summary>
+    /// obj+0x88: the nearest entity with flag 0x2000 the pair sweep found without a hit
+    /// (gTestEntityPairCollision.c:102-105), handed to message 13 and cleared by gDispatchEntityMsg0D.c:49-54.
+    /// </summary>
+    public LiveEntity? Closest88 { get; internal set; }
+
+    /// <summary>obj+0x90 (s16): the distance to <see cref="Closest88"/> &gt;&gt; 8; 0x7F00 without one (gInitEntityBase.c:166).</summary>
+    public short Distance90 { get; internal set; } = NoClosestDistance;
+
+    /// <summary>The +0x90 word of an entity without a closest partner.</summary>
+    public const short NoClosestDistance = 0x7F00;
+
+    /// <summary>The rail block at obj+0xDC of an entity that carries flag 0x80000000, else null.</summary>
+    internal virtual RailPathMover? ContactRail => null;
+
     /// <summary>The entity's message handler (the function pointer at obj+0x04).</summary>
     public abstract int HandleMessage(int message, EntityWorld world, object? data);
 
@@ -1083,6 +1101,19 @@ public sealed class EntityWorld
 /// </summary>
 public static class EntityPairCollision
 {
+    /// <summary>
+    /// The 3D distance of the pair minus both radii (:45-72), or null when the ground distance (:59) or
+    /// that result (:73) reaches 0x4000.
+    /// </summary>
+    internal static int? Separation(in CollisionCoord a, in CollisionCoord b)
+    {
+        int dist = CaptureObjective.OctagonalDistance(a.Z - b.Z, a.X - b.X);
+        int radius = a.Radius + b.Radius;
+        if (dist - radius >= 0x4000) return null;
+        int d = CaptureObjective.OctagonalDistance(dist, a.Y - b.Y) - radius;
+        return d < 0x4000 ? d : null;
+    }
+
     /// <summary>
     /// True when the pair reaches gTestPartPairHit (800620D8.c:45-95) with pair flags that carry
     /// 0x200: the octagonal ground distance minus both radii below 0x4000 (:45-59), the 3D distance
