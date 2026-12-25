@@ -77,6 +77,8 @@ public sealed class Model
     /// that carries this chunk.
     /// </summary>
     public List<TextureAnimation> TextureAnimations { get; } = new();
+    /// <summary>3DAL node; the loader binds its target to this model's 3DQL records.</summary>
+    public ModelWaveAnimation? WaveAnimation { get; set; }
     public List<short> AnimationStarts { get; } = new();
     /// <summary>Full AnmD clip records, indexed like <see cref="AnimationStarts"/>.</summary>
     public List<AnimationClip> AnimationClips { get; } = new();

@@ -656,3 +656,14 @@ sha256 before == after: `PeriodicParticleEmitter.cs`
 `179d761d573cc0c49cfd291d7fb531b30bb63c6edbbb0544c6ff99b310d1e509`, `SpawnTableFactory.cs`
 `e8baf233d94e3d7a6f34c7e39d9a8dd91e0ff475f91b7daf12547471f1383358`, `LevelWeapons.cs`
 `88b93ffb87265e856ebadc6f8ff1a8196e17bc5253d1821eeaf161113e3460f0`.
+
+## Status (2026-12-24, pkg/1228)
+
+Open — question (a) CLOSED as a proven negative (`8414893` census + `6d730e2` evidence pin
+`ShippedEmitterLinkColumnsNeverReachThePlacementWordReads`). Retail trace at b0b3084 + asm: every
++0x0E/+0x12 load is dead (arg2 of `func_8003D9F8`, whose asm never reads incoming `$a2`) or
+structurally unreachable (all 7 `func_8003E984` sites pass link=0 or arg3=0; 0/417 installed cells
+and 0/172 declared children carry flags32&8). No production change: the port's parse-and-ignore is
+faithful. Mutation of the child-column read red (2 failed), restored sha256-identical; full retail
+at `6d730e2`: Assets 5792/0/0. Still open: the sort/projection/pool items listed under Open and
+Kai's playtest.

@@ -31,13 +31,13 @@ public sealed partial class LevelScene
 
     // The retail calls of func_80028164 that draw the table this panel shows: the centre label stream
     // at x = 0xA0 colour 9 and the middle stat stream at x = 0x46 (player 1) and x = 0xFA (player 2)
-    // colour 8 (gDrawPlayerResultsScreen.c:157,164,167).
+    // colour 8 (gDrawPlayerResultsScreen.c:164,170,173).
     private const int CentreLabelX = 0xA0;
     private const int MiddleStatX = 0x46;
     private const int OpponentStatX = 0xFA;
     private const int CentreLabelColour = 9;
     private const int StatColour = 8;
-    // gDrawPlayerResultsScreen.c:120 resets the raw-word cursor before its eleven block calls.
+    // gDrawPlayerResultsScreen.c:121 resets the raw-word cursor before its eleven block calls.
     private const int FirstStatWord = 3;
 
     private ResultsTextBlockData? _resultsTextData;
@@ -50,7 +50,7 @@ public sealed partial class LevelScene
     private ResultsTextBlockScratch? _resultsScratch;
 
     // The stat block of the two columns (gGetPlayerResultsStat.c:2) belongs to the player entity
-    // itself: gDrawPlayerResultsScreen.c:125-130 passes p1 = gPlayerEntities->unkAC and
+    // itself: gDrawPlayerResultsScreen.c:123-129 passes p1 = gPlayerEntities->unkAC and
     // p2 = gPlayerEntity2[0]->unkAC (or 0 in a solo match), which is MechBody.Stats, the state block
     // +0xAC that func_800588D4:249-253 writes while the mission runs. The words of the first draw are
     // therefore the times accumulated during the match, not the zero of a fresh block.
@@ -126,7 +126,7 @@ public sealed partial class LevelScene
     /// <summary>
     /// The player index of the second results column, or null for the no-player selection. Retail
     /// passes <c>p2 = gPlayerEntity2[0]-&gt;unkAC</c> and 0 only while <c>gSinglePlayerEntity</c> is set
-    /// (gDrawPlayerResultsScreen.c:125-130), which gInitStrategicDrone.c:243 publishes in a
+    /// (gDrawPlayerResultsScreen.c:125-129), which gInitStrategicDrone.c:243 publishes in a
     /// one-player match: a session with a second player entity therefore draws that player's block.
     /// </summary>
     private int? OpponentIndex => _secondPlayer?.Port;

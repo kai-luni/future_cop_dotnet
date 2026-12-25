@@ -58,8 +58,9 @@ prove runtime delivery of a particular message or conditional arm.
 - **Type-20 child production bindings — partial.** The child inherits the carrier's +0xA0 slot
   unless flag 0x4 is set. The flag-0x8 scheduler and muzzle actor selection now have shipped Cact
   witnesses (newest Status); these do not prove all actor-dependent paths. In particular the
-  scheduler's target-loss/acquisition script block and VM callback have not been wired or tested
-  for these owners, and ordinary-path secondary-before-primary command order lacks a live witness.
+  scheduler's target-loss/acquisition script block and VM callback are wired for the mounted-child
+  owner (pkg 1228, `af169b8`, see newest Status); the carrier-as-owner view has no script block,
+  and ordinary-path secondary-before-primary command order still lacks a live witness.
   Animation advance is wired but no shipped child model carries a clip table.
 - **Type-20 child occupancy witness — settled negatively on shipped data (attempt 2).** No shipped
   Cact carrier child can produce a deferred entry: 60 of 64 type-20 records have column byte 0,
@@ -936,3 +937,23 @@ blocks above):
   draw-path mutation were not rerun here. Test output is not an in-game visual observation.
 - **Kai's personal in-game playtest verification** remains open; no device/window playtest or
   device-only check was performed in this round.
+
+## Status (2026-12-24, pkg/1228)
+
+Open — pkg 1228: type-20 child slice delivered in `af169b8` (`SyncSpawnBlock` copies
+the carrier's +0x9C script block; the scheduler's target-loss/acquisition gates call the VM
+callback through `RunEntityScript`). Census: 147 Cact/Csac type-20 records, 8 with non-empty
+blocks; M4A1 Cact 66 driven to a live acquisition through the production VM. The slice brief's
+citations `gHandleType20EntityMessages.c:157-166` / `gResolveTargetScriptBlock.c:89-90` do not
+exist at b0b3084; the behaviour was mapped to `gInitActorFromSpawn.c:225-230`,
+`gStepAttackScheduler.c:250-262`, `gAcquireAttackTarget.c:94-98`. Mutation red (2 failed),
+restored byte-identically; full retail at `af169b8`: Assets 5787/0/0. Still open: the type-28
+mounted-child contact witness, secondary-before-primary command order, type-12 per-view draw /
+flag-clear base damage, a separately driven target-loss case, and Kai's playtest.
+
+Review deviation recorded 2026-12-24 (independent final review at `9a3782b`): the acquisition
+script receives the wrong argument. `gAcquireAttackTarget.c:96-97` passes the target's `+0x14`
+tag; the port passes `Team14` (`EnemyAttackScheduler.cs:300`), which holds the team for player
+targets (`LevelSceneArmy.cs:224`). M4A1 Csac 164 and 456 branch on this value being zero; their
+target is player team 31, so they take the right branch today. Fix: supply the real tag, or keep
+this recorded gap.

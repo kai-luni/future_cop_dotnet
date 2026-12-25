@@ -1,4 +1,5 @@
 using FcMainMenu;
+using FutureCop.Assets;
 using FutureCop.Game;
 using FutureCop.Game.Mech;
 using FutureCop.View;
@@ -6,6 +7,39 @@ using Xunit;
 
 namespace FutureCop.Assets.Tests;
 
+/// <summary>
+/// Production-path pins for the solo Precinct Assault match end and its results presentation
+/// (todo 275 results-screen slice, settled as a documented negative).
+/// </summary>
+/// <remarks>
+/// pkg 1228 wave 3, base 853a6bb, reference C b0b3084. Retail draws NO front-end backdrop picture
+/// behind the results: countdown expiry selects state 0xD (gAdvanceGameplayScreenCountdown.c:78-88)
+/// and the game frame loop keeps running a session frame each iteration (gRunGameFrameLoop.c:126-134)
+/// whose region/HUD pass renders the live gameplay world (gRunSoloSessionFrame.c:186-206 ->
+/// gRunRegionPass -> gDrawViewLayers, gDrawInGameHud), submitted per view in mode 0
+/// (gEndSubScreenFrame.c:47-52 -> gSubmitRenderFrame(0)). gDrawPlayerResultsScreen then emits four
+/// translucent tiles (gDrawPlayerResultsScreen.c:136-139,176 -> gEmitTranslucentTileRect.c:44-52 ->
+/// gEmitSolidTileRect.c:60-69, GP0 0x62) and control-coded text (:141-185) over that live frame;
+/// gSubmitRenderFrame(1) submits the 320-wide composite and raises the flip barrier
+/// (gRunGameFrameLoop.c:174-177; gSubmitRenderFrame.c:251-260,364-366), flipped by the vblank callback
+/// once draw sync completes (gFrameCallback.c:61-66; gFlipDisplayLayer.c:39-42; paired draw/display
+/// pages gInitDoubleBufferedGpuEnvs.c:53-60). The front-end compositor is reached only from the
+/// interactive FE loop (gRunInteractiveScreenLoop.c:60 -> gUpdateAndDrawFrontEndMenu.c:371), which the
+/// game module does not run (gRunScreenModule.c:84-88), so no front-end descriptor is selected.
+///
+/// The port agrees on the backdrop question: Program.cs:147-149 routes Results to
+/// PanelBackdropPresentation.Draw; BackdropDescriptorFor(Results, _) returns null
+/// (MenuFlow.cs:1179-1187), so no picture resolves and DrawPanel keeps the flat fill
+/// (Program.cs:762-765 -> FrontEndBackdrop.RenderMenuFrame). The observation below pins that on the
+/// real match-end flow (0 picture resolutions, flat raster).
+///
+/// Labelled deviation (open, not a backdrop-mapping defect): retail shows the live gameplay frame plus
+/// the blended tiles and keeps the world updating in state 0xD; the port shows a flat fill and freezes
+/// the world (MenuFlow.cs:1537; LevelScene.cs:2010). Closing it needs the game-framebuffer seam and
+/// frame/overlay/page-timing proof through tools/, outside this slice's src/+tests/ scope. Proof level:
+/// source-level C evidence + headless production-path pin; no retail pixel/blend/page-timing capture
+/// and no native X11 bridge exercise (Kai's visual check remains).
+/// </remarks>
 public class PrecinctAssaultMatchEndTests
 {
     [RetailFact]
@@ -108,6 +142,30 @@ public class PrecinctAssaultMatchEndTests
         var panel = Assert.IsType<MenuPanel>(flow.Panel((_, fallback) => fallback));
         Assert.Equal(heading, panel.Heading);
         Assert.Equal("Round 01", panel.Round);
+
+        // Observe the launcher's production panel invocation on the real match-end flow. This
+        // documents the current flat raster, not retail pixel equivalence: the native X11 bridge,
+        // retail frame/barrier timing and translucent results tiles are not exercised here.
+        // gRunGameFrameLoop.c:126-134,174-176 runs a session frame before the results submission;
+        // gDrawPlayerResultsScreen.c:136-139,164-176 emits the tiles and text.
+        var background = new byte[FrontEndBackdrop.DisplayWidth * FrontEndBackdrop.DisplayHeight * 3];
+        int panelDraws = 0, pictureResolutions = 0;
+        PanelBackdropPresentation.Draw(flow, panel, null, _ => { pictureResolutions++; return null; },
+            (drawn, unavailable, failed, picture) =>
+            {
+                panelDraws++;
+                Assert.Same(panel, drawn);
+                Assert.Null(picture);
+                FrontEndBackdrop.RenderMenuFrame(background, picture);
+            });
+        Assert.Equal(1, panelDraws);
+        Assert.Equal(0, pictureResolutions);
+        for (int i = 0; i < background.Length; i += 3)
+            Assert.Equal(((byte)((FrontEndBackdrop.FlatFill >> 16) & 255),
+                          (byte)((FrontEndBackdrop.FlatFill >> 8) & 255),
+                          (byte)(FrontEndBackdrop.FlatFill & 255)),
+                         (background[i], background[i + 1], background[i + 2]));
+
         var pixels = new byte[BitmapPanel.Width * BitmapPanel.Height * 3];
         var blank = (byte[])pixels.Clone();
         BitmapPanel.Render(blank, panel with { Heading = "" });

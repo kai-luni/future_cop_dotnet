@@ -72,6 +72,16 @@ public sealed partial class LevelScene
     /// list <c>D_8009F564</c> (func_800136C8, called with gFrameDelta from 8002703C.c:113).
     /// </summary>
     private readonly TextureAnimationSet _textureAnimations;
+    private readonly ModelWaveAnimationSet _modelWaves;
+    // The wave phase clock, retail gFrameTime (D_8009FAA4): gStepGameplayFrameTime samples the raw
+    // gGameClock in its wait loop (gStepGameplayFrameTime.c:66-72) and gStepAnimations hands that
+    // absolute time to func_800135C0 (gStepAnimations.c:79), so the wave bytes follow the raw
+    // clock, not the smoothed, 0x3C-capped gFrameDelta (gStepGameplayFrameTime.c:73-95). The host
+    // frame ticks are the raw elapsed ticks with the fractional remainder carried, so accumulating
+    // them reproduces gFrameTime exactly up to the host's own 0x3C cap: a hitch above 60 ticks
+    // keeps its full raw diff in retail but loses the excess in the host (tools/FcMainMenu),
+    // a residual outside this scene. The scene itself applies no cap and no smoothing.
+    private int _modelWaveFrameTime;
     private IReadOnlyList<PlayerPart> _parts;
     private readonly Dictionary<int, Dictionary<int, TextureRecord>> _texByModel = new();
     private readonly Dictionary<int, Model> _modelsById = new();
@@ -85,6 +95,9 @@ public sealed partial class LevelScene
     // Per-frame scratch storage. The old draw queue allocated closures and used a LINQ sort; the
     // terrain vertex buffer and packet lists were also recreated. Reuse them between frames.
     private readonly List<DrawItem> _drawQueue = new();
+    // Test observation (todo 348 census): the distinct model ids the current render pass queued
+    // through QueueModel, cleared at the start of each pass like the draw queue itself.
+    private readonly HashSet<int> _passModelIds = new();
     private readonly byte[] _vertexBuffer = new byte[TerrainRender.VertexBufferBytes];
     private readonly List<uint[]> _packets = new();
     private ScreenVertex[] _projectedScratch = Array.Empty<ScreenVertex>();
@@ -2071,6 +2084,9 @@ public sealed partial class LevelScene
         StepMapTileAnimations(dt);
         // 8002703C.c:110-114: gStepAnimations(gFrameDelta) runs in the frame-time step, before the
         // passes below, so the frame that is drawn after this call already shows the stepped frame.
+        // Its wave list reads the raw gFrameTime, not the delta argument (gStepAnimations.c:79-80).
+        _modelWaveFrameTime = unchecked(_modelWaveFrameTime + clockDelta);
+        _modelWaves.Advance(_modelWaveFrameTime);
         if (!TextureAnimationsDisabled) _textureAnimations.Advance(dt);
 
         // :178 gCullActiveEntitiesSolo rebuilds D_800A8F90 for this frame: the command pass, the
@@ -4829,6 +4845,7 @@ public sealed partial class LevelScene
         // page or font bank touches, plus the D_8009F77C records gDrawMapCellNode reads.
         _spriteDescriptors = SpriteDescriptorTable.Load(_file.Bytes, _textures.Vram);
         _textureAnimations = new TextureAnimationSet(_file.Models);
+        _modelWaves = new ModelWaveAnimationSet(_file.Models);
         // D_800A8EA4 = gTexpageBaseTable[9] = the packed word of Cbmp slot 9 (80063C5C.c:144).
         var hudPage = _textures.Resources.FirstOrDefault(r => r.Id == HudTexpageResourceId);
         // gDrawTargetMarker uses the preceding entry, D_800A8EA0 (Cbmp slot 8).
@@ -5384,6 +5401,7 @@ public sealed partial class LevelScene
         _passWindow = window;
 
         _drawQueue.Clear();
+        _passModelIds.Clear();
         int drawOrder = 0;
         int lastTileSet = -1;
         // A solo pass reuses last frame's packet arrays: its draw queue is rebuilt below. Split
@@ -6447,8 +6465,35 @@ public sealed partial class LevelScene
     /// </summary>
     private Gte.Mat PickupMatrix(WeaponPickup item, Gte.Mat view) => PlacedMatrix(item.X, item.Y, item.Z, view);
 
-    internal int QueueModel(Model model, IReadOnlyList<Vertex> verts, int frame, Gte.Mat matrix, int mask, ref int drawOrder, ushort uvOffset = 0)
+    /// <summary>
+    /// Test observation (todo 348 census): the distinct model ids the last render pass queued
+    /// through <see cref="QueueModel"/>. Cleared at the start of every pass, so it describes the
+    /// most recent <see cref="Render"/>/<see cref="RenderSplit"/> pass only.
+    /// </summary>
+    internal IReadOnlyCollection<int> LastPassModelIds => _passModelIds;
+
+    /// <summary>
+    /// Projects <paramref name="verts"/> and walks the model's part list in walk order
+    /// (func_80016A64:124-137), queueing each accepted face and submitting masked type-8 parts
+    /// through the Gouraud disc emitter (gPrepareModelPart case 8, func_80015B68,
+    /// gPrepareModelPart.c:195-203 -> gEmitGouraudDisc func_8001484C). A type-8 part returns no
+    /// face, so the result counts faces only. Faces and disc packets are queued as the walk
+    /// reaches them, which preserves the retail part order between the two. Disc packets carry
+    /// the model on the queue item so consumers can attribute them to the model pass rather
+    /// than to gDrawGlowNodeList.
+    /// </summary>
+    /// <param name="instanceFlags">
+    /// The instance flag word of gDrawModelInstanceParts.c:88: bit 3 clear selects a 0x100
+    /// depth bias. The port applies it to type-8 discs but always passes zero to face preparation;
+    /// no production caller supplies this parameter, so the default bit 3 set gives both zero bias.
+    /// Retail gInitModelInstance.c:88-94 clears the flags and sets bit 3 only for option 0x8000;
+    /// gPrepareModelPart.c:139-199 applies or forwards the bias for face types 3-7 and discs.
+    /// Thus for the usual retail instance the port's face and disc sort keys are 0x100 too high;
+    /// the face-bias deviation predates the type-8 disc submission.
+    /// </param>
+    internal int QueueModel(Model model, IReadOnlyList<Vertex> verts, int frame, Gte.Mat matrix, int mask, ref int drawOrder, ushort uvOffset = 0, int instanceFlags = 8)
     {
+        _passModelIds.Add(model.Id);
         if (_projectedScratch.Length < verts.Count)
             _projectedScratch = new ScreenVertex[verts.Count];
         Span<ScreenVertex> projected = _projectedScratch.AsSpan(0, verts.Count);
@@ -6458,12 +6503,44 @@ public sealed partial class LevelScene
         else
             ModelRender.Project(Gte.Load(matrix), verts, Focal, pass.Ofx, Ofy, pass.PlayerCount, projected);
         var widths = _widthsByModelId.TryGetValue(model.Id, out var w) ? w : Array.Empty<short>();
+        int bias = (instanceFlags & 8) != 0 ? 0 : 0x100; // gDrawModelInstanceParts.c:88
         _facesScratch.Clear();
-        ModelRender.WalkTextured(model.Polygons, projected, widths, mask, 0, _facesScratch, uvOffset);
-        int count = _facesScratch.Count;
-        for (int i = 0; i < count; i++)
-            _drawQueue.Add(new DrawItem { Key = _facesScratch[i].Work.Z, Order = drawOrder++, Face = _facesScratch[i], Model = model });
-        return count;
+        var parts = model.Polygons;
+        for (int i = 0; i < parts.Count; i++)
+        {
+            var p = parts[i];
+            int flags = ModelRender.LoadedFlags(p);
+            if ((mask & (1 << ((flags >> 12) & 7))) == 0) continue;
+            if (((flags >> 8) & 0xF) == 8)
+            {
+                // gPrepareModelPart case 8 (gPrepareModelPart.c:195-203): the projected vertex at
+                // byte 4, the packed words at +4/+8 as centre/rim colours, the u16 at +2 as the
+                // segment count, the width table indexed by byte 8, the instance bias and angle
+                // zero go to gEmitGouraudDisc; the part itself returns 0 (no face).
+                int vi = p.V0;
+                if ((uint)vi >= (uint)projected.Length || (projected[vi].Clip & 1) != 0) continue;
+                short vx = unchecked((short)projected[vi].Xy);
+                short vy = unchecked((short)(projected[vi].Xy >> 16));
+                short depth = unchecked((short)projected[vi].Z);
+                uint color0 = unchecked((uint)(p.V0 | (p.V1 << 8) | (p.V2 << 16) | (p.V3 << 24)));
+                uint color1 = unchecked((uint)(p.N0 | (p.N1 << 8) | (p.N2 << 16) | (p.N3 << 24)));
+                int scale = (uint)p.N0 < (uint)widths.Length ? widths[p.N0] : 0;
+                var packets = GlowNodeGeometry.EmitGouraudDisc(vx, vy, depth, color0, color1,
+                    p.TextureOffset, scale, bias, 0);
+                int key = depth - bias;
+                for (int k = 0; k < packets.Count; k++)
+                    _drawQueue.Add(new DrawItem { Key = key, Order = drawOrder++, Packet = packets[k], Model = model });
+                continue;
+            }
+            if (ModelRender.PartPrep(flags, p.V0, p.V1, p.V2, p.V3, projected, widths, 0, out var work))
+            {
+                var face = new TexturedFace((flags >> 8) & 0xF, (flags >> 12) & 7, work,
+                    p.TextureOffset, (flags & 2) != 0, uvOffset);
+                _facesScratch.Add(face);
+                _drawQueue.Add(new DrawItem { Key = work.Z, Order = drawOrder++, Face = face, Model = model });
+            }
+        }
+        return _facesScratch.Count;
     }
 
     private static readonly Vertex[] OriginVertex = { new(0, 0, 0) };

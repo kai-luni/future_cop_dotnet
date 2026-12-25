@@ -1,3 +1,4 @@
+using System.Globalization;
 using FutureCop.Game;
 using FutureCop.Game.Mech;
 using FutureCop.View;
@@ -58,6 +59,17 @@ public sealed class Kind15SpinAndOccupancyTests
     private static void AdvanceOneFrame(LevelScene scene) =>
         scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital);
 
+    /// <summary>The retail basis builder's nine words for one axis, from the qemu-mipsel
+    /// unit-movers run (tests/golden/unit-movers.vectors: label, three axis words, nine basis
+    /// words; func_800193F8 with the reciprocal table the real func_80019828 initialized).</summary>
+    private static int[] HostBasisWords(string label)
+    {
+        var path = Path.Combine(AppContext.BaseDirectory, "golden", "unit-movers.vectors");
+        var line = File.ReadLines(path).First(l => l.StartsWith(label + " ", StringComparison.Ordinal));
+        return line.Split(' ', StringSplitOptions.RemoveEmptyEntries)
+            .Skip(4).Select(v => int.Parse(v, CultureInfo.InvariantCulture)).ToArray();
+    }
+
     /// <summary>
     /// The contact of gStepProjectileMotion.c:196-203 sets control bit 1, so the motion block of :215-217
     /// spins the shot and rebuilds the instance matrix at +0x2C as a pure x-rotation of the angle
@@ -79,8 +91,12 @@ public sealed class Kind15SpinAndOccupancyTests
         var shot = FireStaticLob(scene, weapons);
 
         // Spawn state: the mover has not spun yet, so the draw still uses the flight basis.
+        // The expected words are the retail builder's own output for this axis (the qemu
+        // unit-movers run, tests/golden/unit-movers.vectors basis_axis_posz), not another call
+        // to FlightBasis.
         Assert.Null(weapons.ShotBasis(shot));
-        Assert.Equal(ShotMotion.FlightBasis(shot.Direction), scene.ShotDrawBasis(shot));
+        Assert.Equal(new[] { 0, 0, 0x10000 }, shot.Direction);
+        Assert.Equal(HostBasisWords("basis_axis_posz"), scene.ShotDrawBasis(shot));
 
         int step = RetailClock.TicksPerFrame;
         for (int frame = 1; frame <= 6 && weapons.Shots.Contains(shot); frame++)

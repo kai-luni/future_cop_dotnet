@@ -240,9 +240,9 @@ public abstract class LiveEntity
     /// <summary>
     /// gEntityBaseHandler (8002AD58.c:75-111) for the messages of the damage and retirement chain:
     /// 4 retires (:88-89), 5/6/7/8/13 return 0 (:90-95), 9 steps the countdown damage (:96-97), 11/14
-    /// apply a hit (:98-100), 10/16 return 1 (:103-105) and every other message returns -1 (:108-109).
-    /// Spawn (2), draw (3), the field query (12) and the heading (15) are not routed here: the port's
-    /// own classes build and draw the entity.
+    /// apply a hit (:98-100), 12 reads the header fields (:101-102), 10/16 return 1 (:103-105) and
+    /// every other message returns -1 (:108-109). Spawn (2), draw (3) and the heading (15) are not
+    /// routed here: the port's own classes build and draw the entity.
     /// </summary>
     public static int BaseHandler(int message, LiveEntity entity, EntityWorld world, object? data)
     {
@@ -254,8 +254,31 @@ public abstract class LiveEntity
             case 5: case 6: case 7: case 8: case 13: return 0;
             case 9: return data is AreaHit area ? StepCountdown(entity, world, area) : 0;
             case 11: case 14: return ApplyBaseDamage(message, entity, world, data);
+            case 12: return QueryBaseField(entity, data);                          // :101-102
             case 10: case 16: return 1;
             default: return -1;
+        }
+    }
+
+    /// <summary>
+    /// gQueryBaseEntityField (<c>func_8002AB8C</c>, gQueryBaseEntityField.c:61-94), the header slice
+    /// of the message-12 field query: selector 0 sign-extends the s16 health at +0x1C (:62-63), 7 and
+    /// 8 read the unsigned group/team bytes at +0x17/+0x18 (:86-89), and an unsupported selector
+    /// returns 0 (:90-93, case 6/9/default). The reads have no side effects (:48-49). Selectors 1-5
+    /// (the +0x50/+0x54/+0x58/+0x84 words and the two-player surface distance) stay outside this
+    /// slice and keep the -1 answer the unknown-message fall-through gave them before case 12
+    /// existed (docs/todo/344-base-entity-health-group-and-team-queries.md).
+    /// </summary>
+    private static int QueryBaseField(LiveEntity entity, object? data)
+    {
+        if (data is not int selector) return 0;
+        switch (selector)
+        {
+            case 0: return entity.Health;      // :62-63, s16 +0x1C sign-extended
+            case 7: return entity.Group17;     // :86-87, u8 +0x17
+            case 8: return entity.Team18;      // :88-89, u8 +0x18
+            case 1: case 2: case 3: case 4: case 5: return -1; // slice boundary, unchanged
+            default: return 0;                 // :90-93
         }
     }
 

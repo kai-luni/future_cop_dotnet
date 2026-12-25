@@ -572,6 +572,50 @@ static void run_moving_center_flyer6(void)
     put_moving_center("mcenter_flyer6_t6", obj);
 }
 
+/* ---- todo 349: the retail basis builder on chosen axes ----
+ * func_800193F8 (gBuildBasisFromAxis) is the real retail unit; it calls the real func_8001A180
+ * (gNormalizeVector) with the reciprocal table the real func_80019828 initialized from the SLUS
+ * above. The harness also provides func_80019904 (reciprocal square root) as a software
+ * stand-in. The cross product inside it is func_80010974, which this harness provides as the
+ * SOFTWARE GTE reference at lines 113-123 (a stand-in for the COP2 OP instruction, not
+ * hardware); the port's MechMath.GteCross models that same reference. */
+extern void func_800193F8(s32 *axis, s32 *basis);
+
+static void run_basis_axes(void)
+{
+    static const s32 axes[9][3] = {
+        { 0x10000, 0, 0 },          /* +X axial */
+        { -0x10000, 0, 0 },         /* -X axial, signed */
+        { 0, 0, 0x10000 },          /* +Z axial (the static 0x22 shot direction) */
+        { 0, 0x10000, 0 },          /* vertical: row0 normalizes a zero vector */
+        { 0x5A82, 0, 0x5A82 },      /* horizontal oblique (45 degrees) */
+        { 0x4000, -0x2000, 0x8000 },/* signed 3D oblique */
+        { -0x3000, 0x6000, -0x5000 },/* signed 3D oblique, other signs */
+        { 0x12345, -0x23456, 0x34567 },/* unnormalized signed oblique */
+        { 30256, 58100, -372 },     /* the live 0x20 lob shot direction captured from the
+                                       port's production fire path (ShotFlightBasisFixedPointTests) */
+    };
+    static const char *names[9] = {
+        "basis_axis_posx", "basis_axis_negx", "basis_axis_posz", "basis_axis_vertical",
+        "basis_oblique_horiz", "basis_oblique_signed", "basis_oblique_signed2",
+        "basis_oblique_raw", "basis_shot_lob0x20",
+    };
+    int a, i;
+    for (a = 0; a < 9; a++) {
+        s32 axis[3], basis[9];
+        axis[0] = axes[a][0];
+        axis[1] = axes[a][1];
+        axis[2] = axes[a][2];
+        func_800193F8(axis, basis);
+        put_str(names[a]);
+        for (i = 0; i < 3; i++)
+            put_sp_int(axis[i]);
+        for (i = 0; i < 9; i++)
+            put_sp_int(basis[i]);
+        put_str("\n");
+    }
+}
+
 int main(int argc, char **argv)
 {
     __asm__ volatile("la $gp, _gp");
@@ -584,5 +628,6 @@ int main(int argc, char **argv)
     run_rail_csac75();
     run_rail_csac57();
     run_moving_center_flyer6();
+    run_basis_axes();
     return 0;
 }

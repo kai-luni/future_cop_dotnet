@@ -31,8 +31,11 @@ public sealed class CactType11Entity : LiveEntity, ICsacNodeId, IEntityCommandTa
         Y = y;
         Z = z;
         Basis = basis;
-        Team = record.Team;
-        Group = record.U8(0x1D);
+        // gInitEntityBase (8002A5F4.c:118,120): the live team/group bytes at obj +0x18/+0x17,
+        // seeded from tACT +0x1C/+0x1D; the 0x42/0x43 command arms write them afterwards
+        // (gDispatchQueuedEntityCommands.c:145-150).
+        Team18 = (byte)record.Team;
+        Group17 = (byte)record.U8(0x1D);
 
         // gInitEntityBase (8002A5F4.c:108-138)
         DamageScript = record.Scripts.ElementAtOrDefault(0);
@@ -113,11 +116,17 @@ public sealed class CactType11Entity : LiveEntity, ICsacNodeId, IEntityCommandTa
     /// <summary>Yaw rotation basis at <c>obj +0x2C</c> (<c>gInitType11Entity.c:171-180</c>).</summary>
     public int[] Basis { get; }
 
-    /// <summary>Team byte (<c>obj +0x18</c>, from <c>tACT +0x1C</c>).</summary>
-    public int Team { get; }
+    /// <summary>
+    /// Team byte (<c>obj +0x18</c>, from <c>tACT +0x1C</c>), live: the 0x43 command arm writes it
+    /// (gDispatchQueuedEntityCommands.c:148-150) and the message-12 selector-8 query reads it.
+    /// </summary>
+    public int Team => Team18;
 
-    /// <summary>Group byte (<c>obj +0x17</c>, from <c>tACT +0x1D</c>).</summary>
-    public int Group { get; }
+    /// <summary>
+    /// Group byte (<c>obj +0x17</c>, from <c>tACT +0x1D</c>), live: the 0x42 command arm writes it
+    /// (gDispatchQueuedEntityCommands.c:145-147) and the message-12 selector-7 query reads it.
+    /// </summary>
+    public int Group => Group17;
 
     /// <summary>Four <c>{ kind, value }</c> command slots at <c>obj +0x0C</c>.</summary>
     public EntityCommandQueue? CommandQueue { get; set; }
