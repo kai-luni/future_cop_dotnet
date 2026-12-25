@@ -1,3 +1,6 @@
+using FutureCop.Assets;
+using FutureCop.Game;
+
 namespace FcMainMenu;
 
 internal static class X11PanelLayout
@@ -18,6 +21,13 @@ internal static class X11PanelLayout
         }
         yield return "From the project directory, extract the disc:";
         yield return "python3 scripts/fc_extract.py \"<disc>.bin\" build/disc/files";
+    }
+
+    /// <summary>The panel raster below the X11 strings: backdrop, then the retail-positioned text.</summary>
+    public static void RenderFrame(byte[] rgb, FrontEndBackdrop? backdrop, MenuPanel? panel)
+    {
+        FrontEndBackdrop.RenderMenuFrame(rgb, backdrop);
+        if (panel != null) TextGlyphRaster.Draw(rgb, panel.TextSprites);
     }
 
     private const string Marker = "> ";

@@ -5,20 +5,13 @@ using Xunit;
 namespace FutureCop.Assets.Tests;
 
 /// <summary>
-/// Todo 342 production-reach census at the delivery base: the delivered decoder
-/// <c>CodeDisplayDecoder</c> (gDecodeCodeDisplay, func_8007F128) has no production caller, because
-/// neither retail caller screen nor the packed-byte producer is ported. Retail's verified callers
-/// are gUpdatePasswordScreen (func_8007F1F8, state 5 draw: func_8007F128(0xA0, 0xAD, 0xF, 2, 4, 8),
-/// gUpdatePasswordScreen.c:193) and gDrawProfileDetailScreen (func_80080038, st944 gate:
-/// func_8007F128(0xA0, 0x25, 0xF, 2, 4, 8), gDrawProfileDetailScreen.c:378). The only writer of the
-/// ten packed bytes at D_800A3938 is gPackInputRecord (func_8007E8D8) through
-/// gPackCurrentProgressPassword (func_8007F02C), called by gInitModeDependentState (func_8007E7A8)
-/// and gInitProfileNameEntryMenu (func_8007F93C); gApplyPasswordUnlocks (func_8007EA78) encodes into
-/// a local buffer for the unlock check, not into D_800A3938. None of these screens, producers or
-/// the func_800788F0 multiline text draw exists in src or tools. These tests pin the missing seam
-/// on the real menu path (the hub's Password/Save rows are label-only stubs) and census the decoder
-/// callers in source, so a future production connection must update the census deliberately. They
-/// manufacture no packed state and assert no unlock/checksum behaviour.
+/// Todo 342 production-reach census. Retail's callers of gDecodeCodeDisplay (func_8007F128) are the
+/// command-0 draw of gUpdatePasswordScreen (func_8007F1F8, gUpdatePasswordScreen.c:193), ported and
+/// reached from the hub's Password row, and gDrawProfileDetailScreen (func_80080038, st944 gate,
+/// gDrawProfileDetailScreen.c:378), which needs the unported card transfer. The ten packed bytes at
+/// D_800A3938 have one writer, gPackInputRecord through gPackCurrentProgressPassword;
+/// gApplyPasswordUnlocks (func_8007EA78) encodes into a local buffer and is not ported. The pixels and
+/// producer values are covered by CodeDisplayScreenProductionTests.
 /// </summary>
 public sealed class CodeDisplayProductionCallerTests
 {
@@ -50,24 +43,23 @@ public sealed class CodeDisplayProductionCallerTests
         return flow;
     }
 
-    // The hub's Password row (D_8009BE28 row 4, text id 0x0bd1) is a label: accepting it prints the
-    // not-implemented stub (MenuFlow.cs:585) and stays on the hub. There is no code-entry screen
-    // (func_8007F1F8), no gPasswordBuffer (D_800A3948) letter state and no packed-byte producer
-    // behind it, so the decoder has no production input to read.
+    // The hub's Password row (D_8009BE28 row 4, text id 0x0bd1) has no handler and D_800A35F8 as its
+    // +0x08 next pointer: accepting it opens the code screen.
     [RetailFact]
-    public void PasswordRowAcceptStaysOnTheHubWithoutACodeEntryScreen()
+    public void PasswordRowAcceptOpensTheCodeScreen()
     {
         using var output = new StringWriter();
         var flow = StartHub(output);
         for (int i = 0; i < 4; i++) flow.HandleKey(Right);
         Assert.Equal(4, flow.HubRow);
         flow.HandleKey(Enter);
-        Assert.Equal(MenuScreen.Hub, flow.Screen);
-        Assert.Equal(4, flow.HubRow);
-        Assert.Contains("Not implemented: Password", output.ToString());
+        Assert.Equal(MenuScreen.Password, flow.Screen);
+        Assert.Equal(PrecinctAssaultMenus.Password, flow.FrontEnd.ActiveMenu);
+        Assert.NotEmpty(flow.Panel((_, fallback) => fallback)!.TextSprites);
+        Assert.DoesNotContain("Not implemented", output.ToString());
     }
 
-    // The Save row (row 3, text id 0x0bcc) is the same stub: no profile detail screen
+    // The Save row (row 3, text id 0x0bcc) stays a label-only stub: no profile detail screen
     // (func_80080038) with its gSaveProfileImage st944 gate exists behind it either.
     [RetailFact]
     public void SaveRowAcceptStaysOnTheHubWithoutAProfileDetailScreen()
@@ -82,33 +74,38 @@ public sealed class CodeDisplayProductionCallerTests
         Assert.Contains("Not implemented: Save", output.ToString());
     }
 
-    // Source census of the decoder's production reach: across every .cs file of src and tools the
-    // only mention of CodeDisplayDecoder is its own definition file. No adapter, screen or producer
-    // calls DrawCodeDisplay/DecodeCodeDisplay, so the delivered transform stays test-reached only
-    // until a real caller/producer path is ported. The walk mirrors the host-source check of
-    // InteractiveFramePacingTests.DesktopHostWaitsForInteractiveFrameTicksInItsFrameLoop.
-    [Fact]
-    public void NoProductionCodeCallsTheCodeDisplayDecoder()
+    internal static string RepoRoot()
     {
-        var dir = new DirectoryInfo(AppContext.BaseDirectory);
-        string? root = null;
-        for (; dir != null; dir = dir.Parent)
-        {
+        for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir != null; dir = dir.Parent)
             if (Directory.Exists(Path.Combine(dir.FullName, "src"))
                 && Directory.Exists(Path.Combine(dir.FullName, "tools")))
-            { root = dir.FullName; break; }
-        }
-        Assert.NotNull(root);
-        var mentions = new List<string>();
-        foreach (var file in Directory.EnumerateFiles(Path.Combine(root!, "src"), "*.cs", SearchOption.AllDirectories)
-            .Concat(Directory.EnumerateFiles(Path.Combine(root!, "tools"), "*.cs", SearchOption.AllDirectories)))
-        {
-            string text = File.ReadAllText(file);
-            if (text.Contains("CodeDisplayDecoder", StringComparison.Ordinal)
-                || text.Contains("DrawCodeDisplay(", StringComparison.Ordinal)
-                || text.Contains("DecodeCodeDisplay(", StringComparison.Ordinal))
-                mentions.Add(Path.GetRelativePath(root!, file).Replace('\\', '/'));
-        }
-        Assert.Equal(new[] { "src/FutureCop.Game/CodeDisplayDecoder.cs" }, mentions);
+                return dir.FullName;
+        throw new DirectoryNotFoundException("No repository root above the test directory.");
+    }
+
+    private static string[] ProductionFilesContaining(string text)
+    {
+        string root = RepoRoot();
+        return new[] { "src", "tools" }
+            .SelectMany(d => Directory.EnumerateFiles(Path.Combine(root, d), "*.cs", SearchOption.AllDirectories))
+            .Where(file => File.ReadAllText(file).Contains(text, StringComparison.Ordinal))
+            .Select(file => Path.GetRelativePath(root, file).Replace('\\', '/'))
+            .OrderBy(file => file, StringComparer.Ordinal)
+            .ToArray();
+    }
+
+    // Source census across every .cs file of src and tools: one decoder caller, one packer caller, one
+    // screen caller and the two hosts that rasterise the sprites. The commit stays unported.
+    [Fact]
+    public void ProductionCodeCallsTheCodeDisplayDecoderThroughThePasswordScreen()
+    {
+        const string decoder = "src/FutureCop.Game/CodeDisplayDecoder.cs";
+        const string frontEnd = "src/FutureCop.Game/PrecinctAssaultFrontEnd.cs";
+        Assert.Equal(new[] { decoder, frontEnd }, ProductionFilesContaining("DrawCodeDisplay("));
+        Assert.Equal(new[] { decoder, frontEnd }, ProductionFilesContaining("PackInputRecord("));
+        Assert.Equal(new[] { frontEnd, "tools/FcMainMenu/MenuFlow.cs" }, ProductionFilesContaining("DrawPasswordScreen("));
+        Assert.Equal(new[] { "tools/FcMainMenu.Tizen/BitmapPanel.cs", "tools/FcMainMenu/X11PanelLayout.cs" },
+            ProductionFilesContaining("TextGlyphRaster.Draw("));
+        Assert.Empty(ProductionFilesContaining("ApplyPasswordUnlocks("));
     }
 }

@@ -1,3 +1,5 @@
+using FutureCop.Game;
+
 namespace FutureCop.Assets;
 
 /// <summary>Front-end menu descriptors named by their retail addresses (docs/precinct-assault-path.md).</summary>
@@ -14,6 +16,7 @@ public static class PrecinctAssaultMenus
     public const uint Loadout1P = 0x800A3628;         // D_800A3628
     public const uint Loadout2P = 0x800A3658;         // D_800A3658
     public const uint AudioOptions = 0x800A3778;       // D_800A3778 gAudioOptionsMenuDescriptor
+    public const uint Password = 0x800A35F8;          // D_800A35F8 gPasswordMenuDescriptor
 }
 
 /// <summary>The 0xF4-byte session block behind gGameSession (D_8009FA94); only proven fields.</summary>
@@ -60,6 +63,13 @@ public sealed class PrecinctAssaultFrontEnd
     public PrecinctAssaultSession Session { get; } = new();
 
     public byte FrontEndListFlag;        // D_8009F3C0 unlock-all cheat
+    /// <summary>
+    /// D_8009F3C1 gPlayerWrapLimit. The executable image initializes it to 0, and the image stores to it
+    /// at two places only: the password commit (0x8007EE44, gApplyPasswordUnlocks.c:233) and the card
+    /// profile load (0x800819C0, gHandleProfileSlotWidget.c:300). Neither is ported, so every session
+    /// the port can reach keeps the image value.
+    /// </summary>
+    public byte PlayerWrapLimit;
     public byte UnlockFlag;              // D_8009F3C2
     public sbyte SelectedMission;        // D_8009F880
     public sbyte ListMin;                // D_8009F881
@@ -200,6 +210,59 @@ public sealed class PrecinctAssaultFrontEnd
             LockedMenuFlag = 1;
             MainMenu.Enable(5);
         }
+    }
+
+    /// <summary>D_800A3938 gPackedPasswordBytes, written by <see cref="PackCurrentProgressPassword"/> only.</summary>
+    private readonly byte[] _packedPasswordBytes = new byte[CodeDisplayDecoder.PackedByteCount];
+    public ReadOnlySpan<byte> PackedPasswordBytes => _packedPasswordBytes;
+
+    /// <summary>func_8007F02C gPackCurrentProgressPassword (gPackCurrentProgressPassword.c:54-70).</summary>
+    public void PackCurrentProgressPassword()
+    {
+        var list = PrecinctAssaultData.PrecinctAssaultMissionList;
+        ProgressPasswordPacker.PackInputRecord(_packedPasswordBytes,
+            (byte)Session.LoadoutColumnUnlocked[0], (byte)Session.LoadoutColumnUnlocked[1],
+            (byte)Session.LoadoutColumnUnlocked[2], FrontEndListFlag, CrimeWarProgress,
+            RecordState[list[0]], RecordState[list[1]], RecordState[list[2]], RecordState[list[3]],
+            PlayerWrapLimit, PausedMenuFlag, RecordState[list[4]], LockedMenuFlag);
+    }
+
+    /// <summary>
+    /// The D_800A35F8 registration of gSetupFrontEndMenus.c:237-242: font bank 1, backdrop 1 and the
+    /// init callback func_8007E7A8.
+    /// </summary>
+    public void RegisterPasswordMenu()
+    {
+        SetMenuByte(PrecinctAssaultMenus.Password + 8, 1);
+        SetMenuByte(PrecinctAssaultMenus.Password + 3, 1);
+        MenuEnterCallbacks[PrecinctAssaultMenus.Password] = InitPasswordMenu;
+    }
+
+    /// <summary>
+    /// func_8007E7A8 gInitModeDependentState (gInitModeDependentState.c:45-92): packs the current
+    /// progress and picks the item mode and backdrop of the session. The letters it seeds into
+    /// D_800A3948 and the cursor belong to the code entry, which is not ported.
+    /// </summary>
+    private void InitPasswordMenu()
+    {
+        SetMenuByte(PrecinctAssaultMenus.Password + 5, (byte)(Session.Players == 2 ? 0 : 1));
+        PackCurrentProgressPassword();
+        SetMenuByte(PrecinctAssaultMenus.Password + 3, (byte)(Session.Split == 1
+            ? Session.Players == 1 ? 9 : 3
+            : Session.Players == 1 ? 1 : 8));
+    }
+
+    /// <summary>
+    /// The command-0 draw of func_8007F1F8 gUpdatePasswordScreen (gUpdatePasswordScreen.c:191-193): the
+    /// heading 0x3A98, the caption 0x3AB6 and the current progress code. The pending status text needs
+    /// the unported commit; the prompts (:184-190) and the letter row (:195-230) belong to the code entry.
+    /// </summary>
+    public void DrawPasswordScreen(CodeDisplayDecoder.AlignedMultilineTextDraw draw)
+    {
+        draw(default, 0xA0, 0x3C, 0x10, 0x3A98, 4, 8, 1);
+        draw(default, 0xA0, 0xA2, 0x10, 0x3AB6, 4, 8, 2);
+        CodeDisplayDecoder.DrawCodeDisplay(_packedPasswordBytes, 0xA0, 0xAD, 0xF, 2, 4, 8,
+            CodeDisplayDecoder.HexDigitTable, CodeDisplayDecoder.OctalDigitTable, draw);
     }
 
     /// <summary>func_80077FFC gUpdatePrecinctUnlockFlag: the fifth map unlocks when the first four are state 10.</summary>
