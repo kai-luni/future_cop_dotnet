@@ -486,5 +486,10 @@ Suites of this head (retail disc): Assets `5267 passed / 0 failed / 0 skipped`, 
     `func_80061CAC` mode 3.
   - Renderer "instance moved" mark (`owner + 0xB8 |= 0x10`) has no port consumer (`MechBody.Wall`
     holds the `+0xB8` wall-side byte).
-  - `PlayerUnit` leaves the contact damage word (`obj + 0x1A`) at `0` (unobservable in-session
-    because retail resolves no part pair on `state + 0x2EC`).
+  - pkg-1229 seeds the two player models with their contact record and `Word1A`, and the
+    menu-started rival test proves that the pair sweep can cost both players health while the
+    movement contact still resolves no pair and applies no push. The old expectation of no rival
+    contact damage is stale for that proven pair path.
+  - Kai's playtest still has to distinguish those paths and confirm the remaining absent entities:
+    static type-11 scenery, types 27/31, and the kind-0x17 wreck named by `func_80031690` remain
+    unported and stay owned by this entry's Status residual above.

@@ -565,6 +565,14 @@ decode and the compositor of todo 165 are unchanged.
   land and the start arms only when the read has already stopped (`gStartVagmAudioStream.c:58-59`
   requires `unk20 != 0`); that ordering is unverified. No runtime trace on retail hardware or an
   emulator was taken (device-only check, not performed here).
+- **pkg-1229 re-confirmed the synchronous whole-image completion limit above and added two
+  host-I/O limits.** The production `PopCompletedModuleAsset(1)` always finds an empty asset list
+  because the parser queues no stream asset (`src/FutureCop.View/PortraitPlayback.cs:331-336`; C
+  `src/game/memory-resources/gPopCompletedModuleAsset.c:51-70`), and the chunk arms decode from the
+  pre-walked mission image rather than retained read buffers, so every parsed node is recycled
+  (`PortraitPlayback.cs:341-358,382-411`; C `src/game/memory-resources/gParseStreamedModuleChunks.c`).
+  The non-empty C asset-pop branch needs a queued asset and remains unproven; PR text must not claim
+  that this full path is live.
 - The post-completion repositioned read (`gStartVagmAudioStream.c:67-69`: `unk0C = -1`, which
   disables the read callback's `RVWS` stop, and `unk08 = unk4C + unk48 + gVagmNextChunkIndex * 0x6000`)
   is not ported; the VAGM blocks live only in that region, so the parser's VAGM arm stays unreachable
