@@ -1211,6 +1211,7 @@ public sealed class SkyCaptainTarget : LiveEntity
         // handler (gEntityBaseHandler.c:83-87).
         Uv92 = (byte)record.U8(0x22);
         Uv93 = (byte)record.U8(0x23);
+        SeedTeamAndGroup(record);
         if (system.Drone is { } drone)
         {
             Health = MaxHealth = unchecked((short)drone.Body.F1E);
@@ -1241,8 +1242,16 @@ public sealed class SkyCaptainTarget : LiveEntity
         {
             // A null Coord is the grounded corpse, whose flag 4 keeps it out of the pair pass.
             if (Coord is null) return null;
+            return BodyCoord ?? Coord;
+        }
+    }
+
+    private CollisionCoord? BodyCoord
+    {
+        get
+        {
             if (_system.Drone is not { } d ||
-                _system.ModelSource?.Invoke(_system.ModelId) is not { } model) return Coord;
+                _system.ModelSource?.Invoke(_system.ModelId) is not { } model) return null;
             var body = d.Body;
             var basis = new int[9];
             for (int r = 0; r < 3; r++)
@@ -1252,6 +1261,18 @@ public sealed class SkyCaptainTarget : LiveEntity
                 Math.Max(0, (int)body.F12C), basis);
         }
     }
+
+    /// <summary>
+    /// obj+0x5C/+0x68 for the message-12 query. The grounded corpse leaves the pair pass through its
+    /// flag word, not by losing the coordinate, so this does not follow <see cref="PairCoord"/>'s null.
+    /// </summary>
+    public override CollisionCoord QueryCoord => BodyCoord ?? base.QueryCoord;
+
+    /// <inheritdoc/>
+    public override int Word54 => _system.Drone?.Body.Pos[1] ?? 0;
+
+    /// <summary>obj+0x84: written once at spawn (gInitHoverEnemy.c:233).</summary>
+    public override int Word84 => _system.Drone?.Body.F84 ?? 0;
 
     /// <inheritdoc/>
     public override (int X, int Z) GroundPosition =>

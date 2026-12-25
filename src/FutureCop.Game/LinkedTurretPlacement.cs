@@ -647,14 +647,7 @@ public sealed class CsacLinkedBaseEntity : LiveEntity, ICsacNodeId
         X = pose.Tx;
         Y = pose.Ty;
         Z = pose.Tz;
-        Team = record.Team;
-        Group = record.U8(0x1D);
-        // gInitEntityBase (8002A5F4.c:118,120): the live team/group bytes at obj +0x18/+0x17,
-        // seeded from the same record words as the read-only views above; the 0x42/0x43 command
-        // arms write the live bytes (gDispatchQueuedEntityCommands.c:145-150) and the message-12
-        // selectors 7/8 read them.
-        Team18 = (byte)record.Team;
-        Group17 = (byte)record.U8(0x1D);
+        SeedTeamAndGroup(record);
         Parent = parent;
         Animation = animation;
 
@@ -702,10 +695,10 @@ public sealed class CsacLinkedBaseEntity : LiveEntity, ICsacNodeId
     public int Z { get; }
 
     /// <summary>Team byte (<c>obj +0x18</c>, from <c>tACT +0x1C</c>).</summary>
-    public int Team { get; }
+    public int Team => Team18;
 
     /// <summary>Group byte (<c>obj +0x17</c>, from <c>tACT +0x1D</c>).</summary>
-    public int Group { get; }
+    public int Group => Group17;
 
     /// <summary>The type-8 unit this base belongs to (<c>obj +0xB4</c>, gInitObjectFromDef.c:298).</summary>
     public SpawnedCsacUnit? Parent { get; }

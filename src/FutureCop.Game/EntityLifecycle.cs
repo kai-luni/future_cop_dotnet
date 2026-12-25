@@ -239,21 +239,51 @@ public abstract class LiveEntity
     /// <summary>obj+0x50 / +0x58: the position the active-list cull measures (8004DF28.c:119-129).</summary>
     public abstract (int X, int Z) GroundPosition { get; }
 
+    /// <summary>obj+0x50, the x word of the position vector.</summary>
+    public virtual int Word50 => GroundPosition.X;
+
     /// <summary>
-    /// obj+0x54: the y word of the position vector. gInitEntityBase copies the spawn source's
-    /// +0x0C word here (8002A5F4.c, the position triple into obj+0x50/+0x54/+0x58) and the movers
-    /// rewrite it. Classes that model the full position vector override this; the base answer is
-    /// 0, the word of an entity whose y the port does not model (recorded in the todo 344 census).
+    /// obj+0x54, the y word of the position vector: gInitEntityBase.c:159 copies the spawn source's
+    /// position triple and the class initializers and movers rewrite it. Every class of the port
+    /// that carries the position vector overrides this.
     /// </summary>
     public virtual int Word54 => 0;
 
+    /// <summary>obj+0x58, the z word of the position vector.</summary>
+    public virtual int Word58 => GroundPosition.Z;
+
     /// <summary>
-    /// obj+0x84: the per-class word gQueryBaseEntityField selector 4 reads
-    /// (gQueryBaseEntityField.c:4). Its meaning is class-specific - the mover's current speed
-    /// (RailPathMover), the enemy state word (8005F6E8.c:78) - so the base answers 0 and each
-    /// class overrides it only where the port models the word with evidence (todo 344 census).
+    /// obj+0x84, the speed word. gInitEntityBase.c:164 stores 0 for every entity (asm 0x8002A7E4),
+    /// and the only entity writers after it are the rail mover (gStepPathMover.c:183,
+    /// gResolveRailMoverContact.c, gUpdateType26Actor.c), the hover flyer (gInitHoverEnemy.c:233),
+    /// the player locomotion (gTickOnFootPhysics.c:912, gTickHoverPhysics.c:498), the projectiles
+    /// (gProjectileInit.c:198 and their movers) and the unported type-27 actor (gSetActorMode.c:134).
+    /// Those classes override this; for every other class 0 is the retail word.
     /// </summary>
     public virtual int Word84 => 0;
+
+    /// <summary>
+    /// obj+0x5C..+0x68 as gQueryBaseEntityField selector 5 reads it, for every entity. gInitEntityBase
+    /// seeds +0x5C with the source position (gInitEntityBase.c:160) and a model-less instance has
+    /// radius 0 (gInitModelInstance.c); the class initializers then store the transformed frame
+    /// centre. <see cref="PairCoord"/> is the same field for the collision passes, which the port
+    /// takes an entity out of by answering null there.
+    /// </summary>
+    public virtual CollisionCoord QueryCoord =>
+        PairCoord ?? Coord ?? new CollisionCoord(Word50, Word54, Word58, 0, 0, 0);
+
+    /// <summary>
+    /// The team and group bytes of gInitEntityBase.c:118,120: source +0x1C to obj+0x18 and +0x1D to
+    /// obj+0x17, for every entity whose message 2 runs the base create. Each is one byte in retail:
+    /// the 0x42/0x43 command arms (gDispatchQueuedEntityCommands.c:145-150) and the outpost capture
+    /// (gTryCaptureObjective.c) overwrite it, so the class views read the live byte.
+    /// </summary>
+    protected void SeedTeamAndGroup(EntityRecord record)
+    {
+        ArgumentNullException.ThrowIfNull(record);
+        Team18 = unchecked((byte)record.Team);
+        Group17 = unchecked((byte)record.U8(0x1D));
+    }
 
     /// <summary>The entity's message handler (the function pointer at obj+0x04).</summary>
     public abstract int HandleMessage(int message, EntityWorld world, object? data);
@@ -300,9 +330,9 @@ public abstract class LiveEntity
         switch (selector)
         {
             case 0: return entity.Health;      // :62-63, s16 +0x1C sign-extended
-            case 1: return entity.GroundPosition.X; // :64-65, s32 +0x50
+            case 1: return entity.Word50;      // :64-65, s32 +0x50
             case 2: return entity.Word54;      // :66-67, s32 +0x54
-            case 3: return entity.GroundPosition.Z; // :68-69, s32 +0x58
+            case 3: return entity.Word58;      // :68-69, s32 +0x58
             case 4: return entity.Word84;      // :70-71, s32 +0x84
             case 5: return QueryPlayerSurfaceGap(entity, world); // :72-85
             case 7: return entity.Group17;     // :86-87, u8 +0x17
@@ -326,15 +356,18 @@ public abstract class LiveEntity
     /// session the second entry is null - gRetireAndFreeAllEntities (func_8004CCDC) clears both
     /// slots and only gInitPlayerUnit (func_800579D4) writes the slot of a spawned player unit,
     /// one per solo session - so a solo selector-5 query reads the words at absolute addresses
-    /// 0x5C..0x64 and 0x68 of the null page, whose contents are boot-state dependent and outside
-    /// this port's evidence. No shipped script issues selector 5 (todo 344 census), so the port
-    /// refuses the read instead of inventing a value: an empty slot throws.
+    /// 0x5C..0x64 and 0x68 of the null page. The kernel owns that page: the psx-spx memory map gives
+    /// 0x60 = 2 (RAM megabytes), 0x64 = 0 and 0x68 = 0xFF, but documents no value for 0x5C, the last
+    /// word of the unused debug-break vector, and the game writes none (its only absolute low stores
+    /// are 0x80..0x8C, asm func_80077340). The x of that phantom player is therefore unknown. No
+    /// shipped script issues selector 5 (todo 344 census), so the port refuses the read instead of
+    /// inventing a value: an empty slot throws.
     /// </remarks>
     private static int QueryPlayerSurfaceGap(LiveEntity entity, EntityWorld world)
     {
-        var coord = entity.PairCoord;
-        int[] self = { coord?.X ?? 0, coord?.Y ?? 0, coord?.Z ?? 0 };
-        int selfRadius = coord?.Radius ?? 0;
+        var coord = entity.QueryCoord;
+        int[] self = { coord.X, coord.Y, coord.Z };
+        int selfRadius = coord.Radius;
         int min = int.MaxValue;                                        // :73
         for (int slot = 0; slot < 2; slot++)                           // :74-82, two iterations
         {
@@ -606,6 +639,7 @@ public sealed class ProjectileContact : LiveEntity
         _recordId = (shooterRecordId | 0x8000) & 0xFFFF;
         Word1A = damage;
         SlotIndex = slotIndex;
+        Health = MaxHealth = SpawnHealth;
         _y = y;
         Blast = blast;
         _position = (x, z);
@@ -625,8 +659,32 @@ public sealed class ProjectileContact : LiveEntity
     /// <summary>Entity type 2 (8005E47C.c: args.kind = 2).</summary>
     public override int DispatchType => 2;
 
-    /// <summary>obj+0x18: compared for type-2 pairs (gHandleDirectShotProjectile.c:141).</summary>
-    public byte Kind { get; init; }
+    /// <summary>args.unk18 of every projectile spawner (gSpawnDirectShot.c:91), the spawn health.</summary>
+    public const short SpawnHealth = 0x28;
+
+    /// <summary>
+    /// obj+0x18, the shooter's team byte (gSpawnDirectShot.c:77 <c>args.unk1C = ent-&gt;unk18</c>),
+    /// compared for type-2 pairs (gHandleDirectShotProjectile.c:141).
+    /// </summary>
+    public byte Kind { get => Team18; init => Team18 = value; }
+
+    /// <summary>
+    /// obj+0x84: the projectile's speed scale (gProjectileInit.c:198, the kind-7/15 movers store
+    /// <c>length(velocity) / 300</c>, gStepProjectileMotion.c:264).
+    /// </summary>
+    public int Speed { get; init; }
+
+    /// <inheritdoc/>
+    public override int Word84 => Speed;
+
+    /// <summary>
+    /// obj+0x5C/+0x68 of the projectile's model instance. Kept apart from <see cref="LiveEntity.Coord"/>:
+    /// the port runs the projectile's own pair pass before it is spawned and it must not join another.
+    /// </summary>
+    public CollisionCoord? InstanceCoord { get; init; }
+
+    /// <inheritdoc/>
+    public override CollisionCoord QueryCoord => InstanceCoord ?? base.QueryCoord;
 
     /// <summary>obj+0x50/+0x54/+0x58: the position the message-4 blast is centred on.</summary>
     public (int X, int Y, int Z) Position => (_position.X, _y, _position.Z);

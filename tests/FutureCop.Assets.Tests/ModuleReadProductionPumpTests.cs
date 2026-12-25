@@ -129,13 +129,13 @@ public sealed class ModuleReadProductionPumpTests
     }
 
     /// <summary>
-    /// Without a second RVWS header the callback's stop never fires from the stream data: the
-    /// reads run to the image end, where the whole-image host's terminal position
-    /// (gCompleteModuleBufferRead.c:82-85) ends the read, and the delivered walk words stay the
-    /// authority for the final reader-word values.
+    /// Without a second RVWS header the reads run to the end of the file, whose length is the slot's
+    /// terminal word (gOpenCdFileSlot.c, gInitModuleStream.c:189-195): the callback recognizes the
+    /// position, sets the stop byte and still delivers the short last buffer
+    /// (gCompleteModuleBufferRead.c:77-91).
     /// </summary>
     [Fact]
-    public void ServiceChunks_WithoutABoundaryStop_RunsToTheImageEndAndKeepsTheDeliveredWords()
+    public void ServiceChunks_WithoutABoundaryStop_StopsAtTheTerminalPosition()
     {
         var mission = BuildMission(stopAtBoundary: false);
         var ring = new ScriptEventRing(() => 0u, () => 0x40);
@@ -150,8 +150,10 @@ public sealed class ModuleReadProductionPumpTests
         portrait.ServiceChunks();
 
         Assert.Equal(2, host.ReadCount); // the stream buffer and the short read at the image end
-        Assert.Equal(walk.ReadEnd, portrait.ReadPosition);
-        Assert.Equal(walk.StoppedAtBoundary, portrait.ReadStopped);
+        Assert.Equal(mission.Length, host.FileSize);
+        Assert.Equal(mission.Length, portrait.ModuleRead.EndPosition);
+        Assert.Equal(mission.Length, portrait.ReadPosition);
+        Assert.True(portrait.ReadStopped);
         // The stop left the two unread supply nodes in their pending cells, as in the boundary
         // case; the two read nodes cycled back into the reusable list.
         Assert.Equal(2, CountNodes(portrait.ModuleRead.ReusableHead));
@@ -205,5 +207,65 @@ public sealed class ModuleReadProductionPumpTests
         Assert.All(read.CompletedBuffers, cell => Assert.Null(cell));
         Assert.All(read.PendingBuffers, cell => Assert.Null(cell));
         Assert.Null(read.ParseHead);
+    }
+
+    /// <summary>
+    /// Every stream of every shipped mission, requested back to back on one playback: the read count,
+    /// each read's position and the final reader words follow a plain scan of the file for the second
+    /// RVWS-headed 0x6000 buffer (gCompleteModuleBufferRead.c:94-100), the four supply nodes are all
+    /// accounted for after each request, and the chunks reach the arms in file order. Streams of five
+    /// reads need a recycled buffer.
+    /// </summary>
+    [MissionFact(M2C)]
+    public void EveryShippedStream_LeavesTheWordsOfItsOwnRead()
+    {
+        int streams = 0, longest = 0;
+        foreach (string name in new[]
+                 {
+                     "PA/CONFT.MIS", "PA/HK.MIS", "PA/JOKE.MIS", "PA/OVMP.MIS", "PA/SLIM.MIS", "CW/LAX1.MIS",
+                     "CW/LAX2.MIS", "CW/M1A1.MIS", M2C, "CW/M3A.MIS", "CW/M3B.MIS", "CW/M4A1.MIS", "CW/OV.MIS", "CW/UN.MIS",
+                 })
+        {
+            var bytes = File.ReadAllBytes(RetailMissions.Find(name)!);
+            int table = CanmPortraitBank.FindStreamTable(bytes);
+            int entries = (BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(table - 8)) - 12) / 12;
+            int streamBase = BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(0x14));
+            var ring = new ScriptEventRing(() => 0u, () => 0x40);
+            var portrait = new PortraitPlayback(ring, bytes);
+            var read = portrait.ModuleRead;
+            Assert.Equal((streamBase, bytes.Length, true), (read.ReadPosition, read.EndPosition, read.StopByte));
+            var positions = new List<int>();
+            var host = read.ReadFileSlot!;
+            read.ReadFileSlot = (slot, node, size, completion) =>
+            {
+                positions.Add(node.Position);
+                host(slot, node, size, completion);
+            };
+            for (int id = 0; id < entries; id++)
+            {
+                int start = streamBase + BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(table + id * 12 + 4));
+                var expected = new List<int>();
+                int headers = 0, at = start;
+                while (at < bytes.Length && headers < 2)
+                {
+                    expected.Add(at);
+                    if (BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(at)) == CanmPortraitBank.RvwsHeaderTag) headers++;
+                    at = Math.Min(at + 0x6000, bytes.Length);
+                }
+                positions.Clear();
+                ring.Flags = 0x40;
+                portrait.StartStream(id);
+                portrait.ServiceChunks();
+                Assert.True(expected.SequenceEqual(positions), $"{name} stream {id}: {string.Join(",", positions)}");
+                Assert.Equal((at, true, id), (read.ReadPosition, read.StopByte, read.ActiveStreamId));
+                Assert.False(read.Busy);
+                Assert.Equal(4, CountNodes(read.ReusableHead) + read.PendingBuffers.Count(n => n is not null));
+                Assert.Equal(Math.Min(2, CanmPortraitBank.SelectStream(bytes, id).Chunks
+                    .Count(c => c.Kind == CanmPortraitBank.ModuleStreamChunkKind.Canm)), portrait.ChunkCount);
+                streams++;
+                longest = Math.Max(longest, positions.Count);
+            }
+        }
+        Assert.Equal((1012, 5), (streams, longest));
     }
 }

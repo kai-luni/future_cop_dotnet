@@ -42,7 +42,7 @@ public sealed class ObjectiveChildPart : LiveEntity
     public int ModelId { get; }
 
     /// <summary>unk104-&gt;unk18: owning team, mirrored on capture (8002D1A0.c:201).</summary>
-    public int Team { get; internal set; }
+    public int Team { get => Team18; internal set => Team18 = unchecked((byte)value); }
 
     // Health (unk104->unk1C, mirrored by messages 9/11/14, 8002D664.c:160) and Flags (+0x24: bit
     // 0x2000000 mirrored by 8002D664.c:155-159, bit 8 set by message 4, 8002D664.c:173) are the
@@ -81,6 +81,17 @@ public sealed class ObjectiveChildPart : LiveEntity
 
     /// <inheritdoc/>
     public override (int X, int Z) GroundPosition => Parent is { } p ? (p.X, p.Z) : (0, 0);
+
+    /// <summary>obj+0x54: the ground-placed y of gInitType11Entity, which <see cref="CaptureObjective.Y"/> holds.</summary>
+    public override int Word54 => Parent?.Y ?? 0;
+
+    /// <summary>
+    /// obj+0x5C: frame 0's centre under the part's own yaw (gInitType11Entity.c:185-186);
+    /// <see cref="LiveEntity.Coord"/> is bound with the identity basis.
+    /// </summary>
+    public override CollisionCoord QueryCoord => Parent is { } p && Coord?.PartPose is { } pose
+        ? CollisionCoord.FromModel(p.X, p.Y, p.Z, pose.Model, 0, ScriptRender.Rotation(p.ChildAngle, 0, 0).W)
+        : base.QueryCoord;
 
     /// <summary>
     /// gHandleType11EntityMessages (8002DEA8.c:60-100) for the chain's messages: message 10 is the
@@ -171,7 +182,7 @@ public sealed class CaptureObjective : LiveEntity, IEntityCommandTarget
     public int CaptureMode { get; private set; }
 
     /// <summary>obj+0x18: the owning team.</summary>
-    public int Team { get; private set; }
+    public int Team { get => Team18; private set => Team18 = unchecked((byte)value); }
 
     /// <summary>obj+0x23, set to <see cref="MarkA"/> or <see cref="MarkB"/> by a capture.</summary>
     public int Mark { get; private set; }
@@ -186,7 +197,7 @@ public sealed class CaptureObjective : LiveEntity, IEntityCommandTarget
     public byte StateDE { get; private set; }
 
     /// <summary>obj+0x17: group byte copied from tACT +0x1D (8002A5F4.c:120).</summary>
-    public int Group { get; }
+    public int Group => Group17;
 
     /// <summary>Four { kind, value } command slots at obj+0x0C (gSendEntityCommand, 8004DA84.c:57-63).</summary>
     public EntityCommandQueue? CommandQueue { get; set; }
@@ -316,7 +327,7 @@ public sealed class CaptureObjective : LiveEntity, IEntityCommandTarget
         ReachWord = reachWord; Team = team; Mark = mark; Value92 = value92; Value93 = value93;
         Flags = flags; ModelId = modelId; ChildModelId = childModelId; FrameScript = script;
         Heading = heading; ChildAngle = childAngle;
-        Group = group;
+        Group17 = unchecked((byte)group);
         PropFlags = propFlags;
         Speed = speed;
         Range = range;
@@ -332,6 +343,8 @@ public sealed class CaptureObjective : LiveEntity, IEntityCommandTarget
             ChildPart = new ObjectiveChildPart(childModelId, team, value92, value93, childFlags)
             {
                 Parent = this, Health = health, MaxHealth = health,
+                // The part is created from the outpost's own state block (gInitObjectFromDef.c:285).
+                Group17 = unchecked((byte)group),
             };
     }
 
@@ -343,6 +356,24 @@ public sealed class CaptureObjective : LiveEntity, IEntityCommandTarget
 
     /// <inheritdoc/>
     public override (int X, int Z) GroundPosition => (X, Z);
+
+    /// <summary>obj+0x50: the child part's vertex the init moves the outpost onto (gInitObjectFromDef.c:385-386).</summary>
+    public override int Word50 => Pose.Tx;
+
+    /// <inheritdoc/>
+    public override int Word54 => Pose.Ty;
+
+    /// <inheritdoc/>
+    public override int Word58 => Pose.Tz;
+
+    /// <summary>
+    /// obj+0x5C: <see cref="ReferenceVertex"/> once the model is bound (gInitObjectFromDef.c:397-398);
+    /// <see cref="LiveEntity.Coord"/> keeps the capture position.
+    /// </summary>
+    public override CollisionCoord QueryCoord => Model is { } model
+        ? CollisionCoord.FromFrameBounds(ReferenceVertex.X, ReferenceVertex.Y, ReferenceVertex.Z,
+            model.FrameBounds, Animation?.Frame ?? 0)
+        : base.QueryCoord;
 
     /// <summary>
     /// The outpost of a type-0x24 record. <paramref name="y"/> replaces the record's y because the

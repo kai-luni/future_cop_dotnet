@@ -1323,8 +1323,7 @@ public sealed partial class LevelScene
             // pushes that signed answer so a script can branch on it.
             _purchasePads.VmState.OnSelfMessageQuery = (owner, arg) =>
                 owner is null || _entities is null ? 0 : owner.HandleMessage(12, _entities, arg);
-            _purchasePads.VmState.OnQueryMessageByTag = (tag, arg) =>
-                _entities?.SendMessageByTag(tag, arg) ?? 0;
+            _purchasePads.VmState.OnQueryMessageByTag = QueryMessageByTag;
         }
         _entities.OnSpawnedUnitRetired = _csacSpawner.RecordSpawnedUnitRetirement;
         // Csac keeps the two inline scripts at header +0x38, split by the length at +0x30
@@ -1480,7 +1479,28 @@ public sealed partial class LevelScene
     {
         if (unit is null || _entities is not { } world || actorId == 0) return;
         unit.Team = ResolvePlayerTeam(actorId);
+        // obj+0x17: the same base create copies the record's +0x1D (gInitEntityBase.c:120).
+        unit.Group17 = unchecked((byte)(MissionEntities.Load(_file)
+            .FirstOrDefault(r => r.Type == 1 && r.Id == actorId)?.U8(0x1D) ?? 0));
+        unit.QueryCoordSource = () => PlayerPairCoord(unit.RecordId, unit.WorldX, unit.WorldY, unit.WorldZ);
         if (unit.RuntimeId == 0) world.AssignRuntimeId(unit);
+    }
+
+    /// <summary>
+    /// gSendMessageByTag (func_8004DE80) over the scene's whole D_8009FA40. The port keeps the player
+    /// entities and the drone outside <see cref="EntityWorld.Units"/>, so they are asked when no unit
+    /// carries the tag; no shipped mission gives one of them a unit's id, so the list position does
+    /// not matter. Registry objects (elevators, movers, placed props) are not message-12 receivers.
+    /// </summary>
+    private int QueryMessageByTag(int tag, int arg)
+    {
+        if (_entities is not { } world) return 0;
+        foreach (var unit in world.Units)
+            if ((unit.RecordId & 0xFFFF) == tag) return world.SendMessageByTag(tag, arg);
+        foreach (var player in _playerEntitySlots)
+            if (player is not null && (player.RecordId & 0xFFFF) == tag) return player.HandleMessage(12, world, arg);
+        return _skyCaptain?.Target is { } drone && (drone.RecordId & 0xFFFF) == tag
+            ? drone.HandleMessage(12, world, arg) : 0;
     }
 
     private void BindInitialPickupsToCsacSpawner()
@@ -1498,7 +1518,8 @@ public sealed partial class LevelScene
             if (item is null) continue;
             slot.TotalSpawned++;
             if (slot.RemainingCount > 0) slot.RemainingCount--;
-            var entity = new PickupEntity(slot.Record, item.X, item.Z);
+            var entity = new PickupEntity(slot.Record, item,
+                new PickupInstance(slot.Record, item, ModelById(item.ModelId)));
             _entities.Spawn(entity, targetable: true);
             _pickupEntities[item] = entity;
         }
@@ -1543,6 +1564,9 @@ public sealed partial class LevelScene
         var pickup = WeaponPickups.FromRecord(slot.Record, Map);
         if (pickup is null) return;
         unit.Y = pickup.Y;
+        var instance = new PickupInstance(slot.Record, pickup, ModelById(pickup.ModelId));
+        unit.QueryCoordSource = instance.Coord;
+        unit.FrameTickSink = instance.Tick;
         _pickupEntities[pickup] = unit;
         _pickupField.Add(pickup);
     }
@@ -1554,15 +1578,64 @@ public sealed partial class LevelScene
         LiveEntity.Retire(entity, _entities);
     }
 
+    /// <summary>
+    /// obj+0x5C/+0x68 of a type-0x10 pickup. gInitRotatingProp snaps only +0x54, so +0x5C keeps the
+    /// source position of the base create until message 6 of a spinning pickup steps the yaw +0xC6 by
+    /// <c>dt * +0xD4</c> and stores the frame centre under it (gHandleRotatingPropMsg.c, case 6). The
+    /// drawn pickup does not turn yet; only the message-12 query reads this.
+    /// </summary>
+    private sealed class PickupInstance
+    {
+        private readonly EntityRecord _record;
+        private readonly WeaponPickup _pickup;
+        private readonly Model? _model;
+        private readonly int _step;                     // +0xD4
+        private readonly int[] _basis = new int[9];
+        private int _yaw;                               // +0xC6
+        private bool _placed;
+
+        internal PickupInstance(EntityRecord record, WeaponPickup pickup, Model? model)
+        {
+            _record = record;
+            _pickup = pickup;
+            _model = model;
+            _step = pickup.Angle >= 0 ? 0 : ((pickup.Rate << 4) / 218) >> 4;
+        }
+
+        internal void Tick(int dt)
+        {
+            if (_step == 0) return;
+            _yaw = unchecked(_yaw + dt * _step) & 0xFFF;
+            MechWalker.RotationMatrix(_yaw, 0, 0, _basis);
+            _placed = true;
+        }
+
+        internal CollisionCoord Coord()
+        {
+            if (_model is null)
+                // gInitRotatingProp.c: without a model +0x68 is the largest raw extent << 4.
+                return new CollisionCoord(_record.X, _record.Y, _record.Z,
+                    Math.Max(Math.Max(_pickup.HalfX, _pickup.HalfY), _pickup.HalfZ), 0, 0);
+            return _placed
+                ? CollisionCoord.FromModel(_pickup.X, _pickup.Y, _pickup.Z, _model, 0, _basis)
+                : CollisionCoord.FromFrameBounds(_record.X, _record.Y, _record.Z, _model.FrameBounds);
+        }
+    }
+
     private sealed class PickupEntity : LiveEntity
     {
         private readonly int _recordId;
         private readonly (int X, int Z) _ground;
+        private readonly int _y;
+        private readonly PickupInstance _instance;
 
-        public PickupEntity(EntityRecord record, int x, int z)
+        public PickupEntity(EntityRecord record, WeaponPickup item, PickupInstance instance)
         {
             _recordId = record.Id;
-            _ground = (x, z);
+            _ground = (item.X, item.Z);
+            _y = item.Y;
+            _instance = instance;
+            SeedTeamAndGroup(record);
             DamageScript = record.Scripts.ElementAtOrDefault(0);
             RetireScript = record.Scripts.ElementAtOrDefault(1);
             FrameScript = record.Scripts.ElementAtOrDefault(2); // gInitEntityBase.c:107-110
@@ -1572,8 +1645,13 @@ public sealed partial class LevelScene
         public override int RecordId => _recordId;
         public override int DispatchType => WeaponPickups.PlacementPayloadType;
         public override (int X, int Z) GroundPosition => _ground;
-        public override int HandleMessage(int message, EntityWorld world, object? data) =>
-            BaseHandler(message, this, world, data);
+        public override int Word54 => _y;
+        public override CollisionCoord QueryCoord => _instance.Coord();
+        public override int HandleMessage(int message, EntityWorld world, object? data)
+        {
+            if (message == LiveObjectRegistry.MessageFrameTick && data is int dt) _instance.Tick(dt);
+            return BaseHandler(message, this, world, data);
+        }
     }
 
     /// <summary>
@@ -4583,12 +4661,20 @@ public sealed partial class LevelScene
         {
             var basis = ShotMotion.FlightBasis(shot.Direction);
             var shotCoord = CollisionCoord.FromModel(shot.X, shot.Y, shot.Z, shot.Model, basis: basis);
-            int shooterId = ReferenceEquals(weapons, _secondWeapons) ? _secondPlayerId : Actor.Id;
+            bool second = ReferenceEquals(weapons, _secondWeapons);
+            int shooterId = second ? _secondPlayerId : Actor.Id;
+            var shooter = second ? _secondPlayerUnit : _playerUnit;
             var projectile = new ProjectileContact(shooterId, unchecked((short)shot.Definition.ObjWord00),
                 (byte)shot.Definition.ObjWord0E, shot.X, shot.Z, shot.Y,
                 weapons.IsKind15(shot) ? ProjectileBlast.None
                     : ProjectileBlast.FromDefinition(shot.Definition, shot.Muzzle.X, shot.Muzzle.Y, shot.Muzzle.Z),
-                flightAxis: shot.Direction);
+                flightAxis: shot.Direction)
+            {
+                Kind = shooter?.Team18 ?? 0,        // gSpawnDirectShot.c:77, gSpawnLobShot.c: ent->unk18
+                Group17 = shooter?.Group17 ?? 0,    // gSpawnDirectShot.c:76: ent->unk17
+                Speed = weapons.IsKind15(shot) ? 0 : shot.SpeedScale,
+                InstanceCoord = shotCoord,
+            };
             DeliverShotContact(world, projectile, shotCoord, extraTargets, BindShotTargetPose, EntityAimPoint);
             // A contact that was spawned into the list touched an entity: the shot left the weapon.
             if (projectile.RuntimeId == 0) continue;
