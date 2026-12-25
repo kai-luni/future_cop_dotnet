@@ -227,6 +227,8 @@ public sealed partial class LevelScene
         {
             view.Id = id;       // re-attached: valid candidate again
         }
+        // The unit behind the view, which a contacted type-26 actor takes as its target.
+        view.Source = _playerEntitySlots.FirstOrDefault(unit => unit is not null && unit.RecordId == id);
         view.PositionX = target.X;
         view.PositionY = target.Y;
         view.PositionZ = target.Z;
@@ -262,6 +264,7 @@ public sealed partial class LevelScene
             view.Team14 = unchecked((ushort)_skyCaptain.Team);
         }
         view.Id = record.Id;
+        view.Source = _skyCaptain.Target;
         view.PositionX = drone.Body.Pos[0];
         view.PositionY = drone.Body.Pos[1];
         view.PositionZ = drone.Body.Pos[2];

@@ -76,6 +76,7 @@ public sealed class MoverObject : IRegisteredMapObject, IGroundSurface, ISceneRe
         Z = record.Z;
         SoundState = (byte)record.U8(0x21);
         SoundChannel = -1;
+        Health = unchecked((short)record.Health);
         ObjectFlags = record.Flags & ~LoopChannelFlag;
         if ((ObjectFlags & 0x80) != 0) ObjectFlags |= 0x01000000;
 
@@ -242,6 +243,13 @@ public sealed class MoverObject : IRegisteredMapObject, IGroundSurface, ISceneRe
         }
         return false;
     }
+
+    /// <summary>
+    /// obj+0x1C (s16): health. Messages 11 and 14 fall through to gEntityBaseHandler
+    /// (gHandleMoverEntityMsg.c:47-52), whose damage arm the pair sweep reaches through the mover's
+    /// <see cref="CollisionListProxy"/>; six shipped CW movers lack the ignore-hits bit 0x80.
+    /// </summary>
+    public short Health { get; internal set; }
 
     /// <inheritdoc/>
     public int OnMessage(int message, int arg2, int arg3)

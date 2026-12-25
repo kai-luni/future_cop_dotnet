@@ -1484,6 +1484,7 @@ public sealed partial class LevelScene
             .FirstOrDefault(r => r.Type == 1 && r.Id == actorId)?.U8(0x1D) ?? 0));
         unit.QueryCoordSource = () => PlayerPairCoord(unit.RecordId, unit.WorldX, unit.WorldY, unit.WorldZ);
         if (unit.RuntimeId == 0) world.AssignRuntimeId(unit);
+        unit.SpawnCompanion(world).InstanceCoord = () => CompanionPairCoord(unit); // gInitPlayerUnit.c:205
     }
 
     /// <summary>
@@ -2162,9 +2163,10 @@ public sealed partial class LevelScene
 
         // gPrepareAndSubmitFrame.c:161-164: the views of a focus entity the load left behind.
         if (_frameIndex == 0) PlaceFocusViews();
-        // gStepGameplayFrameTime.c:89-95 may override gFrameDelta; gFrameTime (:71) never is. The
-        // raw channel is the host's raw elapsed diff when it carries one (a hitch above the 0x3C
-        // cap), else the frame delta itself; the focus override below rebinds only the simulation.
+        // gStepGameplayFrameTime.c:89-95 may override gFrameDelta while leaving gFrameTime alone.
+        // Unported demo playback (:98-107) rewrites both gFrameTime and gGameClock. The raw channel
+        // is the host's raw elapsed diff when it carries one (a hitch above the 0x3C cap), else the
+        // frame delta itself; the focus override below rebinds only the simulation.
         int clockDelta = rawClockDelta ?? dt;
         (dt, steps) = ApplyFocusFrameDelta(dt, steps);
 
@@ -2226,8 +2228,10 @@ public sealed partial class LevelScene
             _ = RunEntityWorldTick(steps, flags, pad, soloFrameDelta: dt, secondFlags, secondPad);
         // :192 func_80026D5C region pass (gRunSessionFrame.c:235 on the split frame): the sweep
         // refills the players' actor buckets, and the projectile pairs leave their shot list here.
-        UpdatePlayerCollisionCandidates();
+        RunPairSweep();
         DeliverShotContactsPhase();
+        // :209 func_80026D1C -> gDispatchEntityMsg0D (func_8004EC74), before the spawners of :210.
+        DispatchClosestMessages();
         // :210 gUpdateRegisteredSpawners: a due unit spawns before the sweep sees the list.
         int spawned = RunRegisteredSpawners(dt);
         // :211 func_80026D9C -> gTickScriptTimers (func_80049564), gRunSessionFrame.c:319 on the
@@ -2637,8 +2641,50 @@ public sealed partial class LevelScene
     /// <summary>Test observation of the frame-close phases (gRunSoloSessionFrame.c:210-212).</summary>
     internal Action<FramePhase>? FramePhaseTrace { get; set; }
 
-    /// <summary>gProcessDeferredEntityUpdates (:182, 8004CE04.c:49-66).</summary>
-    private void RunDeferredUpdates() => _entities?.ProcessDeferredUpdates();
+    /// <summary>
+    /// gProcessDeferredEntityUpdates (:182, 8004CE04.c:49-66). D_800A8F90 also holds the players (flag 8,
+    /// gInitPlayerUnit.c:207) and the registry objects, which the port keeps outside
+    /// <see cref="EntityWorld.Active"/>: a contact can take the health of either below 0. For a player
+    /// only the deaths of the pair sweep arrive here; enemy fire sends its own message 4
+    /// (<see cref="LevelEnemyFire"/>).
+    /// </summary>
+    private void RunDeferredUpdates()
+    {
+        if (_entities is not { } world) return;
+        world.ProcessDeferredUpdates();
+        foreach (var player in _contactDeaths)
+            if (player is { Health: < 0, Dead: false }) player.HandleMessage(4, world, null);
+        _contactDeaths.Clear();
+        foreach (var proxy in _collisionProxies.Values)
+        {
+            if (proxy.IsRetired || proxy.Health >= 0 && (proxy.Flags & LiveEntity.QuartileFlag) == 0) continue;
+            if (proxy.Source is not IRegisteredMapObject item || CollisionListProxy.Describe(item) is not { } live
+                || (live.Flags & 0x20000000) == 0) continue;
+            proxy.Refresh(item.Id, live.Flags, live.Coord);
+            world.ProcessDeferredUpdate(proxy);
+            proxy.StoreFlags();
+        }
+    }
+
+    private readonly List<PlayerUnit> _contactDeaths = new();
+
+    /// <summary>
+    /// func_80026D5C (:192) with the players it takes below 0 noted for the next frame's
+    /// <see cref="RunDeferredUpdates"/>.
+    /// </summary>
+    private void RunPairSweep()
+    {
+        bool first = _playerUnit is { Health: >= 0 }, second = _secondPlayerUnit is { Health: >= 0 };
+        UpdatePlayerCollisionCandidates();
+        if (first && _playerUnit is { Health: < 0 } p1) _contactDeaths.Add(p1);
+        if (second && _secondPlayerUnit is { Health: < 0 } p2) _contactDeaths.Add(p2);
+    }
+
+    /// <summary>func_80026D1C (:209): message 13 to the entities the pair sweep gave a closest partner.</summary>
+    private void DispatchClosestMessages()
+    {
+        if (_entities is { } world) _walkerWorld?.Candidates.DispatchClosestMessages(world);
+    }
 
     /// <summary>gUpdateRegisteredSpawners (:210, 800616A0.c): the Csac slot timers of the frame.</summary>
     private int RunRegisteredSpawners(int dt)
@@ -2651,7 +2697,15 @@ public sealed partial class LevelScene
     private int SweepRetiredEntities()
     {
         FramePhaseTrace?.Invoke(FramePhase.SweepRetired);
-        return _entities?.SweepRetired() ?? 0;
+        int freed = 0;
+        foreach (var (source, proxy) in _collisionProxies)
+        {
+            if (!proxy.IsRetired) continue;
+            ((IRegisteredMapObject)source).OnMessage(5, 0, 0);
+            _collisionProxies.Remove(source);
+            freed++;
+        }
+        return freed + (_entities?.SweepRetired() ?? 0);
     }
 
     /// <summary>The region-pass projectile pairs of the frame (<see cref="DeliverShotContacts"/>).</summary>
@@ -3937,21 +3991,21 @@ public sealed partial class LevelScene
     // gSlewEntityAim runs on the next live player tick (gUpdatePlayerEntity.c:227-236 returns).
     private readonly Gte.Mat?[] _respawnCompanion = new Gte.Mat?[2];
 
+    // gRespawnPlayerEntity.c:144 moves the companion's +0x50 only, so its box centre +0x5C stays where
+    // the player died until that same gSlewEntityAim.
+    private readonly CollisionCoord?[] _respawnCompanionCentre = new CollisionCoord?[2];
+
     private void ResetWalkerForRespawn(MechBody walker, PlayerActor actor, PlayerUnit unit)
     {
+        int slot = ReferenceEquals(walker, _walker) ? 0 : 1;
+        _respawnCompanionCentre[slot] = CompanionPairCoord(unit);
         walker.X = unit.WorldX;
         walker.Y = unit.WorldY;
         walker.Z = unit.WorldZ;
         // gRespawnPlayerEntity.c:140-144 reads the displayed frame and last locomotion matrix
         // before :177 resets either animation track.
         MechContact.RefreshCentre(walker);
-        var matrix = new Gte.Mat(walker.Basis, walker.X, walker.Y, walker.Z);
-        int slot = ReferenceEquals(walker, _walker) ? 0 : 1;
-        var anchor = PlayerAssembly.Point(PlayerForm.ModelOf(actor, _file.Models, 0),
-            walker.InstanceFrame, 0, matrix);
-        var aim = slot == 0 ? _playerAim : _secondPlayerAim;
-        _respawnCompanion[slot] = ScriptRender.Rotation(walker.Angle + aim.YawOffset, aim.Pitch, walker.Lift)
-            with { Tx = anchor.X, Ty = anchor.Y, Tz = anchor.Z };
+        _respawnCompanion[slot] = CompanionMatrix(walker, actor, slot == 0 ? _playerAim : _secondPlayerAim);
         MechSpawn.ResetCompoundState(walker, actor.Spawn?.Heading ?? 0);
     }
 
@@ -4540,8 +4594,9 @@ public sealed partial class LevelScene
         if (_entities is not { } world || _walker is null) return;
         CullActiveSolo();
         RunDeferredUpdates();
-        UpdatePlayerCollisionCandidates();
+        RunPairSweep();
         DeliverShotContacts(world);
+        DispatchClosestMessages();
         // A capture script of this step can queue a 0x3D pair through OnPostCaptureScript; the entry
         // pass applies it before the sweep, as func_8004CECC does. The pending-message timers are
         // stepped by the session frame in AdvancePurchasePads, so no elapsed time is passed here.
