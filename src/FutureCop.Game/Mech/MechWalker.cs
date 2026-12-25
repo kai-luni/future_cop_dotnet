@@ -747,8 +747,8 @@ public static partial class MechWalker
                     if (snap) self.Y = lane;
 
                     if (self.State == 0x0E && (self.Bits & 2) == 0) self.Bits |= 1;
-                    // func_80052708(self, func_8005220C(self)): the rival contact of a two-player
-                    // session, whose hit count doubles the wall impulse.
+                    // func_80052708(self, func_8005220C(self)): the actor and rival contacts, whose
+                    // hit count doubles the wall impulse.
                     PushOffWalls(self, world, MechContact.CheckPlayerContactHits(self, world));
 
                     if (anim != self.Clip || (self.Track.Index == 0 && anim != 0))

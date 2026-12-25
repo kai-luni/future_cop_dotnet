@@ -36,6 +36,13 @@ public sealed class CameraOverrideRetailCensusTests
         // gLoadActorChunk.c:103-105,157 and gRegisterUnitSpawner.c:142-144,157 take the
         // type from the matching tACT; gGetEntityHandlerForType.c:53-55 maps 80 to 80039C58,
         // which is the only reference to func_80039C58 and the only non-zero writer to D_8009F9A0.
+        // Asm census (asm/us/main.s): that writer is gp-relative and carries no symbol annotation -
+        // $gp = 0x8009F214 (set at 0x8009659C), so func_80039C58 takes with sw $s0, 0x78C($gp) at
+        // 0x80039D7C and drops with sw $zero, 0x78C($gp) at 0x80039E38/0x80039E54, while the only
+        // symbol-annotated store is the init clear sw $zero at 0x80024B1C. A symbol-name grep
+        // therefore misses the take (cross-check: D_8009FA24 appears both as %lo(D_8009FA24) and
+        // as 0x810($gp)). The type-80 dispatch arm is jtbl_80010E6C entry 0x4F (word at 0x80010FA8)
+        // in func_8002AE54, whose code at 0x8002AE80 returns func_80039C58.
         string disc = LevelTerrainTests.FindDisc()
             ?? throw new InvalidOperationException("Retail disc tree is absent");
         string[] actualFiles = Directory.EnumerateFiles(disc, "*", SearchOption.AllDirectories)

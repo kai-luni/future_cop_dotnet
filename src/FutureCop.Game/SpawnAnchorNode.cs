@@ -88,6 +88,16 @@ public sealed class SpawnAnchorNode
     public bool Detached { get; private set; }
 
     /// <summary>
+    /// <c>+0x34</c> points into the owner (<c>gCreateModelNode.c:181</c>, <c>:215-217</c>), so an attached
+    /// node always reads the owner's current instance.
+    /// </summary>
+    public void FollowOwner(SpawnModelInstance instance)
+    {
+        ArgumentNullException.ThrowIfNull(instance);
+        if (!Detached) Holder = instance;
+    }
+
+    /// <summary>
     /// The detach of <c>gSyncAttachedNodes.c:118-171</c>. Without node flag 4 the node takes a private
     /// copy of the instance (<c>:120-127</c>); with it - or when that allocation fails, which is not
     /// modelled - it freezes basis and effect point and drops the holder (<c>:129-168</c>).

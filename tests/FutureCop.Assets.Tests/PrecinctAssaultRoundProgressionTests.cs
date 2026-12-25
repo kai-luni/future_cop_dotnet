@@ -224,7 +224,8 @@ public sealed class PrecinctAssaultRoundProgressionTests
         Assert.Equal(PrecinctAssaultRoundLoop.ReloadMission, level.FinishScreenNextState);
 
         LeaveResults(flow);
-        Assert.Equal(MenuScreen.Loadout, flow.Screen);
+        Assert.Equal(MenuScreen.Hub, flow.Screen);
+        Assert.Equal(PrecinctAssaultMenus.Hub1P, flow.FrontEnd.ActiveMenu);
         Assert.Null(flow.Level);
         Assert.Equal(1, sceneLeft);
         Assert.Equal(0, entered);

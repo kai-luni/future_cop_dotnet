@@ -5,6 +5,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using FutureCop.Assets;
+using FutureCop.Game;
 using FutureCop.Game.Mech;
 using FutureCop.View;
 
@@ -32,7 +33,8 @@ public static class PanelBackdropPresentation
     {
         // gActivateMenuPanel.c:82-85 selects the backdrop in gSetupFrontEndMenus.c:159-227;
         // gUpdateAndDrawFrontEndMenu.c:371 calls gComposeScreenSlices.c:120-157 each frame.
-        int? descriptor = MenuFlow.BackdropDescriptorFor(flow.Screen, flow.FrontEnd.Session.Players);
+        // Results are drawn over the game frame, not the front-end backdrop.
+        int? descriptor = flow.Screen == MenuScreen.Results ? null : flow.FrontEnd.Panels.BackdropIndex;
         drawPanel(panel, unavailableArchive, flow.LastLoadErrorPath,
             descriptor is int d ? resolveBackdrop(d) : null);
     }
@@ -91,7 +93,7 @@ public sealed class MenuFlow
     private int _maxHealth;
     private int _maxHealthSecond;
 
-    public MainMenu Menu { get; } = new MainMenu();
+    public MainMenu Menu => FrontEnd.MainMenu;
     public PrecinctAssaultFrontEnd FrontEnd { get; } = new PrecinctAssaultFrontEnd();
     public MenuScreen Screen { get; private set; } = MenuScreen.Main;
     /// <summary>Highlighted row of the setup and loadout panels.</summary>
@@ -206,6 +208,38 @@ public sealed class MenuFlow
     /// </summary>
     public void AdvanceMovieWaitFrame() => FrameTickCounter += FrameTickStep;
 
+    // ---- interactive-loop frame pacing (func_80027E68, gWaitForInteractiveFrameTicks.c:37-55) ----
+
+    private InteractiveFramePacing? _framePacing;
+
+    /// <summary>
+    /// Wires the retail interactive-loop pacing boundary (gWaitForInteractiveFrameTicks,
+    /// func_80027E68, gWaitForInteractiveFrameTicks.c:37-55) into the host loop with the host's
+    /// game-clock reader and mapped-pad poll. The desktop host waits every frame through
+    /// <see cref="WaitForInteractiveFrameTicks"/> (tools/FcMainMenu/Program.cs); the TV host runs
+    /// one <see cref="PollInteractiveFrameTick"/> per NUI timer tick
+    /// (tools/FcMainMenu.Tizen/TvLevelControl.cs), the timer repeating the poll that retail's
+    /// do-while repeats internally.
+    /// </summary>
+    public void UseInteractiveFramePacing(Func<int> gameClock, Action pollMappedPads) =>
+        _framePacing = new InteractiveFramePacing(gameClock, pollMappedPads);
+
+    /// <summary>The wired pacing boundary; null until <see cref="UseInteractiveFramePacing"/> ran.</summary>
+    public InteractiveFramePacing? FramePacing => _framePacing;
+
+    /// <summary>
+    /// One whole gWaitForInteractiveFrameTicks wait of the interactive screen loop: polls the
+    /// mapped pads until five ticks passed since the base, publishing the frame time on every
+    /// poll and capping only the stored delta. Returns 0 when no boundary is wired.
+    /// </summary>
+    public int WaitForInteractiveFrameTicks() => _framePacing?.WaitForInteractiveFrameTicks() ?? 0;
+
+    /// <summary>
+    /// One poll iteration of the pacing boundary for timer-driven hosts; false when the wait did
+    /// not complete on this poll or no boundary is wired.
+    /// </summary>
+    public bool PollInteractiveFrameTick() => _framePacing?.PollInteractiveFrameTick() ?? false;
+
     /// <summary>
     /// D_8009F870: the front-end idle deadline. Retail resets it to the frame counter + 9000 on a
     /// button change of the front-end menu loop (gUpdateAndDrawFrontEndMenu.c:163-166, wired in
@@ -213,7 +247,7 @@ public sealed class MenuFlow
     /// counter passes it (:168-177, not ported); gPlayMovieClip.c:59 extends it by the playback's
     /// elapsed frame ticks so a watched clip does not count against the idle timeout.
     /// </summary>
-    public int IdleDeadline { get; set; }
+    public int IdleDeadline { get => FrontEnd.Panels.IdleDeadline; set => FrontEnd.Panels.IdleDeadline = value; }
 
     /// <summary>
     /// D_8009F874: the composed-slice cache index of gComposeScreenSlices (gComposeScreenSlices.c:66
@@ -332,7 +366,16 @@ public sealed class MenuFlow
         // every module name outside D_8009C1CC (gResolveModulePrefix.c:49-63).
         _crimeWarDir = Path.GetDirectoryName(Path.GetFullPath(frontEndPath)) ?? Directory.GetCurrentDirectory();
         FrontEnd.Session.PlayerOption = FrontEnd.Session.PlayerOption2 = 1;
+        FrontEnd.Panels.SetupDescriptors();
+        try { FrontEnd.Panels.Fonts.Load(File.ReadAllBytes(_frontEndPath)); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
         SetupPlayerNames();
+        // The host boots past the retail title screen (a host-only input convenience; the title
+        // router itself stays in the panel service, gUpdateTitleScreenTimeout.c:37-49): the main
+        // descriptor D_800A3808 is active from the first frame, which is the state retail reaches
+        // when the title timeout fires (gUpdateTitleScreenTimeout.c:44-47).
+        FrontEnd.Panels.Activate(PrecinctAssaultMenus.MainMenu, false);
+        IdleDeadline = unchecked(FrameTickCounter + 0x2328);
         for (int p = 0; p < 2; p++)
         {
             FrontEnd.Session.Loadout[p * 3] = 0;
@@ -418,10 +461,11 @@ public sealed class MenuFlow
                         // gUpdateAndDrawFrontEndMenu.c:401-404 (transition 4) and :405-413 (transition
                         // 5) both activate the player-setup descriptor of the session's player count;
                         // gSetupFrontEndMenus.c:171-179 registers it with item mode 2 for two players.
-                        pa.ActiveMenu = pa.Session.Players == 2 ? PrecinctAssaultMenus.PlayerSetup2P : PrecinctAssaultMenus.PlayerSetup;
-                        if (pa.Session.Players == 2) pa.SetMenuByte(pa.ActiveMenu + 5, 2);
+                        uint setup = pa.Session.Players == 2 ? PrecinctAssaultMenus.PlayerSetup2P : PrecinctAssaultMenus.PlayerSetup;
+                        if (pa.Session.Players == 2) pa.SetMenuByte(setup + 5, 2);
+                        pa.Panels.Activate(setup, true);
                         pa.DeferredTransition = 0;
-                        pa.InitMissionSelectState(); Screen = MenuScreen.Setup; Selected = _secondSelected = 0;
+                        Screen = MenuScreen.Setup; Selected = _secondSelected = 0;
                         if (pa.Session.Players == 2) ResetSetupFocus();
                     }
                 }
@@ -463,6 +507,7 @@ public sealed class MenuFlow
                     else
                     {
                         MenuSoundTriggered?.Invoke(MenuSoundBack);
+                        pa.Panels.Pop();
                         Screen = MenuScreen.Main; Selected = 0;
                     }
                 }
@@ -491,16 +536,19 @@ public sealed class MenuFlow
                 }
                 break;
             case MenuScreen.Hub:
+                // The host hub keys dispatch on player 0; the last scene action may have been P2.
+                pa.ActivePlayer = 0;
                 if (back)
                 {
                     MenuSoundTriggered?.Invoke(MenuSoundBack);
                     if (pa.MenuDepth[0] > 0) pa.MenuDepth[0]--;
                     else
                     {
-                        Screen = MenuScreen.Setup; Selected = _secondSelected = 0;
-                        pa.ActiveMenu = pa.Session.Players == 2 ? PrecinctAssaultMenus.PlayerSetup2P : PrecinctAssaultMenus.PlayerSetup;
-                        pa.InitMissionSelectState();
-                        if (pa.Session.Players == 2) ResetSetupFocus();
+                        if (pa.Panels.Pop())
+                        {
+                            Screen = pa.ActiveMenu == PrecinctAssaultMenus.MainMenu ? MenuScreen.Main : MenuScreen.Setup;
+                            Selected = _secondSelected = 0;
+                        }
                     }
                 }
                 else if (vertical != 0 || horizontal != 0)
@@ -528,6 +576,7 @@ public sealed class MenuFlow
                         // Row 1 of every hub table carries the audio descriptor D_800A3778 (+0x08 of the
                         // row record, D_8009BE4C); gActivateMenuPanel (func_80078650) pushes it and runs
                         // gInitOptionsScreen (func_8007D18C) as the new screen's init callback.
+                        pa.Panels.Activate(0x800A3778, true);
                         EnterAudioPanel(); Screen = MenuScreen.Audio;
                         break;
                     }
@@ -552,7 +601,9 @@ public sealed class MenuFlow
                         // (gUpdateAndDrawFrontEndMenu.c:384-400). +0x5C (stage) is 0 here, so :393-399 takes
                         // the direct branch and the row captures its movie at :376-382 like any other.
                         PlayPendingMovie(pa);
-                        EnterLoadout(pa.Session.Players == 2 ? PrecinctAssaultMenus.Loadout2P : PrecinctAssaultMenus.Loadout1P);
+                        uint loadout = pa.Session.Players == 2 ? PrecinctAssaultMenus.Loadout2P : PrecinctAssaultMenus.Loadout1P;
+                        pa.Panels.Activate(loadout, true);
+                        EnterLoadout(loadout);
                     }
                 }
                 break;
@@ -563,6 +614,7 @@ public sealed class MenuFlow
                     // the snapshot restore at :47-52 is the cancel path, which this host does not port.
                     MenuSoundTriggered?.Invoke(MenuSoundBack);
                     LeaveAudioPanel();
+                    pa.Panels.Pop();
                     Screen = MenuScreen.Hub; AudioRow = 1;
                 }
                 else if (vertical != 0)
@@ -578,7 +630,7 @@ public sealed class MenuFlow
                 break;
             case MenuScreen.Loadout:
                 if (pa.Session.Players == 2 && HandleCompetitiveLoadoutKey(key)) break;
-                if (back) { MenuSoundTriggered?.Invoke(MenuSoundBack); LastLoadErrorPath = null; Screen = MenuScreen.Hub; pa.ActiveMenu = pa.Session.Players == 2 ? PrecinctAssaultMenus.Hub2PSplit : PrecinctAssaultMenus.Hub1P; pa.ActivePlayer = 0; pa.MenuDepth[0] = 1; Selected = 0; HubRow = 0; }
+                if (back) { MenuSoundTriggered?.Invoke(MenuSoundBack); LastLoadErrorPath = null; pa.Panels.Pop(); Screen = MenuScreen.Hub; pa.ActivePlayer = 0; Selected = 0; HubRow = 0; }
                 else if (vertical != 0) { LastLoadErrorPath = null; Selected = (Selected + vertical + 4) % 4; MenuSoundTriggered?.Invoke(MenuSoundMove); }
                 else if (horizontal != 0 && Selected > 0)
                 {
@@ -1084,18 +1136,15 @@ public sealed class MenuFlow
         ClearHeldKeys();
         _suppressedUntilRelease.Clear();
         LastLoadErrorPath = null;
-        Screen = MenuScreen.Loadout;
+        Screen = MenuScreen.Hub;
         FrontEnd.ScreenState = 0;
         // The front end is set up again after a module, and gSetupFrontEndMenus ends with
         // gResumeFrontEndForReturnMode (gSetupFrontEndMenus.c:276): a Crime War session advances its
-        // progress window there (gResumeFrontEndForReturnMode.c:65-83).
+        // progress window there (gResumeFrontEndForReturnMode.c:65-83) and both return modes 1 and 2
+        // route the mode menu (gResumeFrontEndForReturnMode.c:82,109).
         FrontEnd.ResumeFrontEndForReturnMode();
-        if (FrontEnd.Session.Players == 2)
-        {
-            Selected = _secondSelected = 0;
-            FrontEnd.InitSelectionIndices();
-            ResetLoadoutFocus();
-        }
+        Selected = _secondSelected = 0;
+        HubRow = FrontEnd.GetMenuByte(FrontEnd.ActiveMenu);
         Preview = null;
         Level = null;
         Camera = Camera with { PresetState = 0 };
@@ -1668,7 +1717,14 @@ public sealed class MenuFlow
         if (Screen == MenuScreen.Scene || !double.IsFinite(seconds) || seconds <= 0) return;
         // gFrameCallback.c:60: D_8009FA2C gains 5 on every frame callback, so each front-end frame
         // advances the counter even when the frame's tick delta rounds down to zero.
-        FrameTickCounter += FrameTickStep;
+        FrameTickCounter = unchecked(FrameTickCounter + FrameTickStep);
+        FrontEnd.Panels.PrepareMenuFrame(FrameTickCounter);
+        FrontEnd.Panels.SyncFont();
+        // gUpdateTitleScreenTimeout (func_800778E4) is the title descriptor D_800A38F8's draw
+        // callback (gSetupFrontEndMenus.c), so it runs only while that panel is active; the host
+        // boots past the title screen and never activates it.
+        if (FrontEnd.ActiveMenu == FrontEndPanelService.TitlePanel)
+            FrontEnd.Panels.UpdateTitleTimeout(0, FrameTickCounter);
         if (Screen == MenuScreen.Audio) HandleAudioPanelInput(0, 0);
         _frontEndTickRemainder += seconds * RetailClock.TicksPerSecond;
         int frameTicks = (int)_frontEndTickRemainder;

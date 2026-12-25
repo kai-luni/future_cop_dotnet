@@ -79,8 +79,9 @@ static void dump_mask(const char *name, int x, int y, int left, int right, int t
 int main(void) {
     Node a, b, c;
 
-    /* square-spawn: the CONFT Square (slot 0, id 0x00, column 0x14) muzzle light at its observed
-     * production spawn position (583664, 13360, 741382) with the spawn-call arguments of
+    /* square-spawn: the extent-0x50 request shape at the CONFT Square muzzle position (583664,
+     * 13360, 741382) - the shape every shipped kind-0x5D record with a raw size below 0x28 takes
+     * (e.g. the MG impact child column 0x54, size 39), with the spawn-call arguments of
      * gSpawnDynamicLightNode.c:182-185: y = surface 0 + (height 835 << 4), extents 0x50 << 4,
      * the raw angle word 0xF001 kept as s16 -4095 (the func_80019668 draw of :170-181 stays
      * excluded), arg7 = unk1E 0, arg8 = unk20 0, kind byte 0x1A | 0x40 = 0x5A, key -1
@@ -90,6 +91,41 @@ int main(void) {
     gUpdateDynamicLightNode(fresh(&a, 0x5A, -1), 583664, 741382, 13360, 0x500, 0x500, -4095, 0, 0);
     dump_node("square-spawn", &a);
     dump_chain("square-spawn", cell_of(583664, 741382));
+
+    /* square-spawn-sized: the CONFT Square (slot 0, id 0x00, column 0x14) muzzle light at its
+     * observed production spawn position with the placement size the retail spawn stores.
+     * gBuildNodePlacement.c:200-202 reads the raw width src+0x36 = 0 for kind 0x5D and :254-255
+     * replaces the zero with the anchor's +0x3C halfword - the firing arm instance's frame radius
+     * word 93 (gCreateModelNode.c:214-216,:228-236 holder chain, gSetModelFrame.c:74 radius at
+     * ModelInstance +0x40, frame record word 6) - which gSpawnObjectFromTable.c:380 stores over
+     * object->unk12. gSpawnLightForEffect.c:138-141 then builds the request extent 93 << 1 = 186
+     * and gSpawnDynamicLightNode.c:182-185 places the node at 186 << 4 = 2976. */
+    reset_grid();
+    dump_in("square-spawn-sized", 583664, 741382, 13360, 2976, 2976, -4095, 0, 0, 0x5A, -1);
+    gUpdateDynamicLightNode(fresh(&a, 0x5A, -1), 583664, 741382, 13360, 2976, 2976, -4095, 0, 0);
+    dump_node("square-spawn-sized", &a);
+    dump_chain("square-spawn-sized", cell_of(583664, 741382));
+
+    /* square-update-1..3: the first three per-frame re-placements of the same node through
+     * gUpdateObjectLights.c with dt = 5 (the CONFT solo frame delta). The record (CONFT bank 1
+     * column 0x14) carries rate76 = 204, rate7e = 333, rate80 = 0, flags66 = 0x1A and the src+0x3C
+     * word 0, so :68/:69-76 leave the velocity and position untouched, :77 steps the size
+     * 93 -> 96 -> 99 -> 102 ((204 * 80) >> 12 = 3 per frame), :78-82 step the angle word
+     * -4095 -> -4089 -> -4083 -> -4077 ((5 * 333) >> 8 = 6 per frame, the second word stays 0),
+     * :97-98 take the scale size << 5 (3072, 3168, 3264) and :119 re-places at the static
+     * position (the direct path; the flags1a & 0x100 parent transform is not modelled). */
+    dump_in("square-update-1", 583664, 741382, 13360, 3072, 3072, -4089, 0, 0, 0x5A, -1);
+    gUpdateDynamicLightNode(&a, 583664, 741382, 13360, 3072, 3072, -4089, 0, 0);
+    dump_node("square-update-1", &a);
+    dump_chain("square-update-1", cell_of(583664, 741382));
+    dump_in("square-update-2", 583664, 741382, 13360, 3168, 3168, -4083, 0, 0, 0x5A, -1);
+    gUpdateDynamicLightNode(&a, 583664, 741382, 13360, 3168, 3168, -4083, 0, 0);
+    dump_node("square-update-2", &a);
+    dump_chain("square-update-2", cell_of(583664, 741382));
+    dump_in("square-update-3", 583664, 741382, 13360, 3264, 3264, -4077, 0, 0, 0x5A, -1);
+    gUpdateDynamicLightNode(&a, 583664, 741382, 13360, 3264, 3264, -4077, 0, 0);
+    dump_node("square-update-3", &a);
+    dump_chain("square-update-3", cell_of(583664, 741382));
 
     /* square-misaligned: the same cell with a height that is not 16-aligned, pinning the
      * y >> 4 translation shift against a direct y. */

@@ -35,6 +35,8 @@
     <None Include="../golden/mech-input.vectors" CopyToOutputDirectory="PreserveNewest" Link="golden/mech-input.vectors" />
     <None Include="../golden/mech-walk.vectors" CopyToOutputDirectory="PreserveNewest" Link="golden/mech-walk.vectors" />
     <None Include="../golden/mech-contact.vectors" CopyToOutputDirectory="PreserveNewest" Link="golden/mech-contact.vectors" />
+    <None Include="../golden/mech-actor-contact.vectors" CopyToOutputDirectory="PreserveNewest" Link="golden/mech-actor-contact.vectors" />
+    <None Include="../golden/mech-contact-mark.vectors" CopyToOutputDirectory="PreserveNewest" Link="golden/mech-contact-mark.vectors" />
     <None Include="../golden/menu-navigation.vectors" CopyToOutputDirectory="PreserveNewest" Link="golden/menu-navigation.vectors" />
     <None Include="../golden/precinct-assault.vectors" CopyToOutputDirectory="PreserveNewest" Link="golden/precinct-assault.vectors" />
     <None Include="../golden/level.vectors" CopyToOutputDirectory="PreserveNewest" Link="golden/level.vectors" />

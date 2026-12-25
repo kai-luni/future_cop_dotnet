@@ -134,12 +134,30 @@ s32 project_anchor(s16 *p) {
     return 0;
 }
 
-/* ---- Cpyr loader environment: arena allocation (room for the host 16-byte item stride),
- * memcpy, LoadImage into a host VRAM. */
+/* ---- Cpyr loader environment: heap, memcpy, LoadImage into a host VRAM. */
 static u16 vram[512][1024];
 typedef struct { s16 x, y, w, h; } Rect;
+/* The tag-2 arm of gAllocMemory.c:132-146: each block behind its size word, upwards from one free
+ * range. The loader asks for the pointer table, then one block per descriptor, then the record table.
+ * The first and the last hold pointers, which are wider here, so they live outside the arena; the
+ * pointer table keeps its retail footprint in front of the blocks with its pointer words left 0. */
+#define ARENA_FRONT 64
+static u8 arena[0x800] __attribute__((aligned(8)));
+static s32 arenaAt = ARENA_FRONT, allocCall, blockCount;
 void *alloc_memory(s32 size, s32 tag) __asm__("func_80017EBC");
-void *alloc_memory(s32 size, s32 tag) { (void)tag; return calloc(1, (size_t)size * 2 + 64); }
+void *alloc_memory(s32 size, s32 tag) {
+    s32 call = allocCall++, bytes = (size + 7) & ~3;
+    u8 *result = arena + arenaAt + 4;
+    if (tag != 2) exit(3);
+    if (call == 0) blockCount = size / 4;
+    if (call <= blockCount) {
+        if (arenaAt + bytes > (s32)sizeof(arena)) exit(3);
+        memcpy(arena + arenaAt, &bytes, 4);
+        arenaAt += bytes;
+        if (call > 0) return result;
+    }
+    return calloc(1, (size_t)size * 2 + 64);
+}
 void free_block(void *p) __asm__("func_800181D4");
 void free_block(void *p) { (void)p; }
 void free_descriptors(void) __asm__("func_8005A220");
@@ -207,6 +225,12 @@ static void load_cpyr(const char *path) {
             printf(" %02x", hostTable->items[i].unk8[j]);
         printf("\n");
     }
+    /* The heap from the pointer table's size word on, and each record's frame pointer in it. */
+    printf("cpyr heap bases");
+    for (i = 0; i < hostTable->count; i++) printf(" %d", (int)(hostTable->items[i].unk8 - arena) - ARENA_FRONT);
+    printf(" bytes");
+    for (i = ARENA_FRONT; i < arenaAt; i++) printf(" %02x", arena[i]);
+    printf("\n");
 }
 
 /* ---- Scenarios. */
@@ -259,6 +283,67 @@ static void square(LightNode *n, int flags) {
     n->rgb[0] = 127; n->rgb[1] = 32; n->rgb[2] = 32;
 }
 
+/* The same light with the placement size the retail spawn stores (square-spawn-sized of
+ * map-light-grid.vectors): gSpawnObjectFromTable.c:380 puts the arm-radius halfword 93 over
+ * object->unk12, so the request extent is 186 and the spawn placement scale 2976. */
+static void squareSized(LightNode *n, s32 extent, s32 angle, int r, int g, int b) {
+    place(n, 583664, 741382, 13360, extent, angle, 0x5A);
+    n->idx = -6;
+    n->c = 5;
+    n->d = -1;
+    n->rgb[0] = r; n->rgb[1] = g; n->rgb[2] = b;
+}
+
+/* A negative period on a 20-frame record: gDrawMapCellNode.c:192,281 take (quotient % count) with the
+ * sign of the quotient, so the frame record is read in front of the block's frames. */
+static void negative_frames(void) {
+    /* record, frame: 2 and 3 are the two 20-frame descriptors. Record 3 stays inside record 2's block
+     * and the size words; record 2 runs through the one-frame blocks into the pointer table. */
+    static const int cases[][2] = { {2, -1}, {2, -2}, {2, -3}, {2, -4}, {2, -5}, {2, -6}, {2, -12},
+                                    {3, -1}, {3, -2}, {3, -3}, {3, -7}, {3, -19}, {3, -20} };
+    char name[64];
+    LightNode n;
+    unsigned i;
+    int kind;
+    for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++)
+        for (kind = 0; kind < 3; kind++) {
+            /* quad, rotated billboard, axis-aligned billboard */
+            place(&n, 583664, 741382, 13360, 0x500, kind == 0 ? -4095 : kind == 1 ? 0x300 : 0,
+                  kind == 0 ? 0x5A : kind == 1 ? 0x56 : 0x44);
+            n.idx = (s16)-(cases[i][0] + 1);
+            n.c = 7;
+            n.d = -3;
+            n.rgb[0] = 200; n.rgb[1] = 100; n.rgb[2] = 50;
+            snprintf(name, sizeof(name), "anim-neg-r%d-f%d-%s", cases[i][0], -cases[i][1],
+                     kind == 0 ? "quad" : kind == 1 ? "rot" : "flat");
+            draw(name, &n, 581632, 59008, 675571, confRot, 1, 7 + 3 * -cases[i][1] + 2, 5, 4, cases[i][0]);
+        }
+}
+
+/* gDrawMapCellNode.c:196,283 against a pool of three slots: gPrimPoolEnd is the last slot
+ * (gAllocateRenderBuffers.c:100-106), a culled node takes none, and once the cursor stands on the end
+ * every packet overwrites that slot. The fourth slot proves nothing is written behind it. */
+static void pool_exhaustion(void) {
+    static const char *names[5] = { "pool-a", "pool-culled", "pool-b", "pool-c", "pool-d" };
+    static Pkt small[4];
+    LightNode n[5];
+    int i, k;
+    u32 w;
+    for (i = 0; i < 5; i++) {
+        square(&n[i], 0x5A);
+        n[i].rgb[0] = (u8)(20 * i + 10);
+        if (i == 1) n[i].margin = -0x100000;
+        draw(names[i], &n[i], 581632, 59008, 675571, confRot, 1, 10, 5, 4, 5);
+    }
+    gPrimPoolNext = small;
+    gPrimPoolEnd = small + 2;
+    for (i = 0; i < 5; i++) gDrawMapCellNode(&n[i], 5, 4);
+    printf("pool slots 3 next %d words", (int)(gPrimPoolNext - small));
+    for (i = 0; i < 4; i++)
+        for (k = 0; k < 13; k++) { memcpy(&w, small[i].b + k * 4, 4); printf(" %08x", w); }
+    printf("\n");
+}
+
 int main(int argc, char **argv) {
     static const s16 mirror[9] = { -4096, 0, 0, 0, -3583, -1986, 0, -1986, 3582 };
     static const s16 yaw[9] = { 3547, 0, 2048, 993, -3583, -1720, -1791, -1986, 3102 };
@@ -272,6 +357,18 @@ int main(int argc, char **argv) {
     /* square-draw: the production frame of MapLightGridTests (eye, rotation, cell 5/4, clock 10). */
     square(&n, 0x5A);
     draw("square-draw", &n, 581632, 59008, 675571, confRot, 1, 10, 5, 4, 5);
+    /* square-draw-sized: the same production frame with the placement size the retail spawn stores
+     * (todo 323 attempt 2). The spawn frame itself runs no gUpdateObjectLights integration
+     * (gRunEntityWorldTick.c:103 updates the active bucket before the :109-112 pending drain), so
+     * the first rendered frame shows the spawn state: extent 2976, raw angle -4095, unstepped
+     * rgb 127/32/32, clock 10. */
+    squareSized(&n, 2976, -4095, 127, 32, 32);
+    draw("square-draw-sized", &n, 581632, 59008, 675571, confRot, 1, 10, 5, 4, 5);
+    /* square-draw-sized-u1: the second rendered frame, after one gUpdateObjectLights.c integration
+     * with dt = 5 (:77 size 93 -> 96 -> scale 3072, :78-82 angle -4095 -> -4089, :84-96 colour
+     * 127/32/32 -> 118/29/29 with the steps (-423,-106,-106)); clock 15. */
+    squareSized(&n, 3072, -4089, 118, 29, 29);
+    draw("square-draw-sized-u1", &n, 581632, 59008, 675571, confRot, 1, 15, 5, 4, 5);
     /* Packet layout and draw-mode variants of the same node: POLY_FT4 opaque/semi (flags & 0x30 == 0,
      * bit 1), ABR 2 from bit 5, no-backface bit 0, both high bits. */
     for (i = 0; i < 6; i++) {
@@ -315,5 +412,7 @@ int main(int argc, char **argv) {
         snprintf(name, sizeof(name), "billboard-%s-%s-r5", (k & 1) ? "flat" : "rot", (k & 2) ? "split" : "solo");
         draw(name, &n, 581632, 59008, 675571, confRot, (k & 2) ? 2 : 1, 10, 5, 4, 5);
     }
+    negative_frames();
+    pool_exhaustion();
     return 0;
 }

@@ -13,7 +13,7 @@ namespace FutureCop.Assets.Tests;
 /// </summary>
 public class CrimeWarEntryTests
 {
-    private const uint Down = 116, Right = 114, Enter = 36, Escape = 9, P2Ready = 43;
+    private const uint Up = 111, Down = 116, Right = 114, Enter = 36, Escape = 9, P2Ready = 43;
 
     private static string? FrontEndPath()
     {
@@ -60,6 +60,21 @@ public class CrimeWarEntryTests
     /// with ".mis" (gGameMain.c:150-152). Without the disc the load fails, but the path it tried is the
     /// one the C builds.
     /// </summary>
+    // gUpdateAndDrawFrontEndMenu.c:384-400 pushes the deferred loadout. Its pop
+    // returns to the non-split hub, not the split two-player hub.
+    [Fact]
+    public void DeferredCooperativeLoadoutPopsToNonSplitHub()
+    {
+        var flow = CooperativeHub("/nonexistent/CW/FE.MIS");
+        flow.HandleKey(Enter); // open list
+        flow.HandleKey(Enter); // deferred transition and push
+        Assert.Equal(PrecinctAssaultMenus.Loadout2P, flow.FrontEnd.ActiveMenu);
+        Assert.Equal(PrecinctAssaultMenus.SetupNoSplit, flow.FrontEnd.MenuParent[PrecinctAssaultMenus.Loadout2P]);
+        flow.HandleKey(Escape);
+        Assert.Equal(PrecinctAssaultMenus.SetupNoSplit, flow.FrontEnd.ActiveMenu);
+        Assert.Equal(MenuScreen.Hub, flow.Screen);
+    }
+
     [Fact]
     public void CooperativeHubSelectionStartsTheCrimeWarMissionFile()
     {
@@ -182,13 +197,24 @@ public class CrimeWarEntryTests
         }, flow.Panel(Fallback)!.Entries);
     }
 
-    /// <summary>
-    /// The progress window growth of gResumeFrontEndForReturnMode.c:70-75 is reachable from the production
-    /// path: leaving the started Crime War mission runs func_800782EC (gSetupFrontEndMenus.c:276) with
-    /// D_8009F45A == 1, the cursor on the row the counter stands on, so the counter advances, the window
-    /// opens the next row and D_8009FA10 rises (:78-81). The list body then paints the completed row with
-    /// its +0x12 sprite and the new cursor row with +0x14.
-    /// </summary>
+    // gResumeFrontEndForReturnMode.c:65-82 invokes gRouteFrontEndModeMenu
+    // after advancing the Crime War window, replacing loadout with the 2P hub.
+    [RetailFact]
+    public void ReturningFromCrimeWarRoutesToTheCooperativeHub()
+    {
+        var flow = CooperativeHub(FrontEndPath()!);
+        flow.HandleKey(Enter); flow.HandleKey(Enter);
+        flow.HandleKey(Enter); flow.HandleKey(P2Ready);
+        Assert.Equal(MenuScreen.Scene, flow.Screen);
+        flow.HandleKey(Escape);
+        Assert.Equal(PrecinctAssaultMenus.SetupNoSplit, flow.FrontEnd.ActiveMenu);
+        Assert.Equal(MenuScreen.Hub, flow.Screen);
+        Assert.Equal(new[] { 0, 0 }, flow.FrontEnd.Ready);
+        Assert.Equal(0, flow.FrontEnd.GetMenuByte(0x800A386D));
+        Assert.Equal(0, flow.FrontEnd.GetMenuByte(0x800A377D));
+    }
+
+    /// <summary>gResumeFrontEndForReturnMode.c:70-82 advances the Crime War progress window before routing to the hub.</summary>
     [RetailFact]
     public void LeavingTheCrimeWarMissionAdvancesTheProgressWindow()
     {
@@ -200,14 +226,18 @@ public class CrimeWarEntryTests
         Assert.Equal(MenuScreen.Scene, flow.Screen);
 
         flow.HandleKey(Escape);                       // back into the front end
-        Assert.Equal(MenuScreen.Loadout, flow.Screen);
+        Assert.Equal(MenuScreen.Hub, flow.Screen);
 
         Assert.Equal(1, flow.FrontEnd.CrimeWarProgress);
         Assert.Equal(1, flow.FrontEnd.SelectedMission);
         Assert.Equal(1, flow.FrontEnd.ListMax);
         Assert.Equal(1, flow.FrontEnd.RowClear);
 
-        flow.HandleKey(Escape);                       // loadout -> its hub, list still open
+        // gEnterGameHubMenu.c:50-55 reruns after focus reset; the retail table
+        // D_8009BD10 has enabled group-0 item 3 (Save) in the disc image.
+        Assert.Equal(3, flow.HubRow);
+        flow.HandleKey(Up); flow.HandleKey(Up); flow.HandleKey(Up);
+        flow.HandleKey(Enter);                        // open the list in the routed hub
         Assert.Equal(MenuScreen.Hub, flow.Screen);
         Assert.Equal(new[] { "m2c bar 0x23", "> m3a bar 0x28" }, flow.Panel(Fallback)!.Entries);
     }

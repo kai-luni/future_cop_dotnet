@@ -1,4 +1,12 @@
-Status: OPEN — pkg 1225 delivered (pkg/1225; task/1225-312); the Open items below stay open.
+Status: OPEN — pkg 1227 delivered (gameplay screen countdown transfer — more than a parity test: b3cbb93 also moved the stream service behind the suspension and state-4 gates; task/1227-312 b3cbb93, merge 07cbb58); the Open items below stay open.
+
+## Status (pkg 1227)
+
+Delivered on `task/1227-312` (commit `b3cbb93`, merge `07cbb58`): gameplay screen countdown parity
+test (`GameplayScreenCountdownTests.cs`). More than a parity test: `b3cbb93` also moved the stream
+service (`ServiceScriptEvents`, `gServiceStreamRequestQueue`/`func_80029C34`) from the frame close
+into the gated body behind the suspension (`gWasSuspended`) and screen-state-4 gates
+(`LevelScene.cs`).
 
 ## Problem
 
@@ -215,6 +223,7 @@ with the same filter.
 
 ## Open
 
+- Screen-state routing: round-8 parity addition (audit base `8e01ee034052e67ad08fae648d2911ea24845d9c`): transfer `tests/host/leaf_entity_r8_harness.c:1042` (`test_80027D9C`) for `gAdvanceGameplayScreenCountdown` (`func_80027D9C`, `src/game/gameplay-ai/gAdvanceGameplayScreenCountdown.c:50-95`). The existing `LevelSceneMatchResults.AdvanceMatchResults` (`src/FutureCop.View/LevelSceneMatchResults.cs:240-270`) covers only the solo Sky Captain countdown/result subset; pin the suspension and screen-state-4 gates, stream service, positive-countdown decrement, `-1` expiry store, split-mode sound calls, `0xD` versus `0xB` transition, and unconditional queued-asset tail on the real frame path. Keep this with the unresolved retail finish-module trace below rather than creating a duplicate todo.
 - Screen-state routing: settled negative for the main executable (asm census in the
   `## Status (2026-12-21, base 66313b18f12501835207e6d3e6cbfebdc4ce93ff, task/1225-312)`
   block below) - no writer of screen state 9 exists among the 11 retail writers of

@@ -1,4 +1,10 @@
-Status: OPEN — pkg 1226 delivered the kind-0x59 child-spawn work (pkg/1226; task/1226-313 kind-0x59 child re-spawn, task/1226-313b factory/anchor/linked spawn in the production scene, task/1226-313d `aef6d89` closing the round-2 delivery review: immediate-child consumption with `gSpawnObjectFromTable.c:501-502` on rejection, timed kind-0x5A fracture/debris child from player retirement, placement resolved before the distance gate and reused, selectable-producer regression with link-sensitive cases). Still open: timed child spawns for parent kinds other than 0x59 (for example 06(57)→07(5C) in the player column 3 chain), the burst and bone-piece 0x5A variants, faction/entity-slot bank-0 effects, and a playtest. The remaining Open items below stay open.
+Status: OPEN — pkg 1227 delivered an explicitly partial scope (debris fragment free-list allocation and release; task/1227-313, merge ee0a543); the Open items below stay open.
+
+## Status (pkg 1227)
+
+Delivered on `task/1227-313` (merge `ee0a543`): explicitly partial — debris fragment free-list
+allocation and release only. The residual list is otherwise unchanged from the prior Status blocks,
+and the Open items below stay open.
 
 ## Problem
 
@@ -361,6 +367,8 @@ made on that exact state):
 
 ## Open
 
+- **Round-8 parity addition (audit base `8e01ee034052e67ad08fae648d2911ea24845d9c`):** port `gRetireOwnedSpawnSlots` (`func_8003B6A4`, `src/game/gameplay-ai/gRetireOwnedSpawnSlots.c:69`) together with the existing owner-teardown residual below. `MapObjectRegistry.RefreshEntitySlotSpawns` currently documents that its first retirement call is dropped (`src/FutureCop.Game/MapObjectRegistry.cs:1899-1900`), while `DeferredSpawnStreaming` now models related bucket lists; do not assume those lists make the owner walk equivalent. Transfer `tests/host/leaf_entity_r8_harness.c:625` (`test_8003B6A4`), including owner matching, unlink/free order and guard entries, through the production refresh/teardown path with mutation proof. Keep the existing live-node precondition and timer-versus-explicit-teardown distinction.
+- **Round-8 parity addition (same base):** the kind-`0x5A` work below must include `gInitDebrisFragmentPool` (`func_8004AB4C`, `src/game/boot-frontend/gInitDebrisFragmentPool.c:54-69`): 199 nodes, stride `0x58`, next pointer `+0x48`, allocation `0x44C0` tag 2, zero fill, published free/allocation heads and cleared live count. Transfer `tests/host/leaf_queue_r8_harness.c:951` (`test_8004AB4C`) at mission boot and connect allocation/release/reap consumers before claiming pool parity. Preserve the C loop's final link behavior; do not silently repair it.
 - **Cross retirement for kind-0x5D and kind-0x59 spawns is closed** (kind-0x5D delivered on
   `task/1223-313c`; kind-0x59 real draw pass and cross retirement delivered on `task/1224-313b`:
   columns `0x14`/`0x19`/`0x4F`/`0x4E`/`0x53`/`0x78` no longer draw `DrawWeaponEffectMarkers`
