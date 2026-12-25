@@ -8,7 +8,8 @@ namespace FutureCop.Assets.Tests;
 /// Todo 344: the base message-12 field query (<c>gEntityBaseHandler.c:101-102</c> -&gt;
 /// <c>gQueryBaseEntityField</c>, <c>func_8002AB8C</c>, <c>gQueryBaseEntityField.c:61-94</c>).
 /// Selector 0 sign-extends the s16 health at +0x1C, selectors 7/8 read the unsigned group/team
-/// bytes at +0x17/+0x18, unsupported selectors return 0; selectors 1-5 stay outside this slice.
+/// bytes at +0x17/+0x18, unsupported selectors return 0; selectors 1-5 answer their C field
+/// reads since the todo 344 residual (covered by BaseEntityFieldSelectorTests).
 /// The C leaf fixture is <c>tests/host/leaf_fewmore_b_harness.c:54-76</c> (@leaf 8002AB8C) of the
 /// decompilation repository; docs/todo/344-base-entity-health-group-and-team-queries.md.
 /// </summary>
@@ -36,8 +37,9 @@ public sealed class BaseEntityFieldQueryTests
     /// Transfers the four host cases of <c>leaf_fewmore_b_harness.c:69,74-76</c>: with
     /// unk1C = -312, unk17 = 250 and unk18 = 131 the queries answer -312, 250, 131 and selector 9
     /// answers 0. The reads change no field (<c>gQueryBaseEntityField.c:48-49</c>), unsupported
-    /// selectors share the zero arm (:90-93), selectors 1-5 keep the pre-slice -1 answer and
-    /// unknown messages still fall through to -1 (<c>gEntityBaseHandler.c:108-109</c>).
+    /// selectors share the zero arm (:90-93), selectors 1-5 answer their C field reads (the todo
+    /// 344 residual, pinned in BaseEntityFieldSelectorTests) and unknown messages still fall
+    /// through to -1 (<c>gEntityBaseHandler.c:108-109</c>).
     /// </summary>
     [Fact]
     public void MessageTwelveReadsHealthGroupTeam_AndZeroForUnsupportedSelectors_WithoutFieldChanges()
@@ -63,10 +65,15 @@ public sealed class BaseEntityFieldQueryTests
         Assert.Equal(0, entity.HandleMessage(FieldQueryMessage, world, -1));
         Assert.Equal(0, entity.HandleMessage(FieldQueryMessage, world, null)); // no selector word
 
-        // Slice boundary (docs/todo/344): selectors 1-5 keep the answer they had before case 12
-        // existed; their C field reads are not implemented here.
-        for (int selector = 1; selector <= 5; selector++)
-            Assert.Equal(-1, entity.HandleMessage(FieldQueryMessage, world, selector));
+        // Selectors 1-5 answer their C field reads since the todo 344 residual: the +0x50/+0x54/
+        // +0x58/+0x84 words of this receiver (all 0 here) and, for selector 5, the refusal of the
+        // unbound D_8009FA58 player table (BaseEntityFieldSelectorTests pins the reads).
+        Assert.Equal(0, entity.HandleMessage(FieldQueryMessage, world, 1));
+        Assert.Equal(0, entity.HandleMessage(FieldQueryMessage, world, 2));
+        Assert.Equal(0, entity.HandleMessage(FieldQueryMessage, world, 3));
+        Assert.Equal(0, entity.HandleMessage(FieldQueryMessage, world, 4));
+        Assert.Throws<InvalidOperationException>(
+            () => entity.HandleMessage(FieldQueryMessage, world, 5));
 
         // No side effects: the queries change no field.
         Assert.Equal(-312, entity.Health);

@@ -31,11 +31,7 @@ public sealed class CactType11Entity : LiveEntity, ICsacNodeId, IEntityCommandTa
         Y = y;
         Z = z;
         Basis = basis;
-        // gInitEntityBase (8002A5F4.c:118,120): the live team/group bytes at obj +0x18/+0x17,
-        // seeded from tACT +0x1C/+0x1D; the 0x42/0x43 command arms write them afterwards
-        // (gDispatchQueuedEntityCommands.c:145-150).
-        Team18 = (byte)record.Team;
-        Group17 = (byte)record.U8(0x1D);
+        SeedTeamAndGroup(record);
 
         // gInitEntityBase (8002A5F4.c:108-138)
         DamageScript = record.Scripts.ElementAtOrDefault(0);
@@ -144,6 +140,9 @@ public sealed class CactType11Entity : LiveEntity, ICsacNodeId, IEntityCommandTa
 
     /// <inheritdoc/>
     public override (int X, int Z) GroundPosition => (X, Z);
+
+    /// <inheritdoc/>
+    public override int Word54 => Y;
 
     /// <inheritdoc/>
     public override CollisionCoord? PairCoord => Coord is null

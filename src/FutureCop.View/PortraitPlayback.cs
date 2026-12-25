@@ -49,12 +49,15 @@ public sealed class PortraitPlayback
     private readonly ScriptEventRing _ring;
     private readonly byte[] _mission;
     private readonly ModuleReadScheduler _moduleRead = new();
+    private readonly ModuleReadHostAdapter _moduleReadHost;
     private int? _streamTable;
     private readonly CanmPortraitBank?[] _frames = new CanmPortraitBank?[ChunkSlots];
     private WveVlcTable? _table;
     private CanmPortraitBank.ModuleStreamChunks _walk = CanmPortraitBank.ModuleStreamChunks.Empty;
     private int _walkId = int.MinValue;
     private bool _chunksServed;
+    private readonly List<int> _parsedBuffers = new();
+    private bool _portraitQueued;
 
     /// <param name="ring">
     /// The request ring whose <see cref="ScriptEventRing.Flags"/> is <c>D_8009F6B8</c> and whose
@@ -70,6 +73,12 @@ public sealed class PortraitPlayback
         ArgumentNullException.ThrowIfNull(mission);
         _ring = ring;
         _mission = mission;
+        // The explicit host adapter behind the ring pump: the file-slot callees over the whole
+        // mission image, the slot's terminal word and the four-node boot supply.
+        _moduleReadHost = new ModuleReadHostAdapter(mission, _moduleRead, CanmPortraitBank.ModuleStreamBase(mission))
+        {
+            ParseChunks = _ => ParseStreamedModuleChunks(),
+        };
     }
 
     /// <summary>Active stream id <c>D_8009F6BC</c> (<c>gOutStreamId</c>); the step writes it out.</summary>
@@ -131,20 +140,25 @@ public sealed class PortraitPlayback
     /// (<c>state-&gt;unk08</c>), <see cref="ReadStopped"/> (<c>state-&gt;unk20</c>) and
     /// <see cref="ActiveStreamId"/> (<c>state-&gt;unk0C</c>). The request tail of
     /// <c>gServiceStreamRequestQueue.c:126-129</c> writes them through it and
-    /// <see cref="ServiceChunks"/> reads them back. What is not wired is the ring pump itself -
-    /// the reusable-buffer submission and the per-frame read start/completion of
-    /// <c>gServiceModuleReadQueues</c>/<c>gStartNextModuleBufferRead</c> - because the port loads
-    /// the mission image whole and has no file-slot layer or per-frame buffer producer yet
-    /// (todo 167); <see cref="ServiceChunks"/> keeps its documented whole-range delivery over
-    /// those words.
+    /// <see cref="ServiceChunks"/> runs the reads from them: the completed-asset pop calls the
+    /// parser, which services the rings, and the read start and completion callback advance the
+    /// position and set the stop byte themselves over <see cref="ModuleReadHostAdapter"/>.
     /// </summary>
     public ModuleReadScheduler ModuleRead => _moduleRead;
+
+    /// <summary>
+    /// The explicit host adapter binding the ring pump's file-slot callees to the whole mission
+    /// image (<see cref="ModuleReadHostAdapter"/>): the seek/read stand-ins, the resolved-slot
+    /// words and the four-node reusable-buffer supply. A recording stand-in over the whole image,
+    /// not native PS1 hardware parity.
+    /// </summary>
+    public ModuleReadHostAdapter ModuleReadHost => _moduleReadHost;
 
     /// <summary>
     /// The module read position <c>state-&gt;unk08</c> of <c>D_800A0B70</c>, held by
     /// <see cref="ModuleRead"/>: the request tail of
     /// <c>gServiceStreamRequestQueue.c:125-130</c> sets it to the stream's read start,
-    /// <see cref="ServiceChunks"/> advances it over the delivered buffers and the VAGM start
+    /// the completion callback advances it by each transferred buffer and the VAGM start
     /// repositions it (<c>gStartVagmAudioStream.c:69</c>).
     /// </summary>
     public int ReadPosition
@@ -287,8 +301,9 @@ public sealed class PortraitPlayback
     /// and the range ends where the read callback (<c>gCompleteModuleBufferRead</c>,
     /// <c>func_80028918</c>) stops it: at the second 0x6000-byte buffer whose first word is the
     /// <c>RVWS</c> stream header - the first is the stream's own header and is parsed, the second
-    /// belongs to the next stream and is recycled unparsed. That stop is what attributes each chunk to
-    /// its own stream id: on CW/M2C.MIS the request id 39 reads only <c>[0x342000, 0x348000)</c> (one
+    /// belongs to the next stream and is recycled unparsed - or at the terminal position, the length
+    /// of the file (<c>:82-85</c>). That stop is what attributes each chunk to its own stream id: on
+    /// CW/M2C.MIS the request id 39 reads only <c>[0x342000, 0x348000)</c> (one
     /// <c>VAGB</c> block, no <c>CANM</c>), while the <c>CANM</c> pair at <c>0x3C0024</c>/<c>0x3C6000</c>
     /// belongs to the id 55 read (<c>[0x3C0000, 0x3D2000)</c>). Each buffer is parsed once
     /// (<c>gRetireParsedModuleBuffer.c</c> retires it), so the port serves the range once per request
@@ -313,33 +328,87 @@ public sealed class PortraitPlayback
         }
         if (_walk.ReadStart < 0) return false;
         _chunksServed = true;
-        // gCompleteModuleBufferRead.c:82-100 advances by the transferred amount before recycling
-        // the second RVWS buffer. ReadEnd excludes that buffer because it is not parsed.
-        ReadPosition = _walk.StoppedAtBoundary
-            ? (int)Math.Min((long)_walk.ReadEnd + CanmPortraitBank.ModuleBlockSize, _mission.Length)
-            : _walk.ReadEnd;
-        ReadStopped = _walk.StoppedAtBoundary;
-        bool queued = false;
-        foreach (var chunk in _walk.Chunks)
+        _portraitQueued = false;
+        // gLoadQueuedAssets.c:117 opens each frame's asset drain with gPopCompletedModuleAsset(1),
+        // whose nonzero argument runs the parser before the asset list is looked at
+        // (gPopCompletedModuleAsset.c:58-61). The parser queues no asset for a stream read (its SHOC
+        // arm is not part of the port's stream walk), so the pop itself finds an empty list.
+        _moduleRead.PopCompletedModuleAsset(1);
+        return _portraitQueued;
+    }
+
+    /// <summary>
+    /// func_8002902C gParseStreamedModuleChunks over the requested stream: the reads run through
+    /// <see cref="PumpModuleReads"/>, then the chunk arms run over the buffers it delivered, in
+    /// delivery order.
+    /// </summary>
+    /// <remarks>
+    /// Retail interleaves the arms with the reads of the following frames. The port's reads complete
+    /// at once, so the arms run after the read has stopped - the state in which the <c>VAGB</c>
+    /// completion's gStartVagmAudioStream call arms (<c>gStartVagmAudioStream.c:58</c>, unk20 != 0).
+    /// The words that start writes stay as they are: the frames of the repositioned <c>VAGM</c> read
+    /// are not ported (todo 167).
+    /// </remarks>
+    private void ParseStreamedModuleChunks()
+    {
+        PumpModuleReads();
+        foreach (int buffer in _parsedBuffers)
+            foreach (var chunk in _walk.Chunks)
+                if (chunk.Offset >= buffer && chunk.Offset - buffer < _moduleRead.ReadSize)
+                    DispatchChunk(chunk);
+    }
+
+    /// <summary>The tag dispatch of gParseStreamedModuleChunks (<c>:88-187</c>) for one stream chunk.</summary>
+    private void DispatchChunk(CanmPortraitBank.ModuleStreamChunk chunk)
+    {
+        switch (chunk.Kind)
         {
-            switch (chunk.Kind)
+            case CanmPortraitBank.ModuleStreamChunkKind.Canm:
+                if (ChunkCount < ChunkSlots)
+                {
+                    EnqueueChunk(chunk.Portrait!);                   // :177-186
+                    _portraitQueued = true;
+                }
+                break;
+            case CanmPortraitBank.ModuleStreamChunkKind.Vagb:
+                VagbArm(chunk);
+                break;
+            case CanmPortraitBank.ModuleStreamChunkKind.Vagm:
+                VagmArm(chunk);
+                break;
+        }
+    }
+
+    /// <summary>
+    /// The buffer loop of gParseStreamedModuleChunks: service the rings and collect the completions
+    /// (<c>gServiceModuleReadQueues(1)</c>), take each parse-list head, retire it
+    /// (gRetireParsedModuleBuffer, func_80028D28) and service the rings again
+    /// (<c>gServiceModuleReadQueues(0)</c>), in the C's order. The outer loop stands for the parser's
+    /// calls of the following frames, collapsed because the host completes each read inside its start
+    /// (todo 167): its next pass also resubmits recycled buffers, which the 27 shipped streams of five
+    /// reads need beyond the supply of four. It ends when a call collects nothing, i.e. once the
+    /// callback has stopped the read at the second <c>RVWS</c> buffer or at the terminal position.
+    /// </summary>
+    /// <remarks>
+    /// The port's chunk arms decode from the mission image, so no buffer is retained for chunk
+    /// references: the node's reference count stays 0 and every parsed node is recycled. Cells the
+    /// stop left unread stay in the pending ring, as in retail.
+    /// </remarks>
+    private void PumpModuleReads()
+    {
+        var read = _moduleRead;
+        _parsedBuffers.Clear();
+        while (read.ServiceModuleReadQueues(1) is not null)
+        {
+            while (read.ParseHead is { } node)
             {
-                case CanmPortraitBank.ModuleStreamChunkKind.Canm:
-                    if (ChunkCount < ChunkSlots)
-                    {
-                        EnqueueChunk(chunk.Portrait!);               // :177-186
-                        queued = true;
-                    }
-                    break;
-                case CanmPortraitBank.ModuleStreamChunkKind.Vagb:
-                    VagbArm(chunk);
-                    break;
-                case CanmPortraitBank.ModuleStreamChunkKind.Vagm:
-                    VagmArm(chunk);
-                    break;
+                _parsedBuffers.Add(node.Position);
+                read.ParseHead = node.Next;                          // func_80028D28
+                node.Next = null;
+                read.RecycleModuleReadBuffer(node);
+                read.ServiceModuleReadQueues(0);
             }
         }
-        return queued;
     }
 
     /// <summary>

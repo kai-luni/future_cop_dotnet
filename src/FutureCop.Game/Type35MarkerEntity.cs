@@ -112,7 +112,8 @@ public sealed class Type35MarkerEntity : LiveEntity
     {
         _record = record;
         _ground = (record.X, record.Z);
-        Team = record.Team; // source +0x1C -> obj+0x18 (8002A5F4.c:118)
+        SeedTeamAndGroup(record);
+        Health = MaxHealth = unchecked((short)record.Health);   // gInitEntityBase.c:129,134
     }
 
     /// <summary>Builds the marker entity of a type-35 <c>Cact</c> record; message 2 still has to run the init.</summary>
@@ -133,8 +134,11 @@ public sealed class Type35MarkerEntity : LiveEntity
     /// <inheritdoc/>
     public override (int X, int Z) GroundPosition => _ground;
 
+    /// <summary>obj+0x54: the source y; gInitType35Entity never snaps the marker to the ground.</summary>
+    public override int Word54 => _record.Y;
+
     /// <summary>obj+0x18: the team byte of the record, matched by <c>gSendCommandByTeam</c> (<c>gSendCommandByTeam.c:42-45</c>).</summary>
-    public int Team { get; }
+    public int Team => Team18;
 
     /// <summary>obj+0xA0: the side byte; 0 attaches player 0 only, 1 player 1 only, any other value both (<c>gSetPlayerInfoTarget.c:38-46</c>).</summary>
     public sbyte Side { get; private set; }
@@ -330,13 +334,12 @@ public static class EntityCommandDispatch
     }
 
     /// <summary>
-    /// The +0x17 group byte of a live entity. Only spawned Csac units carry one in the port (the
-    /// tACT record's +0x1D byte, gInitEntityBase.c:120); the others report -1 so no script group
-    /// matches them.
+    /// The live +0x17 group byte of an entity this fallback delivers to. Only spawned Csac units are
+    /// matched here; the others report -1 so no script group matches them.
     /// </summary>
     public static int GroupOf(LiveEntity entity) => entity switch
     {
-        SpawnedCsacUnit unit => unit.SourceSlot.Record.U8(0x1D),
+        SpawnedCsacUnit unit => unit.Group17,
         _ => -1,
     };
 

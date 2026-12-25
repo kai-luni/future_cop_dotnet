@@ -130,8 +130,7 @@ public sealed class ResupplyActorEntity : LiveEntity, ICsacNodeId
         X = record.X;
         Y = y;
         Z = record.Z;
-        Team = record.Team;
-        Group = record.U8(0x1D);
+        SeedTeamAndGroup(record);
 
         // gInitEntityBase (8002A5F4.c:108-138)
         DamageScript = record.Scripts.ElementAtOrDefault(0);
@@ -283,10 +282,10 @@ public sealed class ResupplyActorEntity : LiveEntity, ICsacNodeId
     public int Z { get; }
 
     /// <summary>Team byte (<c>obj +0x18</c>, from tACT +0x1C).</summary>
-    public int Team { get; }
+    public int Team => Team18;
 
     /// <summary>Group byte (<c>obj +0x17</c>, from tACT +0x1D).</summary>
-    public int Group { get; }
+    public int Group => Group17;
 
     /// <summary>
     /// <c>obj +0xB4</c>: the payload bitmask func_8002FC90 interprets. The record word tACT +0x34
@@ -380,6 +379,9 @@ public sealed class ResupplyActorEntity : LiveEntity, ICsacNodeId
 
     /// <inheritdoc/>
     public override (int X, int Z) GroundPosition => (X, Z);
+
+    /// <inheritdoc/>
+    public override int Word54 => Y;
 
     /// <summary><c>obj +0x28</c> .. <c>+0x68</c>: the model coordinate func_80030498 subtracts.</summary>
     public CollisionCoord ModelCoord => CollisionCoord.FromModel(X, Y, Z, Model, Animation.Frame);

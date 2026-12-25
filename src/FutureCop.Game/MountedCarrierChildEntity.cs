@@ -20,28 +20,22 @@ public sealed class MountedCarrierChildEntity : LiveEntity
 
     internal MountedCarrierChildEntity(CactClassFiveEntity parent, Func<int, Model?> resolveModel,
         int slot = 0, ArmyTypeHandler? attack = null)
-        : this(parent, parent.Record, parent.Team, parent.Group, parent, null, resolveModel, slot, attack)
+        : this(parent, parent.Record, parent, null, resolveModel, slot, attack)
     {
     }
 
     internal MountedCarrierChildEntity(SpawnedCsacUnit parent, Func<int, Model?> resolveModel,
         int slot = 0, ArmyTypeHandler? attack = null)
-        : this(parent, parent.SourceSlot.Record, parent.Team, parent.SourceSlot.Record.U8(0x1D),
-            null, parent, resolveModel, slot, attack)
+        : this(parent, parent.SourceSlot.Record, null, parent, resolveModel, slot, attack)
     {
     }
 
-    private MountedCarrierChildEntity(LiveEntity parentEntity, EntityRecord record, int team, int group,
+    private MountedCarrierChildEntity(LiveEntity parentEntity, EntityRecord record,
         CactClassFiveEntity? cactParent, SpawnedCsacUnit? csacParent,
         Func<int, Model?> resolveModel, int slot, ArmyTypeHandler? attack)
     {
         CactParent = cactParent;
         CsacParent = csacParent;
-        // The carrier stores the spawn team/group separately from the mutable entity bytes; seed the
-        // byte views before any child snapshots them (gInitEntityBase.c:118-120,
-        // gSpawnMountedPartChild.c:103-105).
-        parentEntity.Team18 = (byte)team;
-        parentEntity.Group17 = (byte)group;
         _carrier = new MountedTurretCarrier(record, parentEntity.RuntimeId);
         SyncCarrier();
         _part = _carrier.AttachChild(slot);
@@ -58,8 +52,9 @@ public sealed class MountedCarrierChildEntity : LiveEntity
         if ((Flags & 0x80) != 0) Flags |= RetiredFlag;
         Health = MaxHealth = parentEntity.Health;
         Word1A = parentEntity.Word1A;
-        Group17 = (byte)group;
-        Team18 = (byte)team;
+        // gSpawnMountedPartChild.c:103-105 passes the carrier's live bytes as the child's source.
+        Group17 = parentEntity.Group17;
+        Team18 = parentEntity.Team18;
         Flags19 = (byte)(parentEntity.Flags19 & 15);
         // gSpawnMountedPartChild.c:114 / gInitType28Entity.c:71: args.unk20 = the per-slot column
         // byte (tACT +0x4D for type 20, +0x50+slot for type 28) lands at child +0x20.
@@ -122,6 +117,9 @@ public sealed class MountedCarrierChildEntity : LiveEntity
     public override int RecordId => ParentEntity.RecordId;
     public override int DispatchType => 0x15;
     public override (int X, int Z) GroundPosition => (_part.Position.X, _part.Position.Z);
+
+    /// <inheritdoc/>
+    public override int Word54 => _part.Position.Y;
 
     private Vec3 ParentPartPosition(byte part)
     {

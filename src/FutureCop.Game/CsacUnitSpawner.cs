@@ -175,6 +175,9 @@ public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNod
     /// </summary>
     public const int Type26EntityType = 26;
 
+    /// <summary>Entity type 29: gHandleGroundPairEntity (<c>func_80030D3C</c>, gGetEntityHandlerForType.c).</summary>
+    public const int GroundPairEntityType = 29;
+
     public SpawnedCsacUnit(
         int id,
         CsacSpawnerSlot sourceSlot,
@@ -196,7 +199,6 @@ public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNod
         EntityType = sourceSlot.Record.Type;
         Handler = sourceSlot.Handler;
         ModelId = sourceSlot.ModelId;
-        Team = sourceSlot.Record.Team;
         X = sourceSlot.Record.X;
         Y = sourceSlot.Record.Y;
         Z = sourceSlot.Record.Z;
@@ -212,6 +214,7 @@ public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNod
         MessageHandler = messageHandler;
 
         var record = sourceSlot.Record;
+        SeedTeamAndGroup(record);
         if (EntityType == Type26EntityType)
         {
             _type26State15F = (byte)record.U8(0x48);
@@ -402,6 +405,36 @@ public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNod
     /// <inheritdoc/>
     public override (int X, int Z) GroundPosition => (X, Z);
 
+    /// <inheritdoc/>
+    public override int Word54 => Y;
+
+    /// <summary>
+    /// obj+0x84: the flyer's spawn speed word (gInitHoverEnemy.c:233) or the rail mover's current
+    /// speed (gStepPathMover.c:183). The type-27 actor's word (gSetActorMode.c:134) belongs to its
+    /// unported mode machine, so that type keeps the base-create 0.
+    /// </summary>
+    public override int Word84 => HoverMover?.F84 ?? RailMover?.CurrentSpeed ?? 0;
+
+    /// <inheritdoc/>
+    public override CollisionCoord QueryCoord
+    {
+        get
+        {
+            if (QueryCoordSource?.Invoke() is { } owned) return owned;
+            var coord = CollisionCoordOf();
+            // gHandleCameraOverrideMsg.c:91-120 keeps +0x5C on its own reference vertex.
+            return Handler == EntityHandlerKind.CameraOverride
+                ? coord with { X = CameraReferenceVertex.X, Y = CameraReferenceVertex.Y, Z = CameraReferenceVertex.Z }
+                : coord;
+        }
+    }
+
+    /// <summary>obj+0x5C/+0x68 of a unit whose model instance another system owns (type-0x10 pickups).</summary>
+    public Func<CollisionCoord>? QueryCoordSource { get; set; }
+
+    /// <summary>Message 6 of a unit whose model instance another system owns (type-0x10 pickups).</summary>
+    public Action<int>? FrameTickSink { get; set; }
+
     /// <summary>
     /// <see cref="IGroundSurface.Yaw"/>: the entity's answer to message 0xF, which neither the
     /// type-5 nor the linked-prop handler intercepts, so <c>gEntityBaseHandler</c> case 15
@@ -434,8 +467,8 @@ public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNod
     /// <summary>obj+0x68 of a Csac unit: the port has no model instance radius (0, like PlayerTarget).</summary>
     int ICsacNodeId.Radius => 0;
 
-    /// <summary>obj+0x17: the source block's +0x1D byte (gInitEntityBase.c:120), read by selector 3 of func_8002F8B8.</summary>
-    int ICsacNodeId.Field17 => SourceSlot.Record.U8(0x1D);
+    /// <summary>obj+0x17: the group byte (gInitEntityBase.c:120), read by selector 3 of func_8002F8B8.</summary>
+    int ICsacNodeId.Field17 => Group17;
 
     /// <summary>obj+0x18: the team byte (gInitEntityBase.c:118), read by selectors 4 and 5 of func_8002F8B8.</summary>
     int ICsacNodeId.Field18 => Team;
@@ -460,6 +493,19 @@ public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNod
                     return 0;
                 case 3: case 4: case 10: case 11: case 13: case 14: return 0;
             }
+        }
+        if (message == LiveObjectRegistry.MessageFrameTick && data is int ticks) FrameTickSink?.Invoke(ticks);
+        if (message == 12)
+        {
+            // jtbl_800113DC[11] = 0x800385FC and jtbl_8001104C[11] = 0x8002C538: the class-5 handler
+            // (types 5, 20 and 28 all end in it) and the type-26 handler answer selector 6 with the
+            // s16 +0x11E, the mover's TargetArg; gHandleGroundPairEntity.c:58-60 (type 29) answers
+            // every query 0. All other spawnable types take the base query.
+            if (EntityType == GroundPairEntityType) return 0;
+            if (data is 6 && RailMover is { } mover
+                && EntityType is BuildOrderSpawner.TankEntityType or MountedTurretCarrier.EntityType
+                    or Type26EntityType or BuildOrderSpawner.HeavyTankEntityType)
+                return mover.TargetArg;
         }
         if (message == 4 && HoverMover is { } hover && _nextRandom is not null
             && HoverEnemyTick.EnterDeathTumble(hover, _nextRandom))
@@ -715,7 +761,10 @@ public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNod
     /// 3DBB records back the coarse collision centre (obj+0x5C) and the model-part test.
     /// </summary>
     public Model? Model { get; internal set; }
-    public int Team { get; }
+
+    /// <summary>obj+0x18, the live team byte.</summary>
+    public int Team => Team18;
+
     public int X { get; set; }
     public int Y { get; set; }
     public int Z { get; set; }
@@ -740,7 +789,7 @@ public sealed class SpawnedCsacUnit : LiveEntity, IRegisteredMapObject, ICsacNod
     /// </summary>
     public LinkedPropPlacement? LinkedProp { get; internal set; }
     /// <inheritdoc/>
-    int IEntityCommandTarget.CommandGroup => SourceSlot.Record.U8(0x1D);
+    int IEntityCommandTarget.CommandGroup => Group17;
 
     /// <summary>
     /// obj +0x0C: the four { kind, value } command slots gSendEntityCommand fills (8004DA84.c:57-63).

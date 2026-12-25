@@ -71,6 +71,13 @@ public sealed class LevelEnemyFire
         public int ModelId;
         public int? ShooterRecordId;
         public byte Kind;
+        /// <summary>The shooter's +0x17 group byte at the launch (gSpawnDirectShot.c:76).</summary>
+        public byte Group;
+        /// <summary>
+        /// The live +0x84 speed word with its acceleration +0xD2 and limit +0xD4 &lt;&lt; 4
+        /// (gProjectileInit.c:198-200). The flight below still uses the constant <see cref="Scale"/>.
+        /// </summary>
+        public int Speed, Accel, SpeedLimit;
         public byte SlotIndex;
         public int Leash;
         public int Age;
@@ -385,13 +392,13 @@ public sealed class LevelEnemyFire
             // mover is left for the scene, and its request lands in the same army queue.
             if (!b.Unit.IsMobile) EnemyAttackScheduler.Step(slot, delta, b.View, null, 1, environment);
         }
-        DrainRequests(environment);
+        DrainRequests(environment, world);
         // The Sky Captain steps its three slots against its own D_800A8F90 view
         // (SkyCaptainSystem.AttackEnv, SkyCaptainSystem.StepSlot) but fires through the same
         // func_8005F6E8 tail, so its shot and impact requests queue there instead of on the army
         // world. Draining both keeps one shot list and one contact pass per level.
         if (_skyCaptainWorld?.Invoke() is { } captain && !ReferenceEquals(captain, environment))
-            DrainRequests(captain);
+            DrainRequests(captain, world);
         for (int i = _muzzleEffects.Count - 1; i >= 0; i--)
         {
             var effect = _muzzleEffects[i];
@@ -419,11 +426,11 @@ public sealed class LevelEnemyFire
     /// (ret != 0) carries no position in this port - the scene's shot stub returns 0 - so only the
     /// position branch is drawn.
     /// </summary>
-    private void DrainRequests(EnemyWorld environment)
+    private void DrainRequests(EnemyWorld environment, EntityWorld world)
     {
         if (environment.DirectShots.Count > 0)
         {
-            foreach (var args in environment.DirectShots) SpawnShot(args);
+            foreach (var args in environment.DirectShots) SpawnShot(args, ShooterGroup(args, world));
             environment.DirectShots.Clear();
         }
         if (environment.TypeAtOwnerSpawns.Count > 0)
@@ -469,7 +476,35 @@ public sealed class LevelEnemyFire
         }
     }
 
-    private void SpawnShot(DirectSpawnArgs args)
+    /// <summary>
+    /// The live +0x17 byte of the entity that fired: gSpawnDirectShot.c:76 copies <c>ent-&gt;unk17</c>
+    /// into the projectile's source block. The request names its shooter by the attack slot it was
+    /// fired from, which one entity owns; units of one spawner share their record id. The drone keeps
+    /// its three slots in the strategic-drone body, so its block is matched by the id.
+    /// </summary>
+    private static byte ShooterGroup(DirectSpawnArgs args, EntityWorld world)
+    {
+        foreach (var entity in world.Units)
+        {
+            bool fired = entity switch
+            {
+                SpawnedCsacUnit unit => ReferenceEquals(unit.AttackSlot, args.Slot)
+                    || ReferenceEquals(unit.LinkedTurret?.Slot, args.Slot)
+                    || ReferenceEquals(unit.LinkedProp?.Slot, args.Slot),
+                CactLinkedPropBase prop => ReferenceEquals(prop.Placement.Slot, args.Slot),
+                CactClassFiveEntity carrier => ReferenceEquals(carrier.ArmyHandler?.Slot, args.Slot),
+                MountedCarrierChildEntity part => ReferenceEquals(part.Attack?.Slot, args.Slot),
+                CaptureObjective outpost => ReferenceEquals(outpost.Slot, args.Slot),
+                _ => false,
+            };
+            if (fired) return entity.Group17;
+        }
+        foreach (var entity in world.ExtraRadialRecipients)
+            if (entity.RecordId == args.ShooterRecordId) return entity.Group17;
+        return 0;
+    }
+
+    private void SpawnShot(DirectSpawnArgs args, byte group)
     {
         int speed = unchecked((short)args.Def.W12);
         if (args.Def.W14 != 0) speed <<= 1; else speed <<= 4;   // func_8005E47C.c:96-97 step scale
@@ -483,6 +518,9 @@ public sealed class LevelEnemyFire
             DirY = args.AimY,
             DirZ = args.AimZ,
             Scale = speed,
+            Speed = speed,
+            Accel = unchecked((short)args.Def.W14),
+            SpeedLimit = unchecked((short)args.Def.W12) << 4,
             Damage = args.Def.W0C,                                  // weapon obj+0x00, 8005F6E8.c:414
             // The kind-2 projectile's own model: the definition's +0x20 aRSL entry resolved at
             // load (80060838.c:85-95), passed to gSpawnDirectShot as its second argument
@@ -490,6 +528,7 @@ public sealed class LevelEnemyFire
             ModelId = args.Def.ResolvedW20,
             ShooterRecordId = args.ShooterRecordId,
             Kind = args.Kind,
+            Group = group,
             SlotIndex = (byte)args.Def.W1A,
             HomeX = args.MuzzleX, HomeY = args.MuzzleY, HomeZ = args.MuzzleZ,
             Leash = leash > 0 ? leash & ~0xFF : int.MaxValue,
@@ -504,6 +543,7 @@ public sealed class LevelEnemyFire
         {
             var shot = _shots[i];
             shot.Age += delta;
+            shot.Speed = ShotMotion.AdvanceSpeed(shot.Speed, shot.SpeedLimit, shot.Accel, delta);
             for (int step = 0; step < delta; step++)
             {
                 shot.X = unchecked(shot.X + (int)(((long)shot.DirX * shot.Scale) >> 16));
@@ -542,7 +582,7 @@ public sealed class LevelEnemyFire
             EntityPairCollision.PartHitMask(playerCoord, shotCoord) != 0;   // gTestEntityPairCollision.c:91-95
         if (playerHit)
         {
-            contact = CreateContact(shot);
+            contact = CreateContact(shot, shotCoord);
             DeliverPlayerHit(player, contact, world);
         }
 
@@ -567,7 +607,7 @@ public sealed class LevelEnemyFire
             if (!EntityPairCollision.ReachesPartTest(coord, shotCoord) ||
                 EntityPairCollision.PartHitMask(coord, shotCoord) == 0) continue;
 
-            contact ??= CreateContact(shot);
+            contact ??= CreateContact(shot, shotCoord);
             // gTestEntityPairCollision's candidate gate and message exchange (800623FC.c,
             // 800620D8.c:99-100). Base damage reads the projectile id on lethal hits
             // (gApplyEntityBaseDamage.c:114-121); give this contact that id before delivery.
@@ -594,12 +634,15 @@ public sealed class LevelEnemyFire
         return target is not ProjectileContact other || other.Kind != shot.Kind;
     }
 
-    private static ProjectileContact CreateContact(Shot shot) =>
+    private static ProjectileContact CreateContact(Shot shot, CollisionCoord shotCoord) =>
         // gSpawnDirectShot.c:73-76,101 carries the firing unit's record id (+0x14), team (+0x18),
         // and the weapon damage (copied to live +0x1A by gProjectileInit.c:209).
         new(shot.ShooterRecordId ?? 0, unchecked((short)shot.Damage), shot.SlotIndex, shot.X, shot.Z, shot.Y)
         {
             Kind = shot.Kind,
+            Group17 = shot.Group,
+            Speed = shot.Speed,
+            InstanceCoord = shotCoord,
         };
 
     private void DeliverPlayerHit(PlayerUnit player, ProjectileContact contact, EntityWorld world)

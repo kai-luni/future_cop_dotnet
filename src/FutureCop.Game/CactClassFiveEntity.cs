@@ -87,8 +87,7 @@ public sealed class CactClassFiveEntity : LiveEntity, ICsacNodeId, IGroundSurfac
         X = record.X;
         Y = record.Y;
         Z = record.Z;
-        Team = record.Team;
-        Group = record.U8(0x1D);
+        SeedTeamAndGroup(record);
 
         // gInitEntityBase (8002A5F4.c:108-138)
         DamageScript = record.Scripts.ElementAtOrDefault(0);
@@ -283,10 +282,10 @@ public sealed class CactClassFiveEntity : LiveEntity, ICsacNodeId, IGroundSurfac
     public int DirZ { get; private set; }
 
     /// <summary>Team byte (<c>obj +0x18</c>, from <c>tACT +0x1C</c>).</summary>
-    public int Team { get; }
+    public int Team => Team18;
 
     /// <summary>Group byte (<c>obj +0x17</c>, from <c>tACT +0x1D</c>).</summary>
-    public int Group { get; }
+    public int Group => Group17;
 
     /// <summary>Clip index byte <c>obj +0x158</c> of a type-5 record (<c>tACT +0x4A</c>).</summary>
     public byte Clip158 { get; private set; }
@@ -364,6 +363,20 @@ public sealed class CactClassFiveEntity : LiveEntity, ICsacNodeId, IGroundSurfac
 
     /// <inheritdoc/>
     public override (int X, int Z) GroundPosition => (X, Z);
+
+    /// <inheritdoc/>
+    public override int Word54 => Y;
+
+    /// <summary>obj+0x84: the rail mover's current speed (gStepPathMover.c:183), 0 without a route.</summary>
+    public override int Word84 => RailMover?.CurrentSpeed ?? 0;
+
+    /// <summary>
+    /// obj+0x5C: the frame centre under the live basis, which gUpdateFallMotion.c:121-122 stores on
+    /// every rail step; <see cref="LiveEntity.Coord"/> only follows the origin.
+    /// </summary>
+    public override CollisionCoord QueryCoord => Model is { } model
+        ? CollisionCoord.FromModel(X, Y, Z, model, Animation?.Frame ?? 0, Basis)
+        : base.QueryCoord;
 
     /// <inheritdoc/>
     public override CollisionCoord? PairCoord => Coord;

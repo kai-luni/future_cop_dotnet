@@ -70,12 +70,19 @@ public sealed class VagmRepositionedReadTests
     }
 
     /// <summary>Runs the production request and parser delivery over the synthetic mission.</summary>
-    private static (PortraitPlayback Portrait, SoundMixer Mixer, ScriptEventRing Ring) Deliver(byte[] mission)
+    private static (PortraitPlayback Portrait, SoundMixer Mixer, ScriptEventRing Ring) Deliver(byte[] mission,
+        int completedReads = int.MaxValue)
     {
         var ring = new ScriptEventRing(() => 0u, () => 0x40);
         var portrait = new PortraitPlayback(ring, mission);
         var mixer = new SoundMixer();
         portrait.Mixer = mixer;
+        // A read past the limit stays in flight: its completion callback has not run yet.
+        var host = portrait.ModuleRead.ReadFileSlot!;
+        portrait.ModuleRead.ReadFileSlot = (slot, node, size, completion) =>
+        {
+            if (completedReads-- > 0) host(slot, node, size, completion);
+        };
         ring.Flags = 0x40;                          // gServiceStreamRequestQueue.c:115, seeded like the C harnesses seed D_8009F6B8
         portrait.StartStream(StreamId);             // the request latch and read tail (:114-130)
         Assert.False(portrait.ServiceChunks());     // the parser delivery; no CANM chunk queues
@@ -113,14 +120,14 @@ public sealed class VagmRepositionedReadTests
 
     /// <summary>
     /// The <c>unk20 != 0</c> guard of <c>gStartVagmAudioStream.c:58-59</c> through the production path:
-    /// when the walk never stopped at a stream boundary the read has not stopped, the <c>VAGB</c>
-    /// completion still runs (<c>:163-171</c>) but the start does not arm - no call-gate move, no
-    /// reader-word writes, and the live reader words keep the request tail's values.
+    /// while the stream's second read is still in flight the stop byte is clear, so the <c>VAGB</c>
+    /// completion of the first buffer runs (<c>:163-171</c>) but the start does not arm - no call-gate
+    /// move and no reader-word writes.
     /// </summary>
     [Fact]
     public void VagmStartWithAnUnstoppedRead_DoesNotArmAndLeavesTheReaderWordsAlone()
     {
-        var (portrait, mixer, ring) = Deliver(BuildMission(stopAtBoundary: false));
+        var (portrait, mixer, ring) = Deliver(BuildMission(stopAtBoundary: true), completedReads: 1);
         Assert.Equal(0x100, portrait.AudioByteCount);          // the VAGB arm still completed
         Assert.Equal(0, ring.StreamDeadline);                  // :164
         Assert.Equal(0x05, ring.Flags);                        // :165
@@ -130,6 +137,22 @@ public sealed class VagmRepositionedReadTests
         Assert.Equal(0, mixer.VagmStartReadPosition);          // no :69 write
         Assert.Equal(StreamId, portrait.ActiveStreamId);       // the request tail's unk0C, not -1
         Assert.False(portrait.ReadStopped);
-        Assert.Equal(0x8000, portrait.ReadPosition);           // the walk end, not repositioned
+        Assert.Equal(ModuleBase + 0x6000, portrait.ReadPosition); // one completed buffer, not repositioned
+        Assert.True(portrait.ModuleRead.Busy);
+    }
+
+    /// <summary>
+    /// A read that reaches the end of the file stops there: gCompleteModuleBufferRead.c:82-85 sets the
+    /// stop byte at the terminal position <c>gFileSlotTable[i].unk08</c>, with no second <c>RVWS</c>
+    /// header needed, and the start arms.
+    /// </summary>
+    [Fact]
+    public void VagmStartAfterATerminalStop_Arms()
+    {
+        var (portrait, mixer, _) = Deliver(BuildMission(stopAtBoundary: false));
+        Assert.Equal(3, mixer.VagmCallGate);
+        Assert.Equal(-1, portrait.ActiveStreamId);
+        Assert.Equal(ModuleBase + VagmBase, portrait.ReadPosition);
+        Assert.False(portrait.ReadStopped);                    // :68 cleared it again
     }
 }

@@ -647,8 +647,7 @@ public sealed class CsacLinkedBaseEntity : LiveEntity, ICsacNodeId
         X = pose.Tx;
         Y = pose.Ty;
         Z = pose.Tz;
-        Team = record.Team;
-        Group = record.U8(0x1D);
+        SeedTeamAndGroup(record);
         Parent = parent;
         Animation = animation;
 
@@ -696,10 +695,10 @@ public sealed class CsacLinkedBaseEntity : LiveEntity, ICsacNodeId
     public int Z { get; }
 
     /// <summary>Team byte (<c>obj +0x18</c>, from <c>tACT +0x1C</c>).</summary>
-    public int Team { get; }
+    public int Team => Team18;
 
     /// <summary>Group byte (<c>obj +0x17</c>, from <c>tACT +0x1D</c>).</summary>
-    public int Group { get; }
+    public int Group => Group17;
 
     /// <summary>The type-8 unit this base belongs to (<c>obj +0xB4</c>, gInitObjectFromDef.c:298).</summary>
     public SpawnedCsacUnit? Parent { get; }
@@ -722,6 +721,9 @@ public sealed class CsacLinkedBaseEntity : LiveEntity, ICsacNodeId
 
     /// <inheritdoc/>
     public override (int X, int Z) GroundPosition => (X, Z);
+
+    /// <inheritdoc/>
+    public override int Word54 => Y;
 
     /// <inheritdoc/>
     public override CollisionCoord? PairCoord => Coord;

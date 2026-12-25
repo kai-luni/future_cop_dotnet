@@ -1638,6 +1638,16 @@ public sealed class LevelWeapons
     }
 
     internal bool IsKind15(Shot shot) => _kind15.ContainsKey(shot);
+
+    /// <summary>
+    /// The live velocity (<c>+0xA0..+0xA8</c>) of a kind-7 or kind-0xF shot, or null for a direct one.
+    /// Their movers store its length over 300 at +0x84 (gStepBurstProjectileMotion.c:152,
+    /// gStepProjectileMotion.c:264).
+    /// </summary>
+    internal (int X, int Y, int Z)? Kind15Velocity(Shot shot) =>
+        _kind15.TryGetValue(shot, out var motion)
+            ? (motion.Velocity[0], motion.Velocity[1], motion.Velocity[2]) : null;
+
     /// <summary>
     /// The instance matrix the projectile draw has to load for <paramref name="shot"/> - the
     /// <c>+0x2C</c> matrix gHandleProjectileMessage.c:72 hands to gGteLoadMatrix right after the
