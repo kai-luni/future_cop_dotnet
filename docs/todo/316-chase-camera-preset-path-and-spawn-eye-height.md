@@ -1,4 +1,37 @@
-Status: OPEN — pkg 1225 delivered (pkg/1225; task/1225-316); the Open items below stay open.
+Status: OPEN — pkg 1227 delivered (type-80 dispatch with focus take/drop, chase focus branch, eye-offset zeroing, real target finder, dead-end basis, last type-80 owner, per-player table order and every D_8009F9A0 reader, with 16 mutation witnesses; task/1227-316b 374aa52 merge bf10fca, task/1227-316c 195f858 merge 8161a76); the Open items below stay open.
+
+## Status (pkg 1227)
+
+Delivered on `task/1227-316b` (`374aa52`, merge `bf10fca`) and `task/1227-316c` (`195f858`, merge
+`8161a76`): type-80 (Cact/Csac) dispatch with focus take/drop (`gHandleCameraOverrideMsg.c:79-137`),
+the chase focus branch (`gUpdateChaseCamera.c:263-285`) in `ChaseCameraState.StepTransform`,
+eye-offset zeroing (`gComputeCameraEye.c:120-124`), the real target finder
+(`gFindTargetEntity.c:113-163` over the active table per `gSelectNextPathNode.c:105-119`), dead-end
+basis and reference vertex (`gStepPathMover.c:252-256`, `gOrientEntityBasis.c:64-102`), last type-80
+owner, per-player table order (`gBroadcastEntityMessage.c:47-53`), and every `D_8009F9A0` reader
+(frame delta `gStepGameplayFrameTime.c:89-95`, solo/split cull
+`gCullActiveEntitiesSolo.c:92-99`/`gCullActiveEntitiesSplit.c:86-91`, scene centre
+`gRunViewScenePasses.c:80-84`, solo HUD switch `gRunSoloSessionFrame.c:196-199`,
+form-change/Start-retire `gUpdatePlayerFormAndMotion.c:179,258-261`, load-time view placement
+`gPlacePlayerViews.c:95-119`), with 16 mutation witnesses.
+
+Merge `597f205` (task/1227-f1) later switched the four disc-dependent camera theory rows (two in
+`CameraOverrideRailTests.cs`, two in `CameraOverrideReaderTests.cs`) to `[ConftTheory]`, so they now
+skip without the disc and the asset-free CI job stays green.
+
+Attempt 2 had read the wrong record layout (rail block +0x24, control bytes +0x38, focus release
+flag on rail flags at +0xDC, heading from live rail yaw); attempt 3 corrected it and also corrected
+attempt 2's three tests.
+
+Residuals: `gOrientEntityBasis` reads past the 0x120-byte type-80 block, which retail never clears
+(port uses 0); first rail link range uses 0 where retail depends on leftover memory; Start-retire
+ordering for a focus behind the player; scene passes glow, debris, point tiles and muzzle
+domes/rings use the focus centre but only glow has its own test (beams, tracers, ribbons have no
+distance cull in the port); with no focus set the scene centre stays the player rather than retail's
+ground anchor; unmodelled entity classes (types 27, 31, wrecks) cannot be found as targets;
+`MenuFlow.cs:1692` still reports its own substep count while a delta override runs (`tools/` was
+outside the allowed paths); no shipped record spawns type 80 so nothing is visible in normal play;
+no device playtest.
 
 ## Problem
 

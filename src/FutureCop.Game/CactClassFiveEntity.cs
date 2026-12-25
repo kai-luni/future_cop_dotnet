@@ -93,6 +93,7 @@ public sealed class CactClassFiveEntity : LiveEntity, ICsacNodeId, IGroundSurfac
         // gInitEntityBase (8002A5F4.c:108-138)
         DamageScript = record.Scripts.ElementAtOrDefault(0);
         RetireScript = record.Scripts.ElementAtOrDefault(1);
+        FrameScript = record.Scripts.ElementAtOrDefault(2); // gInitEntityBase.c:107-110
         Health = MaxHealth = unchecked((short)record.Health);
         Word1A = unchecked((short)record.U16(0x1A));
         Flags19 = (byte)Math.Max(15, record.U8(0x1F));
@@ -664,14 +665,13 @@ public sealed class CactClassFiveEntity : LiveEntity, ICsacNodeId, IGroundSurfac
     /// </summary>
     private void StepFrame(int dt, EntityWorld world)
     {
-        if (_nextRandom is null) return;
-
         if (Record.Type == Type26EntityType)
         {
             StepType26Frame(dt, world);
             return;
         }
 
+        if (_nextRandom is null) return;
         if (Animation is { } animation && Model is { AnimationClips.Count: > 0 })
         {
             // :282-283: gAdvanceAnimTrack(self, self->unkC8, scale, 0) then
@@ -707,6 +707,11 @@ public sealed class CactClassFiveEntity : LiveEntity, ICsacNodeId, IGroundSurfac
     /// </summary>
     private void StepType26Frame(int dt, EntityWorld world)
     {
+        // gUpdateType26Actor.c:123: process the shared entity queue before animation and scheduler.
+        byte state = StateByte15F, flags = StateByte160;
+        Type26StateCommands.Process(CommandQueue, ref state, ref flags, StateWord158, RailMover);
+        StateByte15F = state;
+        StateByte160 = flags;
         if (AttackState162 != 0 && StateByte15E != StateByte164 && StateByte15E != unchecked((byte)(StateByte164 + 1)))
             AttackState162 = 0;                                           // :124-129
 
@@ -772,6 +777,7 @@ public sealed class CactClassFiveEntity : LiveEntity, ICsacNodeId, IGroundSurfac
 
         // :295: gUpdateFallMotion(self, dt) (func_8003802C) writes obj +0x50/+0x54/+0x58 and the
         // pair direction at +0x140.
+        if (Record.Type == Type26EntityType && CommandQueue is { } commands) rail.BindCommandQueue(commands);
         rail.Step(dt, _nextRandom, _groundHeight, _querySurfaceHeight);
         X = rail.X;
         Y = rail.Y;

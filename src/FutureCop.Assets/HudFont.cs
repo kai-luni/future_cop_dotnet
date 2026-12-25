@@ -144,9 +144,13 @@ public sealed class HudFont
     /// Loads the first <c>Cfnt</c> record of a .MIS archive, i.e. the bank the level registers first
     /// and therefore draws the in-game HUD with. Null when the archive carries no readable font.
     /// </summary>
-    public static HudFont? FromBytes(byte[] misData)
+    public static HudFont? FromBytes(byte[] misData) => AllFromBytes(misData).FirstOrDefault();
+
+    /// <summary>Loads readable streamed font records in delivery order.</summary>
+    public static IReadOnlyList<HudFont> AllFromBytes(byte[] misData)
     {
         ArgumentNullException.ThrowIfNull(misData);
+        var fonts = new List<HudFont>();
         uint cfntTag = ChunkReader.TagValue("Cfnt");
         uint shocTag = ChunkReader.TagValue("SHOC");
         uint shdrTag = ChunkReader.TagValue("SHDR");
@@ -164,9 +168,9 @@ public sealed class HudFont
                 continue;
             var font = Parse(payload);
             if (font != null)
-                return font;
+                fonts.Add(font);
         }
-        return null;
+        return fonts;
     }
 
     /// <summary>Decodes one reassembled <c>Cfnt</c> payload; null when its header does not add up.</summary>

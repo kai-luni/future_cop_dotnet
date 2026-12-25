@@ -102,6 +102,14 @@ public sealed class PlayerUnit : LiveEntity
         Flags = AlwaysActiveFlag | PairGateFlag;
     }
 
+    /// <summary>gInitEntityBase.c:133-137 followed by gInitPlayerUnit.c:204-207.</summary>
+    public void InitializeRecordFlags(uint source)
+    {
+        uint flags = source & 0xFFBFFFFFu;
+        if ((flags & 0x80u) != 0) flags |= 0x01000000u;
+        Flags = (flags & 0xFEFFFFAEu) | 0x40800308u;
+    }
+
     /// <inheritdoc/>
     public override int RecordId => _recordId;
 
@@ -289,6 +297,15 @@ public sealed class PlayerUnit : LiveEntity
         ApplyHit(amount, source);                                                                // :115
     }
 
+    /// <summary>obj+0xC4 == <paramref name="other"/>, resolved through the entry a registry object has in the list.</summary>
+    private bool IsPlatform(object? other)
+    {
+        if (MotionBody?.Platform is not { } platform || other is null) return false;
+        return ReferenceEquals(platform, other)
+            || other is CollisionListProxy proxy && ReferenceEquals(platform, proxy.Source)
+            || other is SpawnedCsacUnit { RuntimeObject: { } runtime } && ReferenceEquals(platform, runtime);
+    }
+
     /// <inheritdoc/>
     public override int HandleMessage(int message, EntityWorld world, object? data)
     {
@@ -304,8 +321,10 @@ public sealed class PlayerUnit : LiveEntity
                 if (data is AreaHit area) ApplyCountdownDamage(area.Amount, area.SourceWord);
                 return 0;                                                                          // :105-116
             case 10:
-                // :88-93: the pair gate answers 1 unless the other side is the rider or the body.
-                return data == this ? 0 : 1;
+                // gHandlePlayerEntityMsg.c:88-93: the pair gate answers 1 unless the other side is
+                // the ground object the unit stands on (+0xC4, func_80053514) or its companion
+                // (+0xDC), which has no entity in the port.
+                return data == this || IsPlatform(data) ? 0 : 1;
             case 11:
                 if (data is not ProjectileContact contact) return 0;
                 if ((contact.Flags & 0x40) != 0) return 0;                                       // func_800584BC:83-85

@@ -1307,6 +1307,14 @@ public sealed class ParticleLight
     public LightRequest? ObjectLightRequest { get; internal set; }
     internal LightObjectEffect? ObjectLight { get; set; }
     /// <summary>
+    /// Answers the current model instance of the entity the light's anchor node hangs on and whether
+    /// that entity is still in the world. Set only for lights whose position is parent-relative
+    /// (<see cref="LightObjectEffect.Parent"/>).
+    /// </summary>
+    internal Func<(SpawnModelInstance Instance, bool Live)>? ParentOwner { get; set; }
+    /// <summary>The requested spawn column, whose record decides the detach (gCreateModelNode.c:238-248).</summary>
+    internal byte ParentColumn { get; set; }
+    /// <summary>
     /// Todo 323: the D_8009F780 grid node this kind-0x5D light materialized through
     /// gSpawnDynamicLightEffect/gSpawnDynamicLightNode (MapLightGrid.SpawnFromRequest), linked
     /// into the map cell grid by gUpdateDynamicLightNode and released by gFreeLightGridNode when

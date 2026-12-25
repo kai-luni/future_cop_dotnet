@@ -1322,6 +1322,11 @@ public sealed class SoundMixer
             }
         }
 
+        // :213 func_8002441C (gServiceAudioStreamStop -> gPollAudioStreamStop): the deferred
+        // stream stop and deadline dispatch runs after the weapon-loop timers and before the
+        // D_8009F744 decay, through the bound CVK band when the host wired one.
+        CvkServices?.ServiceAudioStreamStop();
+
         // :216-225 (asm 800463FC-8004642C): D_8009F744 priority decay without re-linking.
         if (delta > 0)
         {
@@ -1396,6 +1401,17 @@ public sealed class SoundMixer
     /// while the mixer models the booted sound system.
     /// </summary>
     public bool CvkSystemActive { get; set; } = true;
+
+    /// <summary>
+    /// The bound CVK bank band (<see cref="CvkBankServices"/>). <c>func_800462D0</c> calls
+    /// <c>func_8002441C</c> (<c>gServiceAudioStreamStop</c>) at
+    /// <c>gUpdateSoundVoiceAssignments.c:213</c> - after the weapon-loop timer block (:180-211)
+    /// and before the D_8009F744 priority decay (:216-225) - and this property is what that call
+    /// dispatches through. Null leaves the retail call a no-op: the band's gMixerState words
+    /// read as zero, so <c>gPollAudioStreamStop</c> (<c>gPollAudioStreamStop.c:46</c>) finds no
+    /// active stream, exactly like an unconfigured <c>D_800A0968</c>.
+    /// </summary>
+    public CvkBankServices? CvkServices { get; set; }
 
     /// <summary>
     /// <c>gCvkSpuUploadCursor</c> (<c>D_8009F9BC</c>) as a byte count. The absolute SPU address is not

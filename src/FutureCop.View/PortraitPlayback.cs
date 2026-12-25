@@ -48,6 +48,7 @@ public sealed class PortraitPlayback
 
     private readonly ScriptEventRing _ring;
     private readonly byte[] _mission;
+    private readonly ModuleReadScheduler _moduleRead = new();
     private int? _streamTable;
     private readonly CanmPortraitBank?[] _frames = new CanmPortraitBank?[ChunkSlots];
     private WveVlcTable? _table;
@@ -125,27 +126,57 @@ public sealed class PortraitPlayback
     public bool GameSuspended { get; set; }
 
     /// <summary>
-    /// The module read position <c>state-&gt;unk08</c> of <c>D_800A0B70</c>: the request tail of
+    /// The module-read ring scheduler (<see cref="ModuleReadScheduler"/>) holding the shared
+    /// <c>D_800A0B70</c> reader words this playback models: <see cref="ReadPosition"/>
+    /// (<c>state-&gt;unk08</c>), <see cref="ReadStopped"/> (<c>state-&gt;unk20</c>) and
+    /// <see cref="ActiveStreamId"/> (<c>state-&gt;unk0C</c>). The request tail of
+    /// <c>gServiceStreamRequestQueue.c:126-129</c> writes them through it and
+    /// <see cref="ServiceChunks"/> reads them back. What is not wired is the ring pump itself -
+    /// the reusable-buffer submission and the per-frame read start/completion of
+    /// <c>gServiceModuleReadQueues</c>/<c>gStartNextModuleBufferRead</c> - because the port loads
+    /// the mission image whole and has no file-slot layer or per-frame buffer producer yet
+    /// (todo 167); <see cref="ServiceChunks"/> keeps its documented whole-range delivery over
+    /// those words.
+    /// </summary>
+    public ModuleReadScheduler ModuleRead => _moduleRead;
+
+    /// <summary>
+    /// The module read position <c>state-&gt;unk08</c> of <c>D_800A0B70</c>, held by
+    /// <see cref="ModuleRead"/>: the request tail of
     /// <c>gServiceStreamRequestQueue.c:125-130</c> sets it to the stream's read start,
     /// <see cref="ServiceChunks"/> advances it over the delivered buffers and the VAGM start
     /// repositions it (<c>gStartVagmAudioStream.c:69</c>).
     /// </summary>
-    public int ReadPosition { get; private set; }
+    public int ReadPosition
+    {
+        get => _moduleRead.ReadPosition;
+        private set => _moduleRead.ReadPosition = value;
+    }
 
     /// <summary>
-    /// The module read's stop byte <c>state-&gt;unk20</c>: clear while a read runs, set when the read
-    /// callback stops it (<c>gCompleteModuleBufferRead.c</c> - terminal position or the second
+    /// The module read's stop byte <c>state-&gt;unk20</c> of <c>D_800A0B70</c>, held by
+    /// <see cref="ModuleRead"/>: clear while a read runs, set when the read callback stops it
+    /// (<c>gCompleteModuleBufferRead.c</c> - terminal position or the second
     /// <c>RVWS</c>-headed buffer). Cleared again by the request tail and by the VAGM start.
     /// </summary>
-    public bool ReadStopped { get; private set; }
+    public bool ReadStopped
+    {
+        get => _moduleRead.StopByte;
+        private set => _moduleRead.StopByte = value;
+    }
 
     /// <summary>
-    /// The active stream word <c>state-&gt;unk0C</c> of <c>D_800A0B70</c>: -2 from
+    /// The active stream word <c>state-&gt;unk0C</c> of <c>D_800A0B70</c>, held by
+    /// <see cref="ModuleRead"/> (boot value -2, <c>gInitModuleStream.c:184</c>): -2 from
     /// <c>gInitModuleStream.c</c>, the requested id from the request tail, -1 from the VAGM start
     /// (<c>gStartVagmAudioStream.c:67</c>), which is what disables the read callback's
     /// <c>RVWS</c> stop check.
     /// </summary>
-    public int ActiveStreamId { get; private set; } = -2;
+    public int ActiveStreamId
+    {
+        get => _moduleRead.ActiveStreamId;
+        private set => _moduleRead.ActiveStreamId = value;
+    }
 
     /// <summary>
     /// <c>state-&gt;playing</c> of the parser state: set by the <c>VAGB</c> completion
@@ -228,11 +259,14 @@ public sealed class PortraitPlayback
         ChunkCount = 0;
         FrameTotal = 0;
         Current = NoFrame;
-        // gServiceStreamRequestQueue.c tail (:125-130): the request re-arms the module read at the
-        // stream's tTOS offset with the stop byte and the RVWS-seen byte clear and unk0C = the id.
-        ActiveStreamId = streamId;
-        ReadStopped = false;
-        ReadPosition = CanmPortraitBank.StreamReadStart(_mission, streamId);
+        // gServiceStreamRequestQueue.c tail (:126-129): the request re-arms the module read at the
+        // stream's tTOS offset - the RVWS-seen byte and the stop byte clear, unk0C = the id and
+        // unk08 = the stream base plus the table entry - written through the scheduler's shared
+        // D_800A0B70 words.
+        ModuleRead.RvwsSeen = false;                               // :126 state->unk3C = 0
+        ReadStopped = false;                                        // :127 state->unk20 = 0
+        ActiveStreamId = streamId;                                  // :128 state->unk0C = value
+        ReadPosition = CanmPortraitBank.StreamReadStart(_mission, streamId); // :129 state->unk08
         _chunksServed = false;
     }
 
@@ -279,8 +313,11 @@ public sealed class PortraitPlayback
         }
         if (_walk.ReadStart < 0) return false;
         _chunksServed = true;
-        // The whole range lands on this close; the read has run to its end or its stop boundary.
-        ReadPosition = _walk.ReadEnd;
+        // gCompleteModuleBufferRead.c:82-100 advances by the transferred amount before recycling
+        // the second RVWS buffer. ReadEnd excludes that buffer because it is not parsed.
+        ReadPosition = _walk.StoppedAtBoundary
+            ? (int)Math.Min((long)_walk.ReadEnd + CanmPortraitBank.ModuleBlockSize, _mission.Length)
+            : _walk.ReadEnd;
         ReadStopped = _walk.StoppedAtBoundary;
         bool queued = false;
         foreach (var chunk in _walk.Chunks)

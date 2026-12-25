@@ -418,7 +418,8 @@ public sealed class EntityCommandEntryPassTests
     }
 
     /// <summary>
-    /// The radar reads the live obj+0x23 byte (gDrawMapRadarBlips.c:44): the four group-11
+    /// The production HUD radar walk func_8004EDC8 reads the live obj+0x23 byte
+    /// (gDrawTargetMarkers.c:73, asm main.s:73933; BuildRadarFrame below): the four group-11
     /// emplacements appear as kind-1 blips once the entry pass wrote their mark, the group-12 ones stay
     /// absent because nobody wrote theirs.
     /// </summary>

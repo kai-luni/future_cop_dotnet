@@ -10,9 +10,11 @@ public sealed class PlayerProjectileContactTests
     // gSpawnDirectShot.c:101 and gProjectileInit.c:209 copy def+0x0C to the shot's +0x1A;
     // gHandlePlayerHitMessage.c:83-94 applies that amount to the contacted player.
     [ConftTheory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void DefaultRocketContactsOpposingPlayerThroughSplitFrame(bool secondFires)
+    [InlineData(false, 0x03, false)]
+    [InlineData(false, 0x12, true)]
+    [InlineData(true, 0x03, false)]
+    [InlineData(true, 0x12, true)]
+    public void DefaultRocketContactsOpposingPlayerThroughSplitFrame(bool secondFires, int action, bool reserveHalf)
     {
         var flow = SplitScreenFrameDriverTests.StartConftLevel(menuDowns: 3);
         var scene = flow.Level!;
@@ -33,8 +35,10 @@ public sealed class PlayerProjectileContactTests
         Assert.Same(target, weapons.LockedEntity!.Invoke());
         Assert.Equal(0x10, weapons.Slots.SlotIds[1]);
         short targetHealth = target.Health;
+        if (reserveHalf) weapons.Slots.Reserve[1] = 7;
         Frame(secondFires ? 0 : WeaponInput.SecondaryMask, secondFires ? WeaponInput.SecondaryMask : 0);
         var shot = Assert.Single(weapons.Shots);
+        Assert.Equal(action, shot.Definition.Action);
         Assert.Equal(25, shot.Definition.ObjWord00);
         Assert.Same(target, shot.PursuitEntity);
         for (int frame = 0; frame < 100 && weapons.Shots.Contains(shot); frame++) Frame();

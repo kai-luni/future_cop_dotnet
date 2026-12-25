@@ -8,7 +8,13 @@ namespace FutureCop.Assets;
 /// record header; this avoids depending on the not-fully-documented record stride.
 /// </summary>
 public readonly record struct ResourceReference(string Type, int Id);
-public readonly record struct PlayerSpawn(int X, int Z, short Heading, sbyte GroundSelector, ushort Health);
+public readonly record struct PlayerSpawn(int X, int Z, short Heading, sbyte GroundSelector, ushort Health)
+{
+    /// <summary>Source +0x1A, copied to entity +0x1A by gInitEntityBase.c:131.</summary>
+    public short ContactDamage { get; init; } = 0;
+    /// <summary>Source +0x14, copied to entity +0x24 by gInitEntityBase.c:133.</summary>
+    public uint Flags { get; init; } = 0;
+}
 public sealed record PlayerActor(int Id, IReadOnlyList<ResourceReference> Resources)
 {
     public PlayerSpawn? Spawn { get; init; }
@@ -72,7 +78,11 @@ public sealed class MisFile
                     BinaryPrimitives.ReadInt32LittleEndian(spawn[0x10..]),
                     BinaryPrimitives.ReadInt16LittleEndian(spawn[0x24..]),
                     unchecked((sbyte)spawn[0x26]),
-                    BinaryPrimitives.ReadUInt16LittleEndian(spawn[0x18..])) };
+                    BinaryPrimitives.ReadUInt16LittleEndian(spawn[0x18..]))
+                {
+                    ContactDamage = BinaryPrimitives.ReadInt16LittleEndian(spawn[0x1A..]),
+                    Flags = BinaryPrimitives.ReadUInt32LittleEndian(spawn[0x14..]),
+                } };
             }
             // gInitPlayerUnit.c:176-189: prefer the signed byte at spawn +0x27 when free;
             // -1 or an occupied preference takes the first vacant slot. Missing spawn data

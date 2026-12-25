@@ -1222,9 +1222,9 @@ public class EvdevGamepadTests
         tv.Key(TvKeyState.Up, name, code, "gamepad-service");
         Assert.Equal(MenuScreen.Scene, tv.Flow.Screen);
 
-        // The TV remote still leaves the mission.
+        // The TV remote still leaves the mission; return mode 2 replaces with the hub.
         Assert.Equal(TvKeyAction.Present, tv.Key(TvKeyState.Down, name, code));
-        Assert.Equal(MenuScreen.Loadout, tv.Flow.Screen);
+        Assert.Equal(MenuScreen.Hub, tv.Flow.Screen);
     }
 
     [Fact]

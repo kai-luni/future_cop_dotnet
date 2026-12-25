@@ -1,5 +1,6 @@
 using FutureCop.Assets;
 using FutureCop.Game;
+using FutureCop.Game.Mech;
 
 namespace FutureCop.View;
 
@@ -237,21 +238,91 @@ public sealed partial class LevelScene
         vm.GameSession[DefeatWord] = 1;
     }
 
-    private void AdvanceMatchResults(int dt)
+    /// <summary>
+    /// func_80027D9C gAdvanceGameplayScreenCountdown (gAdvanceGameplayScreenCountdown.c:50-95,
+    /// asm/us/main.s func_80027D9C @ 0x80027D9C-0x80027E64) on the real frame path: gRunGameFrameLoop
+    /// (func_80028618) calls it after the session frame while the screen state is 4 or 0xD (asm
+    /// 0x80028780-0x8002879C), which is this <see cref="AdvanceFrame"/> call site. The gated body
+    /// (<see cref="AdvanceGameplayScreenCountdown"/>) runs the suspension and screen-state-4 gates,
+    /// the stream service, the countdown decrement and the expiry arms; the queued-asset tail then
+    /// runs on every exit path, exactly as the C harness records it
+    /// (tests/host/leaf_entity_r8_harness.c:1042, test_80027D9C).
+    /// </summary>
+    private void AdvanceMatchResults(int dt, int clockDelta)
     {
+        AdvanceGameplayScreenCountdown(dt, clockDelta);
+        // gAdvanceGameplayScreenCountdown.c:93-94 (asm 0x80027E48): gLoadQueuedAssets (func_80024EC8)
+        // runs unconditionally on every exit path of the countdown advance. The port models
+        // func_80024EC8 at mission load only - it has no runtime asset queue - so the tail is
+        // recorded as a pass count for the parity pins; no retail side effect is attached to it.
+        QueuedAssetTailPasses++;
+    }
+
+    /// <summary>
+    /// The unconditional gLoadQueuedAssets tail of <see cref="AdvanceMatchResults"/> counted per
+    /// call (gAdvanceGameplayScreenCountdown.c:93-94). Test-visible for the parity pins.
+    /// </summary>
+    internal int QueuedAssetTailPasses { get; private set; }
+
+    /// <summary>
+    /// gWasSuspended (D_8009F680), the first gate of func_80027D9C (gAdvanceGameplayScreenCountdown.c:56-58,
+    /// asm 0x80027D9C `lbu 0x46C($gp)`). Retail sets the byte on a suspended session frame - the pause
+    /// toggle or a missing pad of gRunSoloSessionFrame.c:215-221 and gRunSessionFrame.c:323-336 - and
+    /// clears it on the next running frame (gRunSoloSessionFrame.c:169-176) and at mission init
+    /// (gInitializeMissionModule.c:111). The port has no pause path (the session-frame suspension is
+    /// not ported), so no production code sets the byte; the setter is test-visible to pin the gate
+    /// on the real frame path, and a fresh scene starts clear like the mission init clear.
+    /// </summary>
+    internal bool WasSuspended { get; set; }
+
+    /// <summary>
+    /// The gated body of func_80027D9C (gAdvanceGameplayScreenCountdown.c:56-90): the suspension gate
+    /// (:56-58), the screen-state-4 gate (:60-62), the stream service (:64), the positive-countdown
+    /// decrement (:66-76) and the expiry arms (:78-90) - the -1 store, the split-mode track stops and
+    /// the 0xD versus 0xB screen-state transition.
+    /// </summary>
+    private void AdvanceGameplayScreenCountdown(int dt, int clockDelta)
+    {
+        if (WasSuspended) return;                    // :56-58
+        if (ObjectRegistry.ScreenState != MapObjectRegistry.ScreenStateImmediatePlay) return; // :60-62
+
+        // :64 gServiceStreamRequestQueue (func_80029C34): its only call site in the main executable
+        // is this one (asm/us/main.s 0x80027DC4), inside func_80027D9C after the two gates, so the
+        // service runs here instead of at the frame close and stays behind the same gates. The method
+        // also carries the port's gUpdatePortraitStream deadline check, which retail runs ungated
+        // from gUpdateSoundVoiceAssignments (func_800462D0 -> func_8002A26C, asm 0x80046374); the
+        // consolidation is unobservable on the ported frame path, where the gates never block.
+        ServiceScriptEvents(clockDelta); // gFrameTickCounter is no gFrameDelta sum
+
+        // The port's results subset stays scoped to the Sky Captain match, as before this transfer:
+        // the countdown word and the results latch exist only there (todo 312).
         if (_skyCaptain?.Record is not { Id: > 0 } || _purchasePads is not { } pads) return;
         var vm = pads.VmState;
         int remaining = vm.SessionPointerBank[ScreenCountdown];
-        if (remaining <= 0) return;
+        if (remaining <= 0) return;                  // :66-68
 
         // 80028618 calls 80027D9C after the gameplay frame, so even the frame whose script
-        // starts the countdown subtracts its full delta. Expiry stores -1 and enters results (0xD).
+        // starts the countdown subtracts its full delta (:70).
         remaining -= dt;
-        vm.SessionPointerBank[ScreenCountdown] = remaining > 0 ? remaining : -1;
-        if (remaining > 0) return;
+        vm.SessionPointerBank[ScreenCountdown] = remaining > 0 ? remaining : -1; // :70 store, :76 -1
+        if (remaining > 0) return;                   // :72-74
+
+        // :78-90 expiry: the -1 marker is stored above; session +0x5C selects the transition.
+        if (vm.GameSession[RpnsVmState.SessionGameMode] == 1)
+        {
+            StopPresentPlayerTracks(_walkerWorld, _walker, _secondPlayer);       // :79-86
+            ObjectRegistry.ScreenState = MapObjectRegistry.ScreenStateImmediateAlt; // :88, 0xD
+        }
+        else
+        {
+            ObjectRegistry.ScreenState = MapObjectRegistry.ScreenStateCountdownExit; // :90, 0xB
+        }
 
         // 80028164 chooses the P1 LOSER label on equality, WINNER otherwise. In CONFT.MIS
         // the red goal action writes +0x40 = 1; the blue goal leaves the boot value of 0.
+        // The latch below is the port's results-subset entry and still runs on the 0xB branch:
+        // retail PA always carries +0x5C == 1 (gSelectPrecinctAssault1P.c:57), so that branch is
+        // synthetic here, and what follows a retail 0xB is the untraced finish-module path (lead-owned).
         MatchResult = vm.GameSession[ResultWord] == vm.GameSession[DefeatWord]
             ? MatchOutcome.Defeat : MatchOutcome.Victory;
 
@@ -267,6 +338,21 @@ public sealed partial class LevelScene
             ResultRound = LatchSoloRound(ref round, MatchResult.Value);
             vm.GameSession[RoundWord] = round;
         }
+    }
+
+    /// <summary>
+    /// The split-mode track stop of func_80027D9C (gAdvanceGameplayScreenCountdown.c:79-86, asm
+    /// 0x80027E18-0x80027E40): with session +0x5C == 1 the expiry calls gApplyAnimationSoundEvent
+    /// (func_80047088) with 0x27 - request bit 0x20 plus track 7, the stop of the object's looping
+    /// track (gApplyAnimationSoundEvent.c:67-90) - on each present gPlayerEntities[0..1] entry in
+    /// slot order. A null slot is skipped and does not hide the other entry
+    /// (tests/host/leaf_entity_r8_harness.c:1042). The port's slots are the walker and the second
+    /// player, and the stream table the call reads is <see cref="MechWorld.ApplyAnimationSoundEvent"/>'s.
+    /// </summary>
+    internal static void StopPresentPlayerTracks(MechWorld? world, MechBody? first, MechBody? second)
+    {
+        if (first is not null) world?.ApplyAnimationSoundEvent(first, 0x27);
+        if (second is not null) world?.ApplyAnimationSoundEvent(second, 0x27);
     }
 
     /// <summary>

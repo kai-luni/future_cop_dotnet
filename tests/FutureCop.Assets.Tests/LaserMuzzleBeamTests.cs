@@ -62,7 +62,12 @@ public sealed class LaserMuzzleBeamTests
         Assert.NotNull(spawn.LightObject);
         var light = spawn.LightObject!;
         Assert.Equal(6, light.PoolId);                       // src +0x34
-        Assert.Equal(0, light.Size);                         // src +0x36
+        // The raw width src +0x36 is 0; gBuildNodePlacement.c:254-255 replaces the zero with the
+        // anchor's +0x3C halfword - the firing arm instance's frame radius word 93
+        // (gCreateModelNode.c:214-216,:228-236, gSetModelFrame.c:74) - and gSpawnObjectFromTable.c:380
+        // stores it over dest->unk12 before message 0 builds the request.
+        Assert.Equal(0, BinaryPrimitives.ReadInt16LittleEndian(record.Payload.AsSpan(0x36)));
+        Assert.Equal(93, light.Size);                         // gSpawnObjectFromTable.c:380
         Assert.Equal(0x1A, light.KindWord);                  // src +0x56
         Assert.Equal(-1, light.Scale);                       // src +0x4C == 0
         Assert.Equal(0xF001, light.Angle);                   // src +0x4E
@@ -74,12 +79,12 @@ public sealed class LaserMuzzleBeamTests
         Assert.Equal(0, light.Unk82);                        // src +0x3E
         Assert.Equal(0x4CC, light.Unk94);                    // src +0x48
 
-        // func_80040734 (gSpawnLightForEffect): size 0 < 0x28 gives width/depth 0x50, kind =
-        // 0x1A | 0x40, height = y >> 4, surface -1, scale -1.
+        // func_80040734 (gSpawnLightForEffect.c:138-141): the placement size 93 >= 0x28 gives
+        // width/depth 93 << 1 = 186, kind = 0x1A | 0x40, height = y >> 4, surface -1, scale -1.
         var request = light.BuildLightRequest((spawn.X, spawn.Y, spawn.Z));
         Assert.Equal(6, request.PoolId);
-        Assert.Equal(0x50, request.Width);
-        Assert.Equal(0x50, request.Depth);
+        Assert.Equal(186, request.Width);
+        Assert.Equal(186, request.Depth);
         Assert.Equal(0x5A, request.Kind);
         Assert.Equal(spawn.Y >> 4, request.Height);
         Assert.Equal(0xF001, request.Angle);
@@ -93,7 +98,7 @@ public sealed class LaserMuzzleBeamTests
         Assert.Contains(weapons.LightObjectNodes, n =>
             n.X == spawn.X && n.Y == spawn.Y && n.Z == spawn.Z
             && n.Red == 0x7F && n.Green == 0x20 && n.Blue == 0x20
-            && n.Kind == 0x5A && n.Radius == 0x50 << 4 && n.Lifetime == -1);
+            && n.Kind == 0x5A && n.Radius == 186 << 4 && n.Lifetime == -1);
 
         // Production render retires the kind-0x5D debug cross (WeaponEffectLines == 0) while
         // keeping the laser beam segment active on the firing frame. Control: restoring only the

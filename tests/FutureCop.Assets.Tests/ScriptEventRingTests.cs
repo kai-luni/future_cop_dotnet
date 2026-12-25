@@ -276,7 +276,7 @@ public sealed class ScriptEventRingTests
     /// <c>Flags &amp; 0x70</c> gate (<c>:80-82</c>). A second event arriving meanwhile meets a busy,
     /// non-empty ring in <c>gQueueScriptEvent</c>, so it takes the head - 1 insert (<c>:72-78</c>) instead
     /// of the direct apply (<c>:63</c>). Once the stream deadline passes, <c>gUpdatePortraitStream</c>
-    /// clears the bit (<c>gUpdatePortraitStream.c:44-50</c>) and that frame close services the next entry.
+    /// clears the bit (<c>gUpdatePortraitStream.c:44-50</c>) and that frame's consumer pass services the next entry.
     /// </summary>
     [ConftFact]
     public void LevelScene_ServicesOneScriptEventPerFrame_BehindTheBusyGate()

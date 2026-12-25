@@ -286,6 +286,15 @@ public sealed class MoverObject : IRegisteredMapObject, IGroundSurface, ISceneRe
         _frames is { Count: > 0 } f && f[0] is { Length: >= 8 } b ? b[7] : (short)0, 0);
 
     /// <summary>
+    /// The instance coord (obj+0x28) of the pair sweep: frame 0 of the bound model through the live
+    /// matrix, with the +0x5C centre of the last transform (<see cref="Centre"/>; gInitMoverObject.c
+    /// :176-193 moves a mover that starts at its end point after that transform).
+    /// </summary>
+    internal CollisionCoord InstanceCoord() => Model is null
+        ? CollisionCoord.FromFrameBounds(X, Y, Z, Array.Empty<short[]>())
+        : CollisionCoord.FromModel(X, Y, Z, Model, 0, _matrix) with { X = Centre.X, Y = Centre.Y, Z = Centre.Z };
+
+    /// <summary>
     /// The cull's loop-channel arm (<c>gCullActiveEntitiesSolo.c:150-157</c>): records the channel
     /// index and sets <see cref="LoopChannelFlag"/> when the allocation succeeded.
     /// </summary>

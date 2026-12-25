@@ -19,6 +19,7 @@ public sealed class Elevator : IRegisteredMapObject, IGroundSurface
     private readonly int[] _dwells = new int[3];
     private readonly (byte Op, byte Arg)[] _commands = new (byte, byte)[4];
     private readonly IReadOnlyList<short[]>? _boxes;
+    private readonly Model? _model;
     private readonly int[] _basis = new int[9];
     private readonly int _sin;
     private readonly int _cos;
@@ -66,6 +67,7 @@ public sealed class Elevator : IRegisteredMapObject, IGroundSurface
         Timer = (Flags & 5) != 0 ? 1 : _dwells[LastStop];
 
         // 80041488.c:120–127: static terrain offset, yaw basis and model reference vertex.
+        _model = model;
         _boxes = model?.FrameBounds;
         MechWalker.RotationMatrix(Angle, 0, 0, _basis);
         _sin = _basis[6];
@@ -340,6 +342,14 @@ public sealed class Elevator : IRegisteredMapObject, IGroundSurface
             Timer = -1;
         }
     }
+
+    /// <summary>
+    /// The instance coord (obj+0x28) of the pair sweep: frame 0 of the bound model through the static
+    /// yaw basis at the current height, whose centre is <see cref="ReferenceVertex"/>.
+    /// </summary>
+    internal CollisionCoord InstanceCoord() => _model is null
+        ? CollisionCoord.FromFrameBounds(X, Y, Z, Array.Empty<short[]>())
+        : CollisionCoord.FromModel(X, Y, Z, _model, 0, _basis);
 
     private void UpdateReferenceVertex()
     {

@@ -1,3 +1,11 @@
+Status: OPEN — pkg 1227 delivered nothing new for this entry (verified nothing left to do in the pkg 1227 scope: the movie audio was already delivered at base; see the existing Status sections); the Open items below stay open.
+
+## Status (pkg 1227)
+
+No pkg 1227 branch or commit exists for this entry: verification found nothing left to do — the
+movie audio was already delivered at base (see the existing Status sections below). Kai's listening
+check and the other Open items below stay open.
+
 ## Status
 
 Re-verified 2026-12-20 at base `4a190bb1b1a9cc3c43110d746c24c04f0d130178` (branch `task/1222-286`,

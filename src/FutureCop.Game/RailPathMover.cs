@@ -105,41 +105,43 @@ public sealed class RailPathMover
     public bool Retired { get; private set; }
 
     // Target cache for gSelectNextPathNode (+0x5C/+0x60).
-    private (int Id, int X, int Z)? _cachedTarget;
+    private RailTarget? _cachedTarget;
     private int _cachedTargetId;
 
-    // 4-slot command queue (entity +0x0C, drained by gProcessPathMoverCommands 8004F188.c).
-    private readonly byte[] _cmdOp = new byte[4];
-    private readonly byte[] _cmdArg = new byte[4];
+    /// <summary>
+    /// The matrix rebuild of <c>gStepPathMover.c:253-256</c>, run when the route turns back at a dead
+    /// end (<c>+0x48 == +0x46</c>) with flag 0x400. The object owns the matrix and the reference
+    /// vertex, so it supplies the arm; a mover without one keeps only the yaw update of :257-262.
+    /// </summary>
+    internal Action? TurnBackArm { get; set; }
+
+    private EntityCommandQueue _commands = new();
+
+    // gUpdatePathMoverMotion.c:53 consumes the parent entity's same +0x0C slots.
+    internal void BindCommandQueue(EntityCommandQueue commands) => _commands = commands;
 
     /// <summary>True when initialized on a valid path network cell.</summary>
     public bool IsInitialized => Network is not null && OldIndex >= 0;
 
     /// <summary>Enqueues one 2-byte command pair into entity +0x0C (max 4 slots).</summary>
-    public bool TryQueueCommand(byte op, byte arg)
-    {
-        for (int i = 0; i < 4; i++)
-        {
-            if (_cmdOp[i] == 0)
-            {
-                _cmdOp[i] = op;
-                _cmdArg[i] = arg;
-                return true;
-            }
-        }
-        return false;
-    }
+    public bool TryQueueCommand(byte op, byte arg) => _commands.TryEnqueue(op, arg);
 
     /// <summary>
     /// Port of <c>gInitRailSegment</c> (<c>func_80050E0C</c>, <c>80050E0C.c:198-328</c>)
     /// reading tuning fields from <paramref name="record"/> at <c>Source + 0x34</c>
     /// (<c>800378BC.c:13-14,104</c>).
     /// </summary>
+    /// <param name="tuningOffset">
+    /// Record offset of the tuning block: <c>+0x34</c> behind the 0x10-byte attack block of the
+    /// class-5 records (<c>gInitRailMoverEntity.c:13-14,104</c>), <c>+0x24</c> for type 80
+    /// (<c>gHandleCameraOverrideMsg.c:25,89</c>, <c>addiu $a0, $a0, 0x24</c> at 0x80039CFC).
+    /// </param>
     public void Initialize(
         EntityRecord record,
         PathNetwork? network,
         Func<int> nextRandom,
-        Func<int, int, int, (int Id, int X, int Z)?>? findTarget = null)
+        Func<int, int, int, RailTarget?>? findTarget = null,
+        int tuningOffset = 0x34)
     {
         ArgumentNullException.ThrowIfNull(record);
         ArgumentNullException.ThrowIfNull(nextRandom);
@@ -150,7 +152,7 @@ public sealed class RailPathMover
         CurrentSpeed = 0;
         Retired = false;
 
-        if (network is null || network.Nodes.Length == 0 || record.Source.Length < 0x47)
+        if (network is null || network.Nodes.Length == 0 || record.Source.Length < tuningOffset + 0x13)
         {
             Network = null;
             return;
@@ -165,16 +167,16 @@ public sealed class RailPathMover
         }
 
         // 800378BC.c:13-14,104 -> 80050E0C.c:28-39 (part->output starts at Source + 0x34).
-        ushort u00 = (ushort)record.U16(0x34);
-        short u02 = unchecked((short)record.U16(0x36));
-        ushort u04 = (ushort)record.U16(0x38);
-        ushort u06 = (ushort)record.U16(0x3A);
-        short u08 = unchecked((short)record.U16(0x3C));
-        short u0A = unchecked((short)record.U16(0x3E));
-        ushort u0C = (ushort)record.U16(0x40);
-        ushort u0E = (ushort)record.U16(0x42);
-        ushort u10 = (ushort)record.U16(0x44);
-        byte u12 = (byte)record.U8(0x46);
+        ushort u00 = (ushort)record.U16(tuningOffset);
+        short u02 = unchecked((short)record.U16(tuningOffset + 0x02));
+        ushort u04 = (ushort)record.U16(tuningOffset + 0x04);
+        ushort u06 = (ushort)record.U16(tuningOffset + 0x06);
+        short u08 = unchecked((short)record.U16(tuningOffset + 0x08));
+        short u0A = unchecked((short)record.U16(tuningOffset + 0x0A));
+        ushort u0C = (ushort)record.U16(tuningOffset + 0x0C);
+        ushort u0E = (ushort)record.U16(tuningOffset + 0x0E);
+        ushort u10 = (ushort)record.U16(tuningOffset + 0x10);
+        byte u12 = (byte)record.U8(tuningOffset + 0x12);
 
         var startCell = network.Nodes[index];
         OldIndex = PrevOldIndex = (short)index;
@@ -268,7 +270,7 @@ public sealed class RailPathMover
         Func<int> nextRandom,
         Func<int, int, int>? groundHeight = null,
         Func<int, int, int, int>? querySurfaceHeight = null,
-        Func<int, int, int, (int Id, int X, int Z)?>? findTarget = null)
+        Func<int, int, int, RailTarget?>? findTarget = null)
     {
         if (Network is null || Retired) return 0;
 
@@ -306,13 +308,13 @@ public sealed class RailPathMover
     }
 
     /// <summary>Port of <c>gUpdatePathMoverMotion</c> (<c>func_80050D14</c>, <c>80050D14.c:48-60</c>).</summary>
-    private int UpdatePathMoverMotion(
+    internal int UpdatePathMoverMotion(
         int dt,
         Func<int> nextRandom,
         Func<int, int, int, int>? querySurfaceHeight,
-        Func<int, int, int, (int Id, int X, int Z)?>? findTarget)
+        Func<int, int, int, RailTarget?>? findTarget)
     {
-        if (_cmdOp[0] != 0)
+        if (_commands[0].Kind != 0)
             ProcessCommands();
         if ((Flags & 0x50) != 0)
         {
@@ -328,9 +330,8 @@ public sealed class RailPathMover
     {
         for (int i = 0; i < 4;)
         {
-            byte op = _cmdOp[i];
+            var (op, arg) = _commands[i];
             if (op == 0) break;
-            int arg = _cmdArg[i];
             switch (op)
             {
                 case >= 1 and <= 7:
@@ -365,19 +366,8 @@ public sealed class RailPathMover
                     i++;
                     continue;
             }
-            RemoveCommand(i);
+            _commands.RemoveAt(i); // gProcessPathMoverCommands.c:125 -> gRemoveEntityCommand
         }
-    }
-
-    private void RemoveCommand(int index)
-    {
-        for (int slot = index; slot < 3; slot++)
-        {
-            _cmdOp[slot] = _cmdOp[slot + 1];
-            _cmdArg[slot] = _cmdArg[slot + 1];
-        }
-        _cmdOp[3] = 0;
-        _cmdArg[3] = 0;
     }
 
     /// <summary>Port of <c>gStepPathMoverVerticalMotion</c> (<c>func_80050B54</c>, <c>80050B54.c:45-117</c>).</summary>
@@ -435,7 +425,7 @@ public sealed class RailPathMover
     }
 
     /// <summary>Port of <c>gStepPathMover</c> (<c>func_8005027C</c>, <c>8005027C.c:119-427</c>).</summary>
-    private int StepPathMover(int step, Func<int> nextRandom, Func<int, int, int, (int Id, int X, int Z)?>? findTarget)
+    private int StepPathMover(int step, Func<int> nextRandom, Func<int, int, int, RailTarget?>? findTarget)
     {
         unchecked
         {
@@ -537,6 +527,7 @@ public sealed class RailPathMover
 
                     if (OldIndex == NextIndex && (Flags & 0x400) != 0)
                     {
+                        TurnBackArm?.Invoke();                                     // :253-256
                         if ((Flags & 0x1000) == 0)
                         {
                             ushort v = (ushort)(LobMotion.Atan2(Dir[0], Dir[2]) & 0xFFF);
@@ -685,7 +676,7 @@ public sealed class RailPathMover
     private int SelectNextPathNode(
         int nodeIndex,
         Func<int> nextRandom,
-        Func<int, int, int, (int Id, int X, int Z)?>? findTarget)
+        Func<int, int, int, RailTarget?>? findTarget)
     {
         unchecked
         {
@@ -702,8 +693,12 @@ public sealed class RailPathMover
                     int searchMode = mode >= 9 ? mode - 8 : mode;
                     if (searchMode != 6)
                     {
+                        // gSelectNextPathNode.c:105-113: a cached target whose id still matches is
+                        // dropped and searched again; one whose id changed (retired) stays, and the
+                        // scoring below keeps reading its last position. Retail reads the freed block
+                        // until the pool reuses it.
                         if (_cachedTarget is { } cached && _cachedTargetId == cached.Id)
-                            _cachedTarget = null; // 8004F330.c:105-109 clears cached pointer after range check
+                            _cachedTarget = null;
                         if (_cachedTarget is null)
                         {
                             var found = findTarget?.Invoke(searchMode, TargetArg, TargetRange << 4);
@@ -779,7 +774,7 @@ public sealed class RailPathMover
                     }
                     else
                     {
-                        var target = _cachedTarget!.Value;
+                        var target = _cachedTarget!.Position;
                         dx = (target.X >> 8) - current.X;
                         dz = (target.Z >> 8) - current.Z;
                     }
@@ -828,7 +823,7 @@ public sealed class RailPathMover
     private void UpdateSegment(
         bool update,
         Func<int> nextRandom,
-        Func<int, int, int, (int Id, int X, int Z)?>? findTarget)
+        Func<int, int, int, RailTarget?>? findTarget)
     {
         unchecked
         {

@@ -3,15 +3,16 @@ using FutureCop.Assets;
 namespace FutureCop.Game.Mech;
 
 /// <summary>
-/// The player-versus-player contact of func_8005220C gCheckPlayerContactHits (the rival branch at
-/// :135-140), func_80052098 gResolvePlayerContactHit, func_80058378 gApplyPlayerHitDamage and
-/// func_80051EB8 gApplyPlayerModelCollisionPush with its part pusher func_80051CC4.
+/// The player contact of func_8005220C gCheckPlayerContactHits (the actor candidates of D_800A8DC0 at
+/// :123-133 and the rival branch at :135-140), func_80052098 gResolvePlayerContactHit, func_80058378
+/// gApplyPlayerHitDamage and func_80051EB8 gApplyPlayerModelCollisionPush with its part pusher
+/// func_80051CC4.
 /// </summary>
 /// <remarks>
 /// <para>
 /// func_8005220C copies the entity's 13-word model-instance head into the player info block at
 /// info + 0x25C and then, with two players, tests <c>gPlayerEntities[1 - playerIndex]</c> against
-/// that copy. Both sides of the pair are therefore the <em>info</em> coord, and both bind the proxy
+/// that copy. Both sides of the rival pair are therefore the <em>info</em> coord, and both bind the proxy
 /// model func_800516A0 builds at state + 0x2A8: flags 0x08010000, one part, stride 0x10, and a part
 /// record (state + 0x2EC) that func_80051AF8 never writes.
 /// </para>
@@ -23,6 +24,13 @@ namespace FutureCop.Game.Mech;
 /// emits that from the unchanged C for both forms; a record whose words are non-zero (the value the raw
 /// block may hold) does produce a hit, and those vectors carry the damage and the push.
 /// </para>
+/// <para>
+/// An actor candidate brings its own instance coord. A model without bit 27 selects mode 1: the zero
+/// proxy box against the actor's radius sphere, whose mask carries marker bit 0 and takes the 2D
+/// branch of func_80051EB8. No shipped model lacks the bit (PlayerContactCandidateCensusTests), so the
+/// disc never selects mode 1. A model with collision parts selects mode 3, where the zero box is a point
+/// that hits every part box containing it, and the part branch pushes the player out of those boxes.
+/// </para>
 /// </remarks>
 public static class MechContact
 {
@@ -31,21 +39,31 @@ public static class MechContact
 
     /// <summary>
     /// func_8005220C: with one player and an empty candidate list the function returns before it
-    /// writes anything; with two players it refreshes the info coord and resolves the rival pair.
-    /// The actor candidate list D_800A8DC0 has no port (no actor contact path feeds it), so its
-    /// count is 0 and only the rival branch can report a hit. Returns the summed hit count.
+    /// writes anything; otherwise it refreshes the info coord, resolves up to eight candidates whose
+    /// id still matches and, with two players, the rival pair. Returns the summed hit count.
     /// </summary>
     public static int CheckPlayerContactHits(MechBody self, MechWorld world)
     {
-        if (world.Players == 1) return 0;
-        self.ContactCoord = InfoCoord(self);
-        if (world.Players != 2) return 0;
-        if (world.Rival?.Invoke(self) is not { } other) return 0;
-        if (world.EntityWords?.Invoke(other) is not { } words) return 0;
-        if ((words.Flags & 4) != 0) return 0;                              // :138
-        var rival = other.ContactCoord ?? InfoCoord(other);
+        var list = world.Candidates[self.Port];
+        if (list.Count == 0 && world.Players == 1) return 0;               // :103-105
+        var coord = InfoCoord(self);
+        self.ContactCoord = coord;                                         // :107-121
+        int result = 0;
+        int remaining = Math.Min((int)list.Count, PlayerCollisionCandidates.Capacity); // :125-127
+        for (int i = 0; i < remaining; i++)
+        {
+            var entry = list.Entries[i];
+            if (entry.Target is null || world.ContactTarget?.Invoke(entry.Target) is not { } target) continue;
+            if (entry.Id != target.Words.Id) continue;                     // :130
+            result += ResolvePlayerContactHit(self, world, coord, target.Coord, target.Words);
+        }
+        if (world.Players != 2) return result;                             // :135
+        if (world.Rival?.Invoke(self) is not { } other) return result;
+        if (world.EntityWords?.Invoke(other) is not { } words) return result;
+        if ((words.Flags & 4) != 0) return result;                         // :137
         // The record of a player that has not ticked yet is the one func_80051AF8 left behind.
-        return ResolvePlayerContactHit(self, world, self.ContactCoord.Value, rival, words);
+        var rival = other.ContactCoord ?? InfoCoord(other);
+        return result + ResolvePlayerContactHit(self, world, coord, rival, words);
     }
 
     /// <summary>
@@ -78,25 +96,56 @@ public static class MechContact
             if (mask == 0) return 0;
 
             world.PlayerHit?.Invoke(self, other.Word1A, other.Id);         // func_80058378
-            ApplyPlayerModelCollisionPush(self, b, mask, other.Flags);     // func_80051EB8
+            ApplyPlayerModelCollisionPush(self, world, b, mask, other.Flags); // func_80051EB8
             return 1;
         }
     }
 
     /// <summary>
-    /// func_80051EB8's part branch: the part mask of the pair walks the rival's part records and
-    /// each set bit pushes the owner out of that box through func_80051CC4. The 2D branch
-    /// (mask bit 0) is not coded because the player info coords always take mode 3 of func_80061CAC
-    /// (both proxy models carry part bit 27), so no mask reaching this point has bit 0 set.
-    /// The trailing <c>owner + 0xB8 |= 0x10</c> is the renderer's "instance moved" mark and has no
-    /// port counterpart here.
+    /// func_80051EB8. Mask bit 0 selects the 2D branch (:113-132): the ground distance to the
+    /// partner's centre less both instance radii, clamped to +-0x1000 and scaled by twice the frame
+    /// delta, is added to the pending impulse along the line between the two, so an overlap pushes the
+    /// owner away. Otherwise the part mask walks the partner's part records and each set bit pushes the
+    /// owner out of that box through func_80051CC4 (:133-167). Both paths end with
+    /// <c>owner + 0xB8 |= 0x10</c> (:169), the byte the next substep consumes: gTickOnFootPhysics.c
+    /// :445-455 and gTickHoverPhysics.c:281-295.
     /// </summary>
-    private static void ApplyPlayerModelCollisionPush(MechBody self, CollisionCoord other,
+    private static void ApplyPlayerModelCollisionPush(MechBody self, MechWorld world, CollisionCoord other,
         uint mask, int flags)
+    {
+        if ((mask & 1) != 0) PushFromCentre(self, world, other);
+        else PushFromParts(self, other, mask, flags);
+        self.Wall |= ContactMark;
+    }
+
+    /// <summary>The bit func_80051EB8:169 raises in owner + 0xB8; func_80052E28 masks it off (&amp; 7).</summary>
+    public const byte ContactMark = 0x10;
+
+    private static void PushFromCentre(MechBody self, MechWorld world, CollisionCoord other)
     {
         unchecked
         {
-            if ((mask & 1) != 0) return;
+            var v = new[] { other.X - self.X, other.Z - self.Z };          // :118-119
+            int diff = MechMath.Length2(v) - (other.Radius + InstanceRadius(self)); // :120-121
+            int scale = diff < -0x1000 ? -0x1000 : diff <= 0x1000 ? diff : 0x1000;  // :122-128
+            MechMath.Scale2((scale * world.FrameDelta) << 1, v);           // :129-130
+            self.ImpulseX += v[0];                                         // :131
+            self.ImpulseZ += v[1];                                         // :132
+        }
+    }
+
+    /// <summary>
+    /// obj + 0x68 of the player: the radius word 6 of the displayed 3DBB record, shifted left by four
+    /// (gSetModelFrame.c:74).
+    /// </summary>
+    private static int InstanceRadius(MechBody body) =>
+        body.FrameBounds is { } bounds && (uint)body.InstanceFrame < (uint)bounds.Count
+            && bounds[body.InstanceFrame] is { Length: > 6 } record ? record[6] << 4 : 0;
+
+    private static void PushFromParts(MechBody self, CollisionCoord other, uint mask, int flags)
+    {
+        unchecked
+        {
             if (other.PartPose is not { } pose) return;
             var model = pose.Model;
             int stride = model.CollisionPartStride;

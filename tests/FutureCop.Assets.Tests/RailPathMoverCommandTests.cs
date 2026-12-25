@@ -36,7 +36,7 @@ public sealed class RailPathMoverCommandTests
         Assert.Equal(0x05, nodes[1].NodeFlags);
         Assert.Equal(0x55, mover.CurrentSpeed);
         // All four must have been removed without skipping the command shifted into slot 0.
-        AssertSlots(mover, (0, 0), (0, 0), (0, 0), (0, 0));
+        AssertSlots(mover, (0, 1), (0, 1), (0, 1), (0, 1)); // gRemoveEntityCommand.c:58 preserves the trailing argument
     }
 
     [Fact]
@@ -51,7 +51,7 @@ public sealed class RailPathMoverCommandTests
         Assert.Equal(0, mover.CurrentSpeed);
         Assert.Equal(65, mover.BaseSpeed);
         Assert.Equal(0x80, mover.TargetArg);
-        AssertSlots(mover, (8, 9), (0, 0), (0, 0), (0, 0));
+        AssertSlots(mover, (8, 9), (0, 0x80), (0, 0x80), (0, 0x80)); // gRemoveEntityCommand.c:52-58
     }
 
     [Fact]
@@ -120,6 +120,6 @@ public sealed class RailPathMoverCommandTests
     }
 
     private static byte[] Slots(RailPathMover mover, string name) =>
-        (byte[])typeof(RailPathMover).GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)!
-            .GetValue(mover)!;
+        (byte[])typeof(EntityCommandQueue).GetProperty(name == "_cmdOp" ? "RawOps" : "RawArgs", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .GetValue(typeof(RailPathMover).GetField("_commands", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(mover))!;
 }
