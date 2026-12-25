@@ -390,7 +390,9 @@ public sealed class PositionalWorldSoundTests
         Assert.NotNull(lift.PlaySound); // wired by the scene (BindElevatorSounds, 80041880.c:255)
         int x = lift.X, z = lift.Z;
         var walker = scene.Walker!;
-        (walker.X, walker.Y, walker.Z) = (lift.X, lift.Y, lift.Z);
+        // Beside the shaft: a lift that comes down on the player counts the contact in +0xC4
+        // (gHandleElevatorEntityMessages.c:52-56) and holds above him instead of reaching its stop.
+        (walker.X, walker.Y, walker.Z) = (lift.X + 0x6000, lift.Y, lift.Z);
         scene.ObjectRegistry.CullActiveElevators(lift.X, lift.Z);
         lift.TryQueueCommand(0x52, 12); // seek/snap stop 1 (80041728.c:88-136, arg >= 11 snaps)
 

@@ -58,12 +58,13 @@ public sealed partial class LevelScene
     /// <remarks>
     /// gAppendEntityToList appends, so a Cact actor sits at its archive position (the loader walks the
     /// archive once, 8004D6D4.c) and everything a spawner or script creates follows in spawn order. The
-    /// sort is stable, which keeps the child-before-parent order of <see cref="EntityWorld"/>. Entity
-    /// classes the port does not model are absent: static type-11 scenery, types 27 and 31 and the
-    /// wreck of func_80031690 (kind 0x17, flags 0xD1). The player's companion and
-    /// the projectiles are absent without effect: neither carries gate bit 0x40 or 0x40000000
-    /// (gInitPlayerUnit.c:204, gInitCompanionEntity.c:99; gFireEntityWeapon.c:193-199,
-    /// gWeaponFireDispatch.c:178-179).
+    /// sort is stable, which keeps the child-before-parent order of <see cref="EntityWorld"/> and a
+    /// player's companion before the player: gInitPlayerUnit spawns and so appends it inside the player's
+    /// own message 2 (gInitPlayerUnit.c:205, gSpawnQueuedEntity.c:55-59). Entity classes the port does
+    /// not model are absent: static type-11 scenery, types 27 and 31 and the wreck of func_80031690
+    /// (kind 0x17, flags 0xD1). The projectiles are absent too, <see cref="DeliverShotContacts"/> pairs
+    /// them; they append no candidate, carrying neither gate bit 0x40 nor 0x40000000
+    /// (gFireEntityWeapon.c:193-199, gWeaponFireDispatch.c:178-179).
     /// </remarks>
     internal IReadOnlyList<CollisionListEntry> BuildCollisionList(EntityWorld world)
     {
@@ -88,9 +89,13 @@ public sealed partial class LevelScene
             _collisionList.Add((record.HeaderOffset, new CollisionListEntry(captain, body)));
         foreach (var player in _playerEntitySlots)
         {
-            // Flag 8 of gInitPlayerUnit.c:207 keeps both players in the table.
-            if (player is null || InstanceCoordOf(player) is not { } coord) continue;
-            _collisionList.Add((PlayerRecordOffset(player.RecordId), new CollisionListEntry(player, coord)));
+            // Flag 8 of gInitPlayerUnit.c:207-208 keeps both players and their companions in the table.
+            if (player is null) continue;
+            long position = PlayerRecordOffset(player.RecordId);
+            if (player.ChildDC is { RuntimeId: > 0 } companion && InstanceCoordOf(companion) is { } companionCoord)
+                _collisionList.Add((position, new CollisionListEntry(companion, companionCoord)));
+            if (InstanceCoordOf(player) is { } coord)
+                _collisionList.Add((position, new CollisionListEntry(player, coord)));
         }
         return _collisionList.OrderBy(e => e.Position).Select(e => e.Entry).ToList();
     }
@@ -161,6 +166,35 @@ public sealed partial class LevelScene
             default:
                 return entity.PairCoord;
         }
+    }
+
+    /// <summary>
+    /// The placement of gSlewEntityAim (gSlewEntityAim.c:118, :191): the companion stands on point 0 of
+    /// the player's main instance and turns with the player's yaw and roll and its own aim.
+    /// </summary>
+    private Gte.Mat CompanionMatrix(MechBody body, PlayerActor actor, PlayerAim aim)
+    {
+        var anchor = PlayerAssembly.Point(PlayerForm.ModelOf(actor, _file.Models, 0), body.InstanceFrame, 0,
+            new Gte.Mat(body.Basis, body.X, body.Y, body.Z));
+        var basis = new int[9];
+        MechWalker.RotationMatrix(body.Angle + aim.YawOffset, aim.Pitch, body.Lift, basis);
+        return new Gte.Mat(basis, anchor.X, anchor.Y, anchor.Z);
+    }
+
+    /// <summary>
+    /// obj+0x28 of the player's companion: its model (LSRa slot 2) in the frame of its own track, which
+    /// func_80055988:247 and func_80051AF8:139 commit whenever they move the track.
+    /// </summary>
+    private CollisionCoord? CompanionPairCoord(PlayerUnit unit)
+    {
+        int slot = ReferenceEquals(unit, _secondPlayerUnit) ? 1 : 0;
+        if ((slot == 1 ? _secondPlayer : _walker) is not { } body) return null;
+        if ((slot == 1 ? SecondActor : Actor) is not { } actor) return null;
+        var matrix = _respawnCompanion[slot] ?? CompanionMatrix(body, actor, slot == 1 ? _secondPlayerAim : _playerAim);
+        var coord = CollisionCoord.FromModel(matrix.Tx, matrix.Ty, matrix.Tz,
+            PlayerForm.ModelOf(actor, _file.Models, 2), body.CompanionTrack.Frame, matrix.W);
+        return _respawnCompanion[slot] is not null && _respawnCompanionCentre[slot] is { } stale
+            ? coord with { X = stale.X, Y = stale.Y, Z = stale.Z } : coord;
     }
 
     /// <summary>

@@ -211,8 +211,7 @@ public abstract class LiveEntity
 
     /// <summary>
     /// obj+0xDC: the linked child of a kind-1 entity, which the propagation arms of the entry pass
-    /// reach (8004CECC.c:154-174, :190-205). No class of this port links one yet: the player's child
-    /// part is not a <see cref="LiveEntity"/>.
+    /// reach (8004CECC.c:154-174, :190-205): the player's <see cref="PlayerCompanionEntity"/>.
     /// </summary>
     public LiveEntity? ChildDC { get; set; }
 
@@ -878,8 +877,8 @@ public sealed class EntityWorld
 
     /// <summary>
     /// The id half of gSpawnQueuedEntity (<c>gSpawnQueuedEntity.c:57</c>, <c>entity-&gt;id =
-    /// ++gEntityIdCounter</c>) for an entity the port keeps outside <see cref="Units"/>: the player
-    /// units of D_8009FA58, whose list walks (cull, sweep, radial pass) the viewer runs itself. The
+    /// ++gEntityIdCounter</c>) for an entity the port keeps outside <see cref="Units"/>: the player units
+    /// of D_8009FA58 with their companions, whose list walks (cull, sweep, radial pass) the viewer runs. The
     /// id comes from the same counter as every listed entity, so it is positive, unique and newer
     /// than every entity spawned before it.
     /// </summary>

@@ -1484,6 +1484,7 @@ public sealed partial class LevelScene
             .FirstOrDefault(r => r.Type == 1 && r.Id == actorId)?.U8(0x1D) ?? 0));
         unit.QueryCoordSource = () => PlayerPairCoord(unit.RecordId, unit.WorldX, unit.WorldY, unit.WorldZ);
         if (unit.RuntimeId == 0) world.AssignRuntimeId(unit);
+        unit.SpawnCompanion(world).InstanceCoord = () => CompanionPairCoord(unit); // gInitPlayerUnit.c:205
     }
 
     /// <summary>
@@ -3990,21 +3991,21 @@ public sealed partial class LevelScene
     // gSlewEntityAim runs on the next live player tick (gUpdatePlayerEntity.c:227-236 returns).
     private readonly Gte.Mat?[] _respawnCompanion = new Gte.Mat?[2];
 
+    // gRespawnPlayerEntity.c:144 moves the companion's +0x50 only, so its box centre +0x5C stays where
+    // the player died until that same gSlewEntityAim.
+    private readonly CollisionCoord?[] _respawnCompanionCentre = new CollisionCoord?[2];
+
     private void ResetWalkerForRespawn(MechBody walker, PlayerActor actor, PlayerUnit unit)
     {
+        int slot = ReferenceEquals(walker, _walker) ? 0 : 1;
+        _respawnCompanionCentre[slot] = CompanionPairCoord(unit);
         walker.X = unit.WorldX;
         walker.Y = unit.WorldY;
         walker.Z = unit.WorldZ;
         // gRespawnPlayerEntity.c:140-144 reads the displayed frame and last locomotion matrix
         // before :177 resets either animation track.
         MechContact.RefreshCentre(walker);
-        var matrix = new Gte.Mat(walker.Basis, walker.X, walker.Y, walker.Z);
-        int slot = ReferenceEquals(walker, _walker) ? 0 : 1;
-        var anchor = PlayerAssembly.Point(PlayerForm.ModelOf(actor, _file.Models, 0),
-            walker.InstanceFrame, 0, matrix);
-        var aim = slot == 0 ? _playerAim : _secondPlayerAim;
-        _respawnCompanion[slot] = ScriptRender.Rotation(walker.Angle + aim.YawOffset, aim.Pitch, walker.Lift)
-            with { Tx = anchor.X, Ty = anchor.Y, Tz = anchor.Z };
+        _respawnCompanion[slot] = CompanionMatrix(walker, actor, slot == 0 ? _playerAim : _secondPlayerAim);
         MechSpawn.ResetCompoundState(walker, actor.Spawn?.Heading ?? 0);
     }
 

@@ -38,8 +38,8 @@ public sealed partial class LevelScene
             objectives.Touch(player);
             // Retail's type-0x12 companion (gInitPlayerUnit.c:205 -> gSpawnCompanionEntity.c:94,97,102
             // -> gInitEntityBase.c:118) copies the player's own team (unk18) and +0xB4 owner, and
-            // 8002D1A0.c:141-144 swaps in +0xB4 right after the team check (:138). The port spawns
-            // no separate companion entity, so a second candidate cannot differ from Touch(player).
+            // 8002D1A0.c:141-144 swaps in +0xB4 right after the team check (:138). The port's companion
+            // entity (PlayerCompanionEntity) is offered for contacts only, not as a capture candidate.
         }
     }
 
