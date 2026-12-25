@@ -77,10 +77,10 @@ public sealed partial class LevelScene
     // gGameClock in its wait loop (gStepGameplayFrameTime.c:66-72) and gStepAnimations hands that
     // absolute time to func_800135C0 (gStepAnimations.c:79), so the wave bytes follow the raw
     // clock, not the smoothed, 0x3C-capped gFrameDelta (gStepGameplayFrameTime.c:73-95). The host
-    // frame ticks are the raw elapsed ticks with the fractional remainder carried, so accumulating
-    // them reproduces gFrameTime exactly up to the host's own 0x3C cap: a hitch above 60 ticks
-    // keeps its full raw diff in retail but loses the excess in the host (tools/FcMainMenu),
-    // a residual outside this scene. The scene itself applies no cap and no smoothing.
+    // frame ticks are the raw elapsed ticks with the fractional remainder carried, and MenuFlow
+    // passes that raw diff as rawClockDelta even when a hitch above 60 ticks caps the simulation
+    // delta, so accumulating it reproduces gFrameTime exactly. The scene itself applies no cap and
+    // no smoothing; the focus override rebinds only the simulation delta (LevelSceneCameraOverride).
     private int _modelWaveFrameTime;
     private IReadOnlyList<PlayerPart> _parts;
     private readonly Dictionary<int, Dictionary<int, TextureRecord>> _texByModel = new();
@@ -2027,9 +2027,15 @@ public sealed partial class LevelScene
     /// <param name="steps">Locomotion substeps of this frame (one per eight ticks, <c>func_800588D4</c>).</param>
     /// <param name="flags">The translated pad word the player update consumes.</param>
     /// <param name="pad">The analog pad state of the frame.</param>
+    /// <param name="rawClockDelta">
+    /// The raw elapsed tick difference of the frame (<c>gGameClock - gFrameTickBase</c> before the
+    /// 0x3C cap, <c>8002703C.c:67-72</c>), which steps the <c>gFrameTime</c> channel: the model
+    /// waves, map-light grid, proximity and pad clocks. Null keeps <paramref name="dt"/> as that
+    /// difference, the case where the host's frame delta is already the raw diff (no hitch).
+    /// </param>
     /// <returns>The pass counters of the frame.</returns>
-    public SoloFrameResult AdvanceSoloFrame(int dt, int steps, uint flags, AnalogPad pad) =>
-        AdvanceFrame(dt, steps, flags, pad, secondFlags: null, secondPad: default);
+    public SoloFrameResult AdvanceSoloFrame(int dt, int steps, uint flags, AnalogPad pad, int? rawClockDelta = null) =>
+        AdvanceFrame(dt, steps, flags, pad, secondFlags: null, secondPad: default, rawClockDelta);
 
     /// <summary>
     /// One two-player split-screen frame (<c>gRunSessionFrame</c>, <c>gRunSessionFrame.c:184-234</c>),
@@ -2049,28 +2055,36 @@ public sealed partial class LevelScene
     /// sub-screen's own HUD painted by <c>MenuFlow.PaintLevelHud</c>
     /// (<c>MenuFlow.cs:1465-1472,1479-1501</c>).
     /// </summary>
+    /// <param name="rawClockDelta">
+    /// The raw elapsed tick difference of the frame before the host's 0x3C cap
+    /// (<c>8002703C.c:67-72</c>), stepping the <c>gFrameTime</c> channel; null keeps
+    /// <paramref name="dt"/> as that difference. See <see cref="AdvanceSoloFrame"/>.
+    /// </param>
     public SoloFrameResult AdvanceSplitFrame(int dt, int steps, uint flags, AnalogPad pad,
-        uint secondFlags, AnalogPad secondPad)
+        uint secondFlags, AnalogPad secondPad, int? rawClockDelta = null)
     {
         if (_secondPlayer is null || _secondPlayerUnit is null || _walkerWorld?.Players != 2)
             throw new InvalidOperationException("EnableSecondPlayer first");
         SecondHeldPadWord = secondFlags;
-        return AdvanceFrame(dt, steps, flags, pad, secondFlags, secondPad);
+        return AdvanceFrame(dt, steps, flags, pad, secondFlags, secondPad, rawClockDelta);
     }
 
     private SoloFrameResult AdvanceFrame(int dt, int steps, uint flags, AnalogPad pad,
-        uint? secondFlags, AnalogPad secondPad)
+        uint? secondFlags, AnalogPad secondPad, int? rawClockDelta = null)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(dt);
         ArgumentOutOfRangeException.ThrowIfNegative(steps);
+        if (rawClockDelta.HasValue) ArgumentOutOfRangeException.ThrowIfNegative(rawClockDelta.Value);
         if (MatchResult.HasValue) return default;
         if (steps > 0 && (_walker is null || _walkerWorld is null))
             throw new InvalidOperationException("Attach a walker first");
 
         // gPrepareAndSubmitFrame.c:161-164: the views of a focus entity the load left behind.
         if (_frameIndex == 0) PlaceFocusViews();
-        // gStepGameplayFrameTime.c:89-95 may override gFrameDelta; gFrameTime (:71) never is.
-        int clockDelta = dt;
+        // gStepGameplayFrameTime.c:89-95 may override gFrameDelta; gFrameTime (:71) never is. The
+        // raw channel is the host's raw elapsed diff when it carries one (a hitch above the 0x3C
+        // cap), else the frame delta itself; the focus override below rebinds only the simulation.
+        int clockDelta = rawClockDelta ?? dt;
         (dt, steps) = ApplyFocusFrameDelta(dt, steps);
 
         // gRunGameFrameLoop.c:128 (@par Confirmed flow :51): D_8009FA50 increments once at round
