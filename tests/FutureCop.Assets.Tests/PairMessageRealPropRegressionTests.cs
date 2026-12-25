@@ -49,16 +49,20 @@ public sealed class PairMessageRealPropRegressionTests
 
             scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital);
 
-            Assert.Equal(2, log.Count);
-            var toProp = Assert.Single(log.Where(h => h.Receiver == prop));
-            var toPlayer = Assert.Single(log.Where(h => h.Receiver == player));
-            Assert.Same(player, toProp.Partner);
-            Assert.Same(prop, toPlayer.Partner);
-            Assert.NotEqual(0u, toProp.Mask);
-            Assert.Equal((toProp.Mask << 16) | (toProp.Mask >> 16), toPlayer.Mask);
-            Assert.Equal(start, toProp.PropHealth);
-            Assert.Equal(start - 5, prop.Health);
-            Assert.Equal(before - 5 * frame, prop.Health);
+            // The player and his companion each hit the prop once, the player first: the cell list runs
+            // newest first and the companion was appended before him (gInitPlayerUnit.c:205).
+            Assert.Equal(4, log.Count);
+            var parts = new LiveEntity[] { player, player.ChildDC! };
+            for (int i = 0; i < parts.Length; i++)
+            {
+                var toProp = Assert.Single(log.Where(h => h.Receiver == prop && h.Partner == parts[i]));
+                var toPart = Assert.Single(log.Where(h => h.Receiver == parts[i] && h.Partner == prop));
+                Assert.NotEqual(0u, toProp.Mask);
+                Assert.Equal((toProp.Mask << 16) | (toProp.Mask >> 16), toPart.Mask);
+                Assert.Equal(start - 5 * i, toProp.PropHealth);
+            }
+            Assert.Equal(start - 10, prop.Health);
+            Assert.Equal(before - 10 * frame, prop.Health);
         }
     }
 }

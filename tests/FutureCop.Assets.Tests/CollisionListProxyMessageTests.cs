@@ -106,16 +106,17 @@ public sealed class CollisionListProxyMessageTests
 
         Overlap();
         Frame(scene);
-        Assert.Equal(new[] { true, true }, new[]
+        // The player and his companion (gInitPlayerUnit.c:205) each touch the mover, once per side.
+        foreach (var part in new LiveEntity[] { scene.PlayerUnit, scene.PlayerUnit.ChildDC! })
         {
-            hits.Any(h => IsProxyOf(h.Receiver, mover) && h.Partner == scene.PlayerUnit),
-            hits.Any(h => h.Receiver == scene.PlayerUnit),
-        });
-        Assert.Equal(2, hits.Count);
-        Assert.Equal(50 - damage, mover.Health);
+            Assert.Single(hits.Where(h => IsProxyOf(h.Receiver, mover) && h.Partner == part));
+            Assert.Single(hits.Where(h => h.Receiver == part && IsProxyOf(h.Partner, mover)));
+        }
+        Assert.Equal(4, hits.Count);
+        Assert.Equal(50 - 2 * damage, mover.Health);
 
         for (int i = 0; i < 40 && mover.Health >= 0; i++) { Overlap(); Frame(scene); }
-        Assert.Equal(-damage, mover.Health);                         // 50 = 10 hits, the 11th goes below 0
+        Assert.Equal(-2 * damage, mover.Health);                     // 50 = 5 frames, the 6th goes below 0
         Assert.Contains(mover, scene.ObjectRegistry.Movers);
         Frame(scene);                                                // :182 message 4, :212 the sweep
         Assert.DoesNotContain(mover, scene.ObjectRegistry.Movers);
@@ -228,8 +229,11 @@ public sealed class CollisionListProxyMessageTests
     }
 
     /// <summary>
-    /// Two players of one split-screen session in contact: each loses the other's +0x1A, and one that
-    /// falls below 0 is retired by the deferred pass of the next frame
+    /// Two players of one split-screen session in contact. Each brings a companion
+    /// (gInitPlayerUnit.c:205), so four pairs hit, and each hit calls both sides
+    /// (gTestEntityPairCollision.c:98-100). A companion refuses its own player
+    /// (gHandleCompanionMessage.c:81-82) and hands its hits to him (:89-91), so each player takes the
+    /// other's +0x1A four times. One that falls below 0 is retired by the deferred pass of the next frame
     /// (gProcessDeferredEntityUpdates, 8004CE04.c:59-60), not by the contact.
     /// </summary>
     [RetailFact]
@@ -239,7 +243,7 @@ public sealed class CollisionListProxyMessageTests
         var (first, second) = (scene.PlayerUnit!, scene.SecondPlayerUnit!);
         var (body, other) = (scene.Walker!, scene.SecondPlayer!);
         void SplitFrame() => scene.AdvanceSplitFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital, 0, AnalogPad.Digital);
-        var hits = Trace(scene, e => e is PlayerUnit);
+        var hits = Trace(scene, e => e is PlayerUnit or PlayerCompanionEntity);
         Assert.Equal((1, 1), ((int)first.Word1A, (int)second.Word1A));
         (second.Health, second.Invulnerability326) = (0, 0);
         short before = first.Health;
@@ -247,10 +251,18 @@ public sealed class CollisionListProxyMessageTests
 
         SplitFrame();
 
-        Assert.Contains(new Hit(second, first), hits);
-        Assert.Contains(new Hit(first, second), hits);
-        Assert.Equal(before - 1, first.Health);
-        Assert.Equal(-1, second.Health);
+        // Four pairs, two callbacks each, and neither player meets his own companion.
+        foreach (var one in new LiveEntity[] { first, first.ChildDC! })
+        foreach (var two in new LiveEntity[] { second, second.ChildDC! })
+        {
+            Assert.Single(hits.Where(h => h == new Hit(one, two)));
+            Assert.Single(hits.Where(h => h == new Hit(two, one)));
+        }
+        Assert.Equal(8, hits.Count);
+        foreach (var player in new[] { first, second })
+            Assert.DoesNotContain(hits, h => h == new Hit(player, player.ChildDC!) || h == new Hit(player.ChildDC!, player));
+        Assert.Equal(before - 4, first.Health);
+        Assert.Equal(-4, second.Health);
         Assert.False(second.Dead);
         SplitFrame();
         Assert.True(second.Dead);

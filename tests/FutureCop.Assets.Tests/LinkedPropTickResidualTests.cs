@@ -455,8 +455,22 @@ public class LinkedPropTickResidualTests
         Assert.NotEqual(parent.RuntimeId, baseEntity.RuntimeId);
         Assert.Equal(0, baseEntity.Message6Count);
 
-        scene.AttachWalker(new MechBody { X = parent.X + 3000, Y = parent.Y, Z = parent.Z, Form = 0 });
+        // In the prop's active range and clear of its hull: the player's companion (gInitPlayerUnit.c:205)
+        // would otherwise add its own contact damage to the shot's. Here the retail pair test misses both
+        // props for the player and for the companion.
+        scene.AttachWalker(new MechBody { X = parent.X + 0x6000, Y = parent.Y, Z = parent.Z, Form = 0 });
+        var player = scene.PlayerUnit!;
+        var companion = Assert.IsType<PlayerCompanionEntity>(player.ChildDC);
+        var contacts = new List<(LiveEntity Receiver, LiveEntity Partner)>();
+        scene.WalkerWorld!.Candidates.HitTrace = (receiver, partner, _) =>
+        {
+            bool ofPlayer = receiver == player || receiver == companion || partner == player || partner == companion;
+            bool ofProp = receiver == parent || receiver == baseEntity || partner == parent || partner == baseEntity;
+            if (ofPlayer && ofProp) contacts.Add((receiver, partner));
+        };
         StepFrame(scene);
+        scene.WalkerWorld.Candidates.HitTrace = null;
+        Assert.Empty(contacts);
         Assert.Equal(1, baseEntity.Message6Count);            // the frame broadcast reaches it
         Assert.Equal(1, parent.Message6Count);
 
