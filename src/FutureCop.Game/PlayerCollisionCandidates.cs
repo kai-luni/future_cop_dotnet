@@ -66,10 +66,18 @@ public readonly record struct CollisionGridSession(int Mode, int PlayerCount, in
 /// <para>
 /// The producer clears both count bytes, gathers D_800A8F90 into the cell grid
 /// (func_80062C3C / func_80062874) and sweeps it (func_80062614 -> func_800623FC / func_80062504 ->
-/// func_800620D8). The port keeps the message-11 half of that sweep in its own passes (the shot,
-/// pickup, pad and capture walks of the scene), so this sweep runs the append half alone
-/// (gTestEntityPairCollision.c:76-90). The message-10 vetoes run where the C runs them; the
-/// handlers answer an entity payload without side effects.
+/// func_800620D8), dispatching each admitted pair to the whole of func_800620D8 as the C
+/// sequences it: the :76-90 candidate append (<see cref="RecordPair"/>) first, then the :91-100
+/// narrow phase with the message-11 exchange
+/// (<see cref="CollisionGridPairs.TestEntityPairCollision"/>). The append reads the gather's
+/// coord; the narrow phase reads the entities' own <see cref="LiveEntity.PairCoord"/>. The two
+/// are the same word wherever the gather takes the entity's own coord, and they diverge where
+/// the gather computes one (the player slots from the walker body, the capture objectives, the
+/// class-5 movers); a null <see cref="LiveEntity.PairCoord"/> - the player slots and the
+/// projectile contacts at this base - stops the message half at the adapter's null-coordinate
+/// gate, and the projectile contacts never enter the port's D_800A8F90 build at all, so the
+/// scene's shot walks never deliver the same pair twice. The message-10 vetoes run where the C
+/// runs them; the handlers answer an entity payload without side effects.
 /// </para>
 /// <para>
 /// List order: a cell list is the reverse of the entity table. A player's own table position cannot
@@ -160,8 +168,18 @@ public sealed class PlayerCollisionCandidates
 
         _buckets[0].Count = 0;                           // :87-90
         _buckets[1].Count = 0;
-        CollisionGridPairs.SweepCollisionGridPairs(grid, world,
-            (_, a, b, flags) => RecordPair(a, b, coords[a], coords[b], flags)); // :91
+
+        // func_800620D8 entire, in the C's order: the :76-90 candidate append first, then the
+        // :91-100 narrow phase with the message-11 exchange. Both halves take the pair the
+        // traversal dispatched; the append reads the gather's coord, the narrow phase the
+        // entities' own PairCoord (see the class remark).
+        void PairTest(EntityWorld w, LiveEntity a, LiveEntity b, uint flags)
+        {
+            RecordPair(a, b, coords[a], coords[b], flags);              // :76-90
+            CollisionGridPairs.TestEntityPairCollision(w, a, b, flags); // :91-100
+        }
+
+        CollisionGridPairs.SweepCollisionGridPairs(grid, world, PairTest); // :91
         return grid;
     }
 

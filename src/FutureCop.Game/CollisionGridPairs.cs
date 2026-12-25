@@ -271,7 +271,9 @@ public static class CollisionGridPairs
     /// it: the :75 flag gate, the :91-96 narrow phase through <see cref="EntityPairCollision"/>
     /// (no math duplicated here) and the :98-100 message-11 exchange, which the port delivers with
     /// the partner as the message data, as <see cref="LiveEntity.ApplyBaseDamage"/> reads it.
-    /// The :76-90 player-candidate append belongs to <see cref="PlayerCollisionCandidates"/>. The
+    /// The :76-90 player-candidate append belongs to <see cref="PlayerCollisionCandidates"/>, whose
+    /// func_80062FB4 sweep (PlayerCollisionCandidates.cs:176-182 at this base) is this adapter's
+    /// production caller, dispatching each admitted pair here right after its own append. The
     /// :101-105 closest/distance update is not modelled - no ported subsystem owns those words yet.
     /// </summary>
     public static void TestEntityPairCollision(EntityWorld world, LiveEntity a, LiveEntity b, uint combinedFlags)
