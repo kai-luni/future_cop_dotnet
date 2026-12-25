@@ -659,7 +659,10 @@ public sealed class ProjectileContact : LiveEntity
     /// <summary>Entity type 2 (8005E47C.c: args.kind = 2).</summary>
     public override int DispatchType => 2;
 
-    /// <summary>args.unk18 of every projectile spawner (gSpawnDirectShot.c:91), the spawn health.</summary>
+    /// <summary>
+    /// args.unk18 of the direct and lob spawners (gSpawnDirectShot.c:91, gSpawnLobShot.c), the spawn
+    /// health. The two kind-0xF spawners pass their own words.
+    /// </summary>
     public const short SpawnHealth = 0x28;
 
     /// <summary>

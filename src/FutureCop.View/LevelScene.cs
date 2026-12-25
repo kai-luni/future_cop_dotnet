@@ -4650,6 +4650,20 @@ public sealed partial class LevelScene
         _secondWeapons?.SyncGlowActors(0, advanceStandalone: false);
     }
 
+    /// <summary>
+    /// obj+0x5C/+0x68 of a player's shot for the message-12 query. A kind-0xF mover rebuilds the +0x2C
+    /// matrix only while it spins (gStepProjectileMotion.c:215-217); until then the entity keeps the
+    /// basis of its launch axis, +z for the static lob (gInitKind15Projectile.c:150-156), whose shipped
+    /// models are off centre. The jitter lob's models are centred, so no basis moves their centre; every
+    /// other shot follows its flight basis.
+    /// </summary>
+    private static CollisionCoord ProjectileQueryCoord(LevelWeapons weapons, Shot shot, CollisionCoord flight)
+    {
+        var basis = weapons.ShotBasis(shot);
+        if (basis is null && shot.Definition.Action == 5) basis = ShotMotion.FlightBasis(new[] { 0, 0, 0x10000 });
+        return basis is null ? flight : CollisionCoord.FromModel(shot.X, shot.Y, shot.Z, shot.Model, basis: basis);
+    }
+
     private void DeliverShotContacts(EntityWorld world, LevelWeapons? weapons, PlayerUnit? rival)
     {
         if (weapons is not { Shots.Count: > 0 }) return;
@@ -4664,6 +4678,14 @@ public sealed partial class LevelScene
             bool second = ReferenceEquals(weapons, _secondWeapons);
             int shooterId = second ? _secondPlayerId : Actor.Id;
             var shooter = second ? _secondPlayerUnit : _playerUnit;
+            // gSpawnStaticProjectile.c (args.unk18 = 0x3E8), gSpawnJitterProjectile.c (0x4E20); the lob
+            // and direct spawners pass 0x28.
+            short spawnHealth = shot.Definition.Action switch
+            {
+                5 => 0x3E8,
+                9 => 0x4E20,
+                _ => ProjectileContact.SpawnHealth,
+            };
             var projectile = new ProjectileContact(shooterId, unchecked((short)shot.Definition.ObjWord00),
                 (byte)shot.Definition.ObjWord0E, shot.X, shot.Z, shot.Y,
                 weapons.IsKind15(shot) ? ProjectileBlast.None
@@ -4672,8 +4694,11 @@ public sealed partial class LevelScene
             {
                 Kind = shooter?.Team18 ?? 0,        // gSpawnDirectShot.c:77, gSpawnLobShot.c: ent->unk18
                 Group17 = shooter?.Group17 ?? 0,    // gSpawnDirectShot.c:76: ent->unk17
-                Speed = weapons.IsKind15(shot) ? 0 : shot.SpeedScale,
-                InstanceCoord = shotCoord,
+                Speed = weapons.Kind15Velocity(shot) is { } v
+                    ? MechMath.VectorLength3D(v.X, v.Y, v.Z) / 300 : shot.SpeedScale,
+                Health = spawnHealth,
+                MaxHealth = spawnHealth,
+                InstanceCoord = ProjectileQueryCoord(weapons, shot, shotCoord),
             };
             DeliverShotContact(world, projectile, shotCoord, extraTargets, BindShotTargetPose, EntityAimPoint);
             // A contact that was spawned into the list touched an entity: the shot left the weapon.
