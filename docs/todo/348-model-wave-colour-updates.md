@@ -30,3 +30,12 @@ byte-identically; full retail at `41d652e`: Assets 5787/0/0, Gpu 179/0/0. Remain
 check belongs to todo 347's type-8 path; the host-side 0x3C frame cap still drops hitch excess
 above 60 ticks (`tools/`, outside the worker scope); the demo-playback `gFrameTime` writer is
 unported (no demo driver).
+
+Integration follow-up (2026-12-25): merging PR #94 rebound `dt` through
+`ApplyFocusFrameDelta`; independent delta review `deleg_007c3928` found that the wave clock at
+`LevelScene.cs:2087` consequently followed the overridden delta instead of raw `gFrameTime`.
+Fixed in `ee6e495` by accumulating `clockDelta`; `CameraOverrideReaderTests`
+`FocusDeltaLeavesTheModelWavesOnTheRawClock` compares live production wave bytes with a no-focus
+scene at the same raw clock. The test was red on the unfixed base (1 failed/0 passed/0 skipped,
+rc 1; wave time 85 instead of 25) and green after the fix (both relevant classes 23/0/0, rc 0).
+The trigger is latent in shipped data because the census found no type-80 record.
