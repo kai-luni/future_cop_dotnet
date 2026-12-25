@@ -14,7 +14,7 @@ namespace FutureCop.Assets.Tests;
 /// </summary>
 public sealed class GaugeEdgeCueTests
 {
-    private static LevelScene CreateSplitScene(out SoundMixer mixer)
+    internal static LevelScene CreateSplitScene(out SoundMixer mixer)
     {
         string mission = LevelSceneRetirementTests.FindMission()!;
         // The shipped two-player session stores players 2 / split 1 (gSelectPrecinctAssault2P.c:51-52);
