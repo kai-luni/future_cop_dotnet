@@ -12,7 +12,7 @@ using FutureCop.View;
 namespace FcMainMenu;
 
 /// <summary>Screens of the Linux menu prototype.</summary>
-public enum MenuScreen { Main, Setup, Hub, Audio, Loadout, Scene, Quit, Results }
+public enum MenuScreen { Main, Setup, Hub, Audio, Loadout, Scene, Quit, Results, Password }
 
 /// <summary>Text panel of a sub-menu screen: heading, rows, highlighted row and key hint.</summary>
 public sealed record MenuPanel(string Heading, IReadOnlyList<string> Entries, int Selected, string Hint)
@@ -22,6 +22,9 @@ public sealed record MenuPanel(string Heading, IReadOnlyList<string> Entries, in
     /// (gDrawPlayerResultsScreen 80028164:108-118); null on every other panel.
     /// </summary>
     public string? Round { get; init; }
+
+    /// <summary>Retail-positioned text of the panel; hosts draw it with <see cref="TextGlyphRaster"/>.</summary>
+    public IReadOnlyList<TextGlyphSprite> TextSprites { get; init; } = Array.Empty<TextGlyphSprite>();
 }
 
 /// <summary>Supplies the live panel and its retail backdrop to the launcher draw call.</summary>
@@ -117,7 +120,8 @@ public sealed class MenuFlow
     /// index). The one-player hub D_800A38C8 lists six rows in D_8009BE28 and the two-player hub
     /// D_800A3898 four in D_8009BDB8 (gSetupFrontEndMenus.c:195-217); row 0 hands over to the level
     /// list (func_8007B854) and row 1 carries the audio descriptor pointer D_800A3778 at +0x08
-    /// (D_8009BE4C). The briefing, save, password and end rows are not ported.
+    /// (D_8009BE4C). The password row carries D_800A35F8 the same way; the briefing, save and end rows
+    /// are not ported.
     /// </summary>
     public int HubRow { get; private set; }
 
@@ -136,6 +140,8 @@ public sealed class MenuFlow
     };
     /// <summary>Item index of the options row in every hub table (D_8009BE4C, D_8009BDDC).</summary>
     private const int HubOptionsRow = 1;
+    /// <summary>Text id of the password row, present in the six-row tables only.</summary>
+    private const ushort HubPasswordRowId = 0x0bd1;
 
     /// <summary>
     /// The command rows of the open hub descriptor, not of the session's player count: only the
@@ -367,6 +373,7 @@ public sealed class MenuFlow
         _crimeWarDir = Path.GetDirectoryName(Path.GetFullPath(frontEndPath)) ?? Directory.GetCurrentDirectory();
         FrontEnd.Session.PlayerOption = FrontEnd.Session.PlayerOption2 = 1;
         FrontEnd.Panels.SetupDescriptors();
+        FrontEnd.RegisterPasswordMenu();
         try { FrontEnd.Panels.Fonts.Load(File.ReadAllBytes(_frontEndPath)); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
         SetupPlayerNames();
@@ -397,6 +404,20 @@ public sealed class MenuFlow
         try { text = FrontEndText.FromMisFile(_frontEndPath); }
         catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException) { }
         FrontEnd.SetupTitleScreenPlayerNames(text is null ? null : id => text.Lookup(id));
+        _frontEndText = text;
+    }
+
+    /// <summary>D_8009F518: the loaded front-end text table; null keeps gLookupTextString at 0.</summary>
+    private FrontEndText? _frontEndText;
+
+    /// <summary>One frame of func_8007F1F8 through func_800788F0 on the registered font banks.</summary>
+    private IReadOnlyList<TextGlyphSprite> PasswordScreenSprites()
+    {
+        var text = new AlignedMultilineText(FrontEnd.Panels.Fonts, () => FrontEnd.Panels.PanelSyncValue,
+            id => _frontEndText?.Lookup(id) is { } s ? System.Text.Encoding.ASCII.GetBytes(s) : null,
+            InGameHud.TextColour);
+        FrontEnd.DrawPasswordScreen(text.Draw);
+        return text.Sprites;
     }
 
     /// <summary>FC_MENU_SCENE value: "wireframe" (any case) keeps the old preview, anything else is the level.</summary>
@@ -580,6 +601,14 @@ public sealed class MenuFlow
                         EnterAudioPanel(); Screen = MenuScreen.Audio;
                         break;
                     }
+                    if (pa.MenuDepth[0] == 0 && HubRows[HubRow].Id == HubPasswordRowId)
+                    {
+                        // The row record has no handler and D_800A35F8 at +0x08 (D_8009BE28 / D_8009BD10
+                        // item 4), so accept only pushes the panel (gUpdateAndDrawFrontEndMenu.c:244-249).
+                        pa.Panels.Activate(PrecinctAssaultMenus.Password, true);
+                        Screen = MenuScreen.Password;
+                        break;
+                    }
                     if (pa.MenuDepth[0] == 0 && HubRow != 0)
                     {
                         _out.WriteLine($"Not implemented: {HubRows[HubRow].Name}");
@@ -627,6 +656,16 @@ public sealed class MenuFlow
                     // Left steps the selected word down and right steps it up (gHandleMusicPreviewMenu.c:92-116).
                     HandleAudioPanelInput(horizontal < 0 ? AudioCommandVolumeDown : AudioCommandVolumeUp, 0);
                 }
+                break;
+            case MenuScreen.Password:
+                if (back)
+                {
+                    // D_800A35F8 has no cancel callback, so back pops it (gUpdateAndDrawFrontEndMenu.c:267-274).
+                    pa.Panels.Pop();
+                    MenuSoundTriggered?.Invoke(MenuSoundBack);
+                    Screen = MenuScreen.Hub;
+                }
+                else if (accept) _out.WriteLine("Not implemented: password entry");
                 break;
             case MenuScreen.Loadout:
                 if (pa.Session.Players == 2 && HandleCompetitiveLoadoutKey(key)) break;
@@ -1223,7 +1262,8 @@ public sealed class MenuFlow
     /// D_800A3778 unk03 = 1 (:215), 1P loadout D_800A3628 unk03 = 2 (:220) and 2P loadout
     /// D_800A3658 unk03 = 4 (:227). The results panel has no front-end descriptor (retail draws it
     /// over the game frame, gDrawPlayerResultsScreen), so it stays flat. MenuScreen.Main is already
-    /// wired in the launcher and listed here for completeness.
+    /// wired in the launcher and listed here for completeness. The password panel is not listed: its
+    /// init callback picks +3 from the session, which only the live BackdropIndex carries.
     /// </summary>
     public static int? BackdropDescriptorFor(MenuScreen screen, int players) => screen switch
     {
@@ -1315,6 +1355,7 @@ public sealed class MenuFlow
                     return new MenuPanel(label(rows[HubRow].Id, rows[HubRow].Name), commands, HubRow,
                         HubRow == 0 ? "ENTER: ACTIVATE MAP   ESC: BACK"
                             : HubRow == HubOptionsRow ? "ENTER: OPEN OPTIONS   ESC: BACK"
+                            : rows[HubRow].Id == HubPasswordRowId ? "ENTER: SHOW PASSWORD   ESC: BACK"
                             : "NOT IMPLEMENTED   ESC: BACK");
                 }
                 // func_8007B460 draws the list body beside the board (gDrawGameHubMenu.c:95-96): the
@@ -1348,6 +1389,11 @@ public sealed class MenuFlow
                 return new MenuPanel(label(0xfa0, "Volumes"), entries, AudioRow - 1,
                     "ARROWS: SELECT / CHANGE   ESC: BACK");
             }
+            case MenuScreen.Password:
+                return new MenuPanel("", Array.Empty<string>(), -1, "ENTRY NOT IMPLEMENTED   ESC: BACK")
+                {
+                    TextSprites = PasswordScreenSprites(),
+                };
             case MenuScreen.Loadout:
             {
                 var entries = new List<string>();
@@ -1607,21 +1653,25 @@ public sealed class MenuFlow
             externalPad = AnalogPad.Digital;
         }
 
-        // func_8002703C (gStepGameplayFrameTime.c:93-95) caps one step at 0x3C ticks and loses the
-        // excess on a hitch; it never truncates a normal frame, because retail's delta is already a
-        // whole-tick difference of gGameClock. The host's dt is a wall-clock duration, so the
-        // fractional part is carried into the next frame instead of being dropped: truncating it
-        // every frame made the clock run slow at 144 Hz and stop entirely above 300 Hz.
+        // func_8002703C (gStepGameplayFrameTime.c:67-72) samples the raw gGameClock difference into
+        // gFrameTime inside its wait loop, before any smoothing; only gFrameDelta is capped at 0x3C
+        // (:93-95). The host's dt is a wall-clock duration, so the fractional part is carried into
+        // the next frame instead of being dropped: truncating it every frame made the clock run slow
+        // at 144 Hz and stop entirely above 300 Hz. The raw whole-tick difference therefore advances
+        // the clock, while the capped delta drives the simulation and the locomotion substeps
+        // (gUpdatePlayerEntity.c:238-242: the unkB6 accumulator counts arg1 = gFrameDelta, not the
+        // raw diff), so a hitch above 60 ticks keeps its full excess in the clock only.
         _tickRemainder += seconds * RetailClock.TicksPerSecond;
-        int frameTicks = (int)_tickRemainder;
-        _tickRemainder -= frameTicks;
-        if (frameTicks > 0x3C) frameTicks = 0x3C;
+        int rawTicks = (int)_tickRemainder;
+        _tickRemainder -= rawTicks;
+        int frameTicks = rawTicks > 0x3C ? 0x3C : rawTicks;
         _pendingWalkerTicks += frameTicks;
         // D_8009FAA4 (gFrameTime) is a monotonically growing s32 clock in retail (8002703C.c:15,71).
         // HUD consumers test bit 0x40 (8006BF44.c:79, 8006C080.c:72), bit 0x80 (80047F30.c:194,217,256;
         // 80047BE8.c:18,78-79 via u8 load >= 0x80), and bits 0x180 (8005A9C4.c:125), so do not truncate
-        // the clock to 8 bits.
-        int frameTime = unchecked(Globals.FrameTime + frameTicks);
+        // the clock to 8 bits. The scene's raw-clock channel (gFrameTime readers: the model waves,
+        // map-light grid, proximity and pad clocks) receives the same raw diff below.
+        int frameTime = unchecked(Globals.FrameTime + rawTicks);
         Globals = Globals with { FrameTime = frameTime };
         int steps = (int)(_pendingWalkerTicks / 8);
         _pendingWalkerTicks -= steps * 8;
@@ -1647,14 +1697,15 @@ public sealed class MenuFlow
             // +0x5C term, only the pause/map gate :207,211 and the pause sound :327 read it), so
             // every two-player session drives this entry.
             uint secondFlags = MechInput.TranslatePadButtons(_padWords[1], players, 0);
-            Level.AdvanceSplitFrame(frameTicks, steps, flags, externalPad, secondFlags, pad2);
+            Level.AdvanceSplitFrame(frameTicks, steps, flags, externalPad, secondFlags, pad2, rawTicks);
         }
         else
         {
             // One solo frame with the retail phase order (800271A4.c:177-217): gFrameDelta stays the
-            // frame's own clock delta, the substeps only say how much locomotion the frame carries.
+            // frame's own capped clock delta, the substeps only say how much locomotion the frame
+            // carries, and the raw diff steps the gFrameTime channel (8002703C.c:71).
             // The scene owns cull, message 6, map zones, deferred updates, spawners and the sweep.
-            Level.AdvanceSoloFrame(frameTicks, steps, flags, externalPad);
+            Level.AdvanceSoloFrame(frameTicks, steps, flags, externalPad, rawTicks);
         }
         Camera = Camera with { PresetState = Level.ChaseCamera.State };
         SecondCamera = SecondCamera with { PresetState = Level.SecondChaseCamera.State };

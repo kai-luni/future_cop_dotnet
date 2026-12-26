@@ -203,6 +203,34 @@ public sealed class RadialContactDamageTests
     }
 
     [Fact]
+    public void AMinimumWordZSeparationNeitherThrowsNorDeliversAHit()
+    {
+        // gApplyRadialContactDamage.c:199-202 (reference b0b3084): d = func_8001A750(pos, obj+0x50)
+        // is tested against the radius (:201) and the inner bound D_8009F324 (:202). With the
+        // blast centre at the origin and the recipient at z = int.MinValue, the wrapping
+        // subu/negu of the retail func_8001A750 (SLUS_007.39 file offset 0xAF50, executed
+        // verbatim under qemu-mipsel; see PlanarDistanceWrappedMinimumTests) returns
+        // int.MinValue for the Z separation, so the signed d is negative: it passes the radius
+        // test (:201) and the zero inner bound (:202, d >= 0) drops it. The walk must neither
+        // throw - a checked absolute value would overflow here - nor deliver a message, while
+        // the nearby control still receives one. The receiver stays live and its messages are
+        // inspected.
+        var (world, list) = Scene();
+        var separated = new BlastProbe(3, 0, int.MinValue);
+        var control = new BlastProbe(4, 0x800, 0);
+        list.AddRange(new[] { separated, control });
+
+        Blast(list, world, 100, 0x1000);
+
+        Assert.Empty(separated.AreaHits);
+        Assert.Equal(500, separated.Health);                       // untouched, still live
+        Assert.True(separated.RuntimeId > 0);
+        Assert.True((separated.Flags & LiveEntity.RetiredFlag) == 0);
+        var hit = Assert.Single(control.AreaHits);                 // the control still receives one
+        Assert.Equal((ushort)50, hit.Amount);
+    }
+
+    [Fact]
     public void TheDeadZoneSkipsObjectsInsideTheContextWord()
     {
         // :169 keeps an object only when d >= D_8009F324, so an exactly equal distance is inside.

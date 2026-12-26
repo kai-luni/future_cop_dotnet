@@ -123,33 +123,65 @@ public class RivalContactCrimeWarReachabilityTests
     }
 
     /// <summary>
-    /// The other half of the same production path: driving the menu-started player 1 into player 2
-    /// runs func_8005220C:135-140 and func_80052098 on the real bodies, and the zero part record of
-    /// the proxy model (state + 0x2EC, func_80051AF8 never writes it) keeps func_80061CAC at no pair,
-    /// so the contact itself deals no damage and no push while both records keep tracking the bodies.
+    /// The other half of the same production path: the menu-started player 1 standing in player 2.
+    /// The movement contact func_80052098 resolves no pair, because the zero part record of the proxy
+    /// model (state + 0x2EC, func_80051AF8 never writes it) keeps func_80061CAC at zero: no push and no
+    /// damage from there. The pair sweep func_80062FB4 of the same frame does cost health. D_800A8F90
+    /// holds each player and its type-0x12 companion (gInitPlayerUnit.c:205-208), so four rival pairs
+    /// overlap: P1-P2, P2-C1, C2-P1 and C2-C1. Message 10 refuses the two own pairs
+    /// (gHandlePlayerEntityMsg.c:88-93, gHandleCompanionMessage.c:81-82).
     /// </summary>
+    /// <remarks>
+    /// Every pair sends message 11 both ways (gTestEntityPairCollision.c:99-100) and a companion hands
+    /// it to its player (gHandleCompanionMessage.c:89-91), so one frame deals eight hits of the player
+    /// records' contact damage 1. Each hit also costs the other player its amount
+    /// (gApplyPlayerHitDamage.c:99-109), so both lose 8 a frame.
+    /// </remarks>
     [RetailFact]
-    public void RivalContactOfTheMenuStartedLevelResolvesNoPair()
+    public void RivalOverlapOfTheMenuStartedLevelCostsBothPlayersThePlayerAndCompanionContacts()
     {
         var flow = CrimeWarLevel(FrontEndPath()!);
         var scene = flow.Level!;
         var first = scene.Walker!;
         var second = scene.SecondPlayer!;
         for (int i = 0; i < 30; i++) flow.Advance(Frame);
-        int healthOne = scene.PlayerUnit!.Health;
-        int healthTwo = scene.SecondPlayerUnit!.Health;
+        var one = scene.PlayerUnit!;
+        var two = scene.SecondPlayerUnit!;
+        Assert.Equal((5000, 5000), (one.Health, two.Health));
+        Assert.Equal((1, 1), (one.Word1A, two.Word1A));
 
         second.X = first.X + 0x100;
         second.Y = first.Y;
         second.Z = first.Z;
-        scene.SecondPlayerUnit.WorldX = second.X;
-        scene.SecondPlayerUnit.WorldY = second.Y;
-        scene.SecondPlayerUnit.WorldZ = second.Z;
-        for (int i = 0; i < 4; i++) flow.Advance(Frame);
+        (two.WorldX, two.WorldY, two.WorldZ) = (second.X, second.Y, second.Z);
+
+        // A companion carries its player's record id (gSpawnCompanionEntity.c:95) and type 0x12.
+        string Name(LiveEntity e) => (e.DispatchType switch { 1 => "P", 0x12 => "C", _ => "?" })
+            + (e.RecordId == one.RecordId ? "1" : e.RecordId == two.RecordId ? "2" : "?");
+        var hits = new List<(string Receiver, string Partner, uint Mask)>();
+        scene.WalkerWorld!.Candidates.HitTrace = (receiver, partner, mask) =>
+            hits.Add((Name(receiver), Name(partner), mask));
+
+        var frames = new List<(string Order, int PlayerPair, int All, int One, int Two)>();
+        for (int i = 0; i < 4; i++)
+        {
+            hits.Clear();
+            flow.Advance(Frame);
+            Assert.All(hits, h => Assert.Equal(0x80008000u, h.Mask)); // part 0 of both models, not mode 0
+            frames.Add((string.Join(' ', hits.Select(h => h.Receiver + "<" + h.Partner)),
+                hits.Count(h => h.Receiver[0] == 'P' && h.Partner[0] == 'P'), hits.Count, one.Health, two.Health));
+        }
+
+        Assert.Equal(new[] { 2, 2, 2, 2 }, frames.Select(f => f.PlayerPair));
+        Assert.Equal(new[] { 8, 8, 8, 8 }, frames.Select(f => f.All));
+        Assert.Equal(new[] { (4992, 4992), (4984, 4984), (4976, 4976), (4968, 4968) },
+            frames.Select(f => (f.One, f.Two)));
+        // The cell list runs newest first, P2 C2 P1 C1 (gBuildDualViewObjectListsAndGrid.c:276-290).
+        Assert.All(frames, f => Assert.Equal(
+            "P2<P1 P1<P2 P2<C1 C1<P2 C2<P1 P1<C2 C2<C1 C1<C2", f.Order));
 
         Assert.Equal(0, MechContact.CheckPlayerContactHits(first, scene.WalkerWorld!));
-        Assert.Equal(healthOne, scene.PlayerUnit.Health);
-        Assert.Equal(healthTwo, scene.SecondPlayerUnit.Health);
+        Assert.Equal((4968, 4968), (one.Health, two.Health));
         Assert.Equal((0, 0), (first.ImpulseX, first.ImpulseZ));
         Assert.Equal((0, 0), (second.ImpulseX, second.ImpulseZ));
         Assert.Equal(0, first.ContactPart[0]);

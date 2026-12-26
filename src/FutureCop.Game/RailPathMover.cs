@@ -107,6 +107,26 @@ public sealed class RailPathMover
     // Target cache for gSelectNextPathNode (+0x5C/+0x60).
     private RailTarget? _cachedTarget;
     private int _cachedTargetId;
+    private RailTarget? _contactTarget;
+    private LiveEntity? _contactEntity;
+
+    /// <summary>
+    /// The entity behind the cached target (+0x5C, obj+0x138) while it is the one
+    /// <see cref="SetCachedTarget"/> stored; null after the route search dropped or replaced it.
+    /// </summary>
+    internal LiveEntity? CachedTargetEntity =>
+        _cachedTarget is not null && ReferenceEquals(_cachedTarget, _contactTarget) ? _contactEntity : null;
+
+    /// <summary>obj+0x13C (+0x60), the id cached with the target.</summary>
+    internal int CachedTargetId => _cachedTargetId;
+
+    /// <summary>gConsiderType26Target.c:98-99: obj+0x138 = entity, obj+0x13C = entity +0x08.</summary>
+    internal void SetCachedTarget(LiveEntity entity)
+    {
+        _contactEntity = entity;
+        _cachedTarget = _contactTarget = new RailTarget(() => entity.RuntimeId, () => entity.GroundPosition);
+        _cachedTargetId = entity.RuntimeId;
+    }
 
     /// <summary>
     /// The matrix rebuild of <c>gStepPathMover.c:253-256</c>, run when the route turns back at a dead

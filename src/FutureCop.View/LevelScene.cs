@@ -77,10 +77,10 @@ public sealed partial class LevelScene
     // gGameClock in its wait loop (gStepGameplayFrameTime.c:66-72) and gStepAnimations hands that
     // absolute time to func_800135C0 (gStepAnimations.c:79), so the wave bytes follow the raw
     // clock, not the smoothed, 0x3C-capped gFrameDelta (gStepGameplayFrameTime.c:73-95). The host
-    // frame ticks are the raw elapsed ticks with the fractional remainder carried, so accumulating
-    // them reproduces gFrameTime exactly up to the host's own 0x3C cap: a hitch above 60 ticks
-    // keeps its full raw diff in retail but loses the excess in the host (tools/FcMainMenu),
-    // a residual outside this scene. The scene itself applies no cap and no smoothing.
+    // frame ticks are the raw elapsed ticks with the fractional remainder carried, and MenuFlow
+    // passes that raw diff as rawClockDelta even when a hitch above 60 ticks caps the simulation
+    // delta, so accumulating it reproduces gFrameTime exactly. The scene itself applies no cap and
+    // no smoothing; the focus override rebinds only the simulation delta (LevelSceneCameraOverride).
     private int _modelWaveFrameTime;
     private IReadOnlyList<PlayerPart> _parts;
     private readonly Dictionary<int, Dictionary<int, TextureRecord>> _texByModel = new();
@@ -95,7 +95,7 @@ public sealed partial class LevelScene
     // Per-frame scratch storage. The old draw queue allocated closures and used a LINQ sort; the
     // terrain vertex buffer and packet lists were also recreated. Reuse them between frames.
     private readonly List<DrawItem> _drawQueue = new();
-    // Test observation (todo 348 census): the distinct model ids the current render pass queued
+    // Test observation (pkg-1229 census): the distinct model ids the current render pass queued
     // through QueueModel, cleared at the start of each pass like the draw queue itself.
     private readonly HashSet<int> _passModelIds = new();
     private readonly byte[] _vertexBuffer = new byte[TerrainRender.VertexBufferBytes];
@@ -1056,6 +1056,9 @@ public sealed partial class LevelScene
         {
             // 8002AA1C.c:128-130 and 8004D958.c:53-55 run the entity's damage and retire scripts.
             OnScript = (entity, script, arg1, arg2) => RunEntityScript(script, arg1, arg2, entity),
+            // gQueryBaseEntityField selector 5 (func_8002AB8C) reads both D_8009FA58 entries; the
+            // scene answers from its real player slots and their live model-derived pair coords.
+            PlayerEntitySlot = QueryPlayerEntitySlot,
             HasSlotDescriptor = slot => ObjectRegistry.GetSlotDescriptor(slot) is not null,
             OnRetireFootprint = (entity, record, mask) =>
             {
@@ -1320,8 +1323,7 @@ public sealed partial class LevelScene
             // pushes that signed answer so a script can branch on it.
             _purchasePads.VmState.OnSelfMessageQuery = (owner, arg) =>
                 owner is null || _entities is null ? 0 : owner.HandleMessage(12, _entities, arg);
-            _purchasePads.VmState.OnQueryMessageByTag = (tag, arg) =>
-                _entities?.SendMessageByTag(tag, arg) ?? 0;
+            _purchasePads.VmState.OnQueryMessageByTag = QueryMessageByTag;
         }
         _entities.OnSpawnedUnitRetired = _csacSpawner.RecordSpawnedUnitRetirement;
         // Csac keeps the two inline scripts at header +0x38, split by the length at +0x30
@@ -1477,7 +1479,29 @@ public sealed partial class LevelScene
     {
         if (unit is null || _entities is not { } world || actorId == 0) return;
         unit.Team = ResolvePlayerTeam(actorId);
+        // obj+0x17: the same base create copies the record's +0x1D (gInitEntityBase.c:120).
+        unit.Group17 = unchecked((byte)(MissionEntities.Load(_file)
+            .FirstOrDefault(r => r.Type == 1 && r.Id == actorId)?.U8(0x1D) ?? 0));
+        unit.QueryCoordSource = () => PlayerPairCoord(unit.RecordId, unit.WorldX, unit.WorldY, unit.WorldZ);
         if (unit.RuntimeId == 0) world.AssignRuntimeId(unit);
+        unit.SpawnCompanion(world).InstanceCoord = () => CompanionPairCoord(unit); // gInitPlayerUnit.c:205
+    }
+
+    /// <summary>
+    /// gSendMessageByTag (func_8004DE80) over the scene's whole D_8009FA40. The port keeps the player
+    /// entities and the drone outside <see cref="EntityWorld.Units"/>, so they are asked when no unit
+    /// carries the tag; no shipped mission gives one of them a unit's id, so the list position does
+    /// not matter. Registry objects (elevators, movers, placed props) are not message-12 receivers.
+    /// </summary>
+    private int QueryMessageByTag(int tag, int arg)
+    {
+        if (_entities is not { } world) return 0;
+        foreach (var unit in world.Units)
+            if ((unit.RecordId & 0xFFFF) == tag) return world.SendMessageByTag(tag, arg);
+        foreach (var player in _playerEntitySlots)
+            if (player is not null && (player.RecordId & 0xFFFF) == tag) return player.HandleMessage(12, world, arg);
+        return _skyCaptain?.Target is { } drone && (drone.RecordId & 0xFFFF) == tag
+            ? drone.HandleMessage(12, world, arg) : 0;
     }
 
     private void BindInitialPickupsToCsacSpawner()
@@ -1495,7 +1519,8 @@ public sealed partial class LevelScene
             if (item is null) continue;
             slot.TotalSpawned++;
             if (slot.RemainingCount > 0) slot.RemainingCount--;
-            var entity = new PickupEntity(slot.Record, item.X, item.Z);
+            var entity = new PickupEntity(slot.Record, item,
+                new PickupInstance(slot.Record, item, ModelById(item.ModelId)));
             _entities.Spawn(entity, targetable: true);
             _pickupEntities[item] = entity;
         }
@@ -1540,6 +1565,9 @@ public sealed partial class LevelScene
         var pickup = WeaponPickups.FromRecord(slot.Record, Map);
         if (pickup is null) return;
         unit.Y = pickup.Y;
+        var instance = new PickupInstance(slot.Record, pickup, ModelById(pickup.ModelId));
+        unit.QueryCoordSource = instance.Coord;
+        unit.FrameTickSink = instance.Tick;
         _pickupEntities[pickup] = unit;
         _pickupField.Add(pickup);
     }
@@ -1551,15 +1579,64 @@ public sealed partial class LevelScene
         LiveEntity.Retire(entity, _entities);
     }
 
+    /// <summary>
+    /// obj+0x5C/+0x68 of a type-0x10 pickup. gInitRotatingProp snaps only +0x54, so +0x5C keeps the
+    /// source position of the base create until message 6 of a spinning pickup steps the yaw +0xC6 by
+    /// <c>dt * +0xD4</c> and stores the frame centre under it (gHandleRotatingPropMsg.c, case 6). The
+    /// drawn pickup does not turn yet; only the message-12 query reads this.
+    /// </summary>
+    private sealed class PickupInstance
+    {
+        private readonly EntityRecord _record;
+        private readonly WeaponPickup _pickup;
+        private readonly Model? _model;
+        private readonly int _step;                     // +0xD4
+        private readonly int[] _basis = new int[9];
+        private int _yaw;                               // +0xC6
+        private bool _placed;
+
+        internal PickupInstance(EntityRecord record, WeaponPickup pickup, Model? model)
+        {
+            _record = record;
+            _pickup = pickup;
+            _model = model;
+            _step = pickup.Angle >= 0 ? 0 : ((pickup.Rate << 4) / 218) >> 4;
+        }
+
+        internal void Tick(int dt)
+        {
+            if (_step == 0) return;
+            _yaw = unchecked(_yaw + dt * _step) & 0xFFF;
+            MechWalker.RotationMatrix(_yaw, 0, 0, _basis);
+            _placed = true;
+        }
+
+        internal CollisionCoord Coord()
+        {
+            if (_model is null)
+                // gInitRotatingProp.c: without a model +0x68 is the largest raw extent << 4.
+                return new CollisionCoord(_record.X, _record.Y, _record.Z,
+                    Math.Max(Math.Max(_pickup.HalfX, _pickup.HalfY), _pickup.HalfZ), 0, 0);
+            return _placed
+                ? CollisionCoord.FromModel(_pickup.X, _pickup.Y, _pickup.Z, _model, 0, _basis)
+                : CollisionCoord.FromFrameBounds(_record.X, _record.Y, _record.Z, _model.FrameBounds);
+        }
+    }
+
     private sealed class PickupEntity : LiveEntity
     {
         private readonly int _recordId;
         private readonly (int X, int Z) _ground;
+        private readonly int _y;
+        private readonly PickupInstance _instance;
 
-        public PickupEntity(EntityRecord record, int x, int z)
+        public PickupEntity(EntityRecord record, WeaponPickup item, PickupInstance instance)
         {
             _recordId = record.Id;
-            _ground = (x, z);
+            _ground = (item.X, item.Z);
+            _y = item.Y;
+            _instance = instance;
+            SeedTeamAndGroup(record);
             DamageScript = record.Scripts.ElementAtOrDefault(0);
             RetireScript = record.Scripts.ElementAtOrDefault(1);
             FrameScript = record.Scripts.ElementAtOrDefault(2); // gInitEntityBase.c:107-110
@@ -1569,8 +1646,13 @@ public sealed partial class LevelScene
         public override int RecordId => _recordId;
         public override int DispatchType => WeaponPickups.PlacementPayloadType;
         public override (int X, int Z) GroundPosition => _ground;
-        public override int HandleMessage(int message, EntityWorld world, object? data) =>
-            BaseHandler(message, this, world, data);
+        public override int Word54 => _y;
+        public override CollisionCoord QueryCoord => _instance.Coord();
+        public override int HandleMessage(int message, EntityWorld world, object? data)
+        {
+            if (message == LiveObjectRegistry.MessageFrameTick && data is int dt) _instance.Tick(dt);
+            return BaseHandler(message, this, world, data);
+        }
     }
 
     /// <summary>
@@ -2027,9 +2109,15 @@ public sealed partial class LevelScene
     /// <param name="steps">Locomotion substeps of this frame (one per eight ticks, <c>func_800588D4</c>).</param>
     /// <param name="flags">The translated pad word the player update consumes.</param>
     /// <param name="pad">The analog pad state of the frame.</param>
+    /// <param name="rawClockDelta">
+    /// The raw elapsed tick difference of the frame (<c>gGameClock - gFrameTickBase</c> before the
+    /// 0x3C cap, <c>8002703C.c:67-72</c>), which steps the <c>gFrameTime</c> channel: the model
+    /// waves, map-light grid, proximity and pad clocks. Null keeps <paramref name="dt"/> as that
+    /// difference, the case where the host's frame delta is already the raw diff (no hitch).
+    /// </param>
     /// <returns>The pass counters of the frame.</returns>
-    public SoloFrameResult AdvanceSoloFrame(int dt, int steps, uint flags, AnalogPad pad) =>
-        AdvanceFrame(dt, steps, flags, pad, secondFlags: null, secondPad: default);
+    public SoloFrameResult AdvanceSoloFrame(int dt, int steps, uint flags, AnalogPad pad, int? rawClockDelta = null) =>
+        AdvanceFrame(dt, steps, flags, pad, secondFlags: null, secondPad: default, rawClockDelta);
 
     /// <summary>
     /// One two-player split-screen frame (<c>gRunSessionFrame</c>, <c>gRunSessionFrame.c:184-234</c>),
@@ -2049,28 +2137,37 @@ public sealed partial class LevelScene
     /// sub-screen's own HUD painted by <c>MenuFlow.PaintLevelHud</c>
     /// (<c>MenuFlow.cs:1465-1472,1479-1501</c>).
     /// </summary>
+    /// <param name="rawClockDelta">
+    /// The raw elapsed tick difference of the frame before the host's 0x3C cap
+    /// (<c>8002703C.c:67-72</c>), stepping the <c>gFrameTime</c> channel; null keeps
+    /// <paramref name="dt"/> as that difference. See <see cref="AdvanceSoloFrame"/>.
+    /// </param>
     public SoloFrameResult AdvanceSplitFrame(int dt, int steps, uint flags, AnalogPad pad,
-        uint secondFlags, AnalogPad secondPad)
+        uint secondFlags, AnalogPad secondPad, int? rawClockDelta = null)
     {
         if (_secondPlayer is null || _secondPlayerUnit is null || _walkerWorld?.Players != 2)
             throw new InvalidOperationException("EnableSecondPlayer first");
         SecondHeldPadWord = secondFlags;
-        return AdvanceFrame(dt, steps, flags, pad, secondFlags, secondPad);
+        return AdvanceFrame(dt, steps, flags, pad, secondFlags, secondPad, rawClockDelta);
     }
 
     private SoloFrameResult AdvanceFrame(int dt, int steps, uint flags, AnalogPad pad,
-        uint? secondFlags, AnalogPad secondPad)
+        uint? secondFlags, AnalogPad secondPad, int? rawClockDelta = null)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(dt);
         ArgumentOutOfRangeException.ThrowIfNegative(steps);
+        if (rawClockDelta.HasValue) ArgumentOutOfRangeException.ThrowIfNegative(rawClockDelta.Value);
         if (MatchResult.HasValue) return default;
         if (steps > 0 && (_walker is null || _walkerWorld is null))
             throw new InvalidOperationException("Attach a walker first");
 
         // gPrepareAndSubmitFrame.c:161-164: the views of a focus entity the load left behind.
         if (_frameIndex == 0) PlaceFocusViews();
-        // gStepGameplayFrameTime.c:89-95 may override gFrameDelta; gFrameTime (:71) never is.
-        int clockDelta = dt;
+        // gStepGameplayFrameTime.c:89-95 may override gFrameDelta while leaving gFrameTime alone.
+        // Unported demo playback (:98-107) rewrites both gFrameTime and gGameClock. The raw channel
+        // is the host's raw elapsed diff when it carries one (a hitch above the 0x3C cap), else the
+        // frame delta itself; the focus override below rebinds only the simulation.
+        int clockDelta = rawClockDelta ?? dt;
         (dt, steps) = ApplyFocusFrameDelta(dt, steps);
 
         // gRunGameFrameLoop.c:128 (@par Confirmed flow :51): D_8009FA50 increments once at round
@@ -2131,8 +2228,10 @@ public sealed partial class LevelScene
             _ = RunEntityWorldTick(steps, flags, pad, soloFrameDelta: dt, secondFlags, secondPad);
         // :192 func_80026D5C region pass (gRunSessionFrame.c:235 on the split frame): the sweep
         // refills the players' actor buckets, and the projectile pairs leave their shot list here.
-        UpdatePlayerCollisionCandidates();
+        RunPairSweep();
         DeliverShotContactsPhase();
+        // :209 func_80026D1C -> gDispatchEntityMsg0D (func_8004EC74), before the spawners of :210.
+        DispatchClosestMessages();
         // :210 gUpdateRegisteredSpawners: a due unit spawns before the sweep sees the list.
         int spawned = RunRegisteredSpawners(dt);
         // :211 func_80026D9C -> gTickScriptTimers (func_80049564), gRunSessionFrame.c:319 on the
@@ -2542,8 +2641,50 @@ public sealed partial class LevelScene
     /// <summary>Test observation of the frame-close phases (gRunSoloSessionFrame.c:210-212).</summary>
     internal Action<FramePhase>? FramePhaseTrace { get; set; }
 
-    /// <summary>gProcessDeferredEntityUpdates (:182, 8004CE04.c:49-66).</summary>
-    private void RunDeferredUpdates() => _entities?.ProcessDeferredUpdates();
+    /// <summary>
+    /// gProcessDeferredEntityUpdates (:182, 8004CE04.c:49-66). D_800A8F90 also holds the players (flag 8,
+    /// gInitPlayerUnit.c:207) and the registry objects, which the port keeps outside
+    /// <see cref="EntityWorld.Active"/>: a contact can take the health of either below 0. For a player
+    /// only the deaths of the pair sweep arrive here; enemy fire sends its own message 4
+    /// (<see cref="LevelEnemyFire"/>).
+    /// </summary>
+    private void RunDeferredUpdates()
+    {
+        if (_entities is not { } world) return;
+        world.ProcessDeferredUpdates();
+        foreach (var player in _contactDeaths)
+            if (player is { Health: < 0, Dead: false }) player.HandleMessage(4, world, null);
+        _contactDeaths.Clear();
+        foreach (var proxy in _collisionProxies.Values)
+        {
+            if (proxy.IsRetired || proxy.Health >= 0 && (proxy.Flags & LiveEntity.QuartileFlag) == 0) continue;
+            if (proxy.Source is not IRegisteredMapObject item || CollisionListProxy.Describe(item) is not { } live
+                || (live.Flags & 0x20000000) == 0) continue;
+            proxy.Refresh(item.Id, live.Flags, live.Coord);
+            world.ProcessDeferredUpdate(proxy);
+            proxy.StoreFlags();
+        }
+    }
+
+    private readonly List<PlayerUnit> _contactDeaths = new();
+
+    /// <summary>
+    /// func_80026D5C (:192) with the players it takes below 0 noted for the next frame's
+    /// <see cref="RunDeferredUpdates"/>.
+    /// </summary>
+    private void RunPairSweep()
+    {
+        bool first = _playerUnit is { Health: >= 0 }, second = _secondPlayerUnit is { Health: >= 0 };
+        UpdatePlayerCollisionCandidates();
+        if (first && _playerUnit is { Health: < 0 } p1) _contactDeaths.Add(p1);
+        if (second && _secondPlayerUnit is { Health: < 0 } p2) _contactDeaths.Add(p2);
+    }
+
+    /// <summary>func_80026D1C (:209): message 13 to the entities the pair sweep gave a closest partner.</summary>
+    private void DispatchClosestMessages()
+    {
+        if (_entities is { } world) _walkerWorld?.Candidates.DispatchClosestMessages(world);
+    }
 
     /// <summary>gUpdateRegisteredSpawners (:210, 800616A0.c): the Csac slot timers of the frame.</summary>
     private int RunRegisteredSpawners(int dt)
@@ -2556,7 +2697,15 @@ public sealed partial class LevelScene
     private int SweepRetiredEntities()
     {
         FramePhaseTrace?.Invoke(FramePhase.SweepRetired);
-        return _entities?.SweepRetired() ?? 0;
+        int freed = 0;
+        foreach (var (source, proxy) in _collisionProxies)
+        {
+            if (!proxy.IsRetired) continue;
+            ((IRegisteredMapObject)source).OnMessage(5, 0, 0);
+            _collisionProxies.Remove(source);
+            freed++;
+        }
+        return freed + (_entities?.SweepRetired() ?? 0);
     }
 
     /// <summary>The region-pass projectile pairs of the frame (<see cref="DeliverShotContacts"/>).</summary>
@@ -2663,14 +2812,41 @@ public sealed partial class LevelScene
     /// without a live body keeps the published frame-0 words; with no part pose on either side the
     /// narrow phase is mode 0, which returns 0x10001 without testing (func_80061CAC case 0).
     /// </summary>
-    private CollisionCoord PlayerPairCoord(PlayerTarget player)
+    private CollisionCoord PlayerPairCoord(PlayerTarget player) =>
+        PlayerPairCoord(player.RecordId, player.X, player.Y, player.Z);
+
+    /// <summary>
+    /// The pair coord of the player entity carrying <paramref name="recordId"/> at
+    /// (<paramref name="x"/>, <paramref name="y"/>, <paramref name="z"/>): the same live
+    /// model-derived coord <see cref="PlayerPairCoord(PlayerTarget)"/> builds, addressed by id so
+    /// the D_8009FA58 adapter can ask for a slot's entity without a <see cref="PlayerTarget"/>.
+    /// </summary>
+    private CollisionCoord PlayerPairCoord(int recordId, int x, int y, int z)
     {
-        MechBody? body = player.RecordId == Actor.Id ? _walker
-            : player.RecordId == _secondPlayerId ? _secondPlayer : null;
+        MechBody? body = recordId == Actor.Id ? _walker
+            : recordId == _secondPlayerId ? _secondPlayer : null;
         if (body is null)
-            return CoordOf(_parts[0].Model.Id, player.X, player.Y, player.Z);
+            return CoordOf(_parts[0].Model.Id, x, y, z);
         return CollisionCoord.FromModel(body.X, body.Y, body.Z, _parts[0].Model,
             body.InstanceFrame, body.Basis);
+    }
+
+    /// <summary>
+    /// The D_8009FA58 slot adapter of gQueryBaseEntityField selector 5
+    /// (<c>EntityWorld.PlayerEntitySlot</c>): slot 0 is the first player unit and slot 1 the
+    /// second, exactly as <c>_playerEntitySlots</c> holds them (<c>gInitPlayerUnit</c>
+    /// 800579D4.c:176-191 registers one entry per spawned player unit; a solo session leaves the
+    /// second entry empty, which retail dereferences through the null pointer - the base handler
+    /// refuses that read rather than inventing a value). The coord is the live model-derived pair
+    /// coord of the slot's unit, the same words the pair tests read (+0x5C vector, +0x68 radius).
+    /// </summary>
+    private PlayerQuerySlot? QueryPlayerEntitySlot(int slot)
+    {
+        if ((uint)slot >= (uint)_playerEntitySlots.Length) return null;
+        var unit = _playerEntitySlots[slot];
+        if (unit is null) return null;
+        var coord = PlayerPairCoord(unit.RecordId, unit.WorldX, unit.WorldY, unit.WorldZ);
+        return new PlayerQuerySlot(coord.X, coord.Y, coord.Z, coord.Radius);
     }
 
     /// <summary>
@@ -3815,21 +3991,21 @@ public sealed partial class LevelScene
     // gSlewEntityAim runs on the next live player tick (gUpdatePlayerEntity.c:227-236 returns).
     private readonly Gte.Mat?[] _respawnCompanion = new Gte.Mat?[2];
 
+    // gRespawnPlayerEntity.c:144 moves the companion's +0x50 only, so its box centre +0x5C stays where
+    // the player died until that same gSlewEntityAim.
+    private readonly CollisionCoord?[] _respawnCompanionCentre = new CollisionCoord?[2];
+
     private void ResetWalkerForRespawn(MechBody walker, PlayerActor actor, PlayerUnit unit)
     {
+        int slot = ReferenceEquals(walker, _walker) ? 0 : 1;
+        _respawnCompanionCentre[slot] = CompanionPairCoord(unit);
         walker.X = unit.WorldX;
         walker.Y = unit.WorldY;
         walker.Z = unit.WorldZ;
         // gRespawnPlayerEntity.c:140-144 reads the displayed frame and last locomotion matrix
         // before :177 resets either animation track.
         MechContact.RefreshCentre(walker);
-        var matrix = new Gte.Mat(walker.Basis, walker.X, walker.Y, walker.Z);
-        int slot = ReferenceEquals(walker, _walker) ? 0 : 1;
-        var anchor = PlayerAssembly.Point(PlayerForm.ModelOf(actor, _file.Models, 0),
-            walker.InstanceFrame, 0, matrix);
-        var aim = slot == 0 ? _playerAim : _secondPlayerAim;
-        _respawnCompanion[slot] = ScriptRender.Rotation(walker.Angle + aim.YawOffset, aim.Pitch, walker.Lift)
-            with { Tx = anchor.X, Ty = anchor.Y, Tz = anchor.Z };
+        _respawnCompanion[slot] = CompanionMatrix(walker, actor, slot == 0 ? _playerAim : _secondPlayerAim);
         MechSpawn.ResetCompoundState(walker, actor.Spawn?.Heading ?? 0);
     }
 
@@ -4418,8 +4594,9 @@ public sealed partial class LevelScene
         if (_entities is not { } world || _walker is null) return;
         CullActiveSolo();
         RunDeferredUpdates();
-        UpdatePlayerCollisionCandidates();
+        RunPairSweep();
         DeliverShotContacts(world);
+        DispatchClosestMessages();
         // A capture script of this step can queue a 0x3D pair through OnPostCaptureScript; the entry
         // pass applies it before the sweep, as func_8004CECC does. The pending-message timers are
         // stepped by the session frame in AdvancePurchasePads, so no elapsed time is passed here.
@@ -4528,6 +4705,20 @@ public sealed partial class LevelScene
         _secondWeapons?.SyncGlowActors(0, advanceStandalone: false);
     }
 
+    /// <summary>
+    /// obj+0x5C/+0x68 of a player's shot for the message-12 query. A kind-0xF mover rebuilds the +0x2C
+    /// matrix only while it spins (gStepProjectileMotion.c:215-217); until then the entity keeps the
+    /// basis of its launch axis, +z for the static lob (gInitKind15Projectile.c:150-156), whose shipped
+    /// models are off centre. The jitter lob's models are centred, so no basis moves their centre; every
+    /// other shot follows its flight basis.
+    /// </summary>
+    private static CollisionCoord ProjectileQueryCoord(LevelWeapons weapons, Shot shot, CollisionCoord flight)
+    {
+        var basis = weapons.ShotBasis(shot);
+        if (basis is null && shot.Definition.Action == 5) basis = ShotMotion.FlightBasis(new[] { 0, 0, 0x10000 });
+        return basis is null ? flight : CollisionCoord.FromModel(shot.X, shot.Y, shot.Z, shot.Model, basis: basis);
+    }
+
     private void DeliverShotContacts(EntityWorld world, LevelWeapons? weapons, PlayerUnit? rival)
     {
         if (weapons is not { Shots.Count: > 0 }) return;
@@ -4539,12 +4730,31 @@ public sealed partial class LevelScene
         {
             var basis = ShotMotion.FlightBasis(shot.Direction);
             var shotCoord = CollisionCoord.FromModel(shot.X, shot.Y, shot.Z, shot.Model, basis: basis);
-            int shooterId = ReferenceEquals(weapons, _secondWeapons) ? _secondPlayerId : Actor.Id;
+            bool second = ReferenceEquals(weapons, _secondWeapons);
+            int shooterId = second ? _secondPlayerId : Actor.Id;
+            var shooter = second ? _secondPlayerUnit : _playerUnit;
+            // gSpawnStaticProjectile.c (args.unk18 = 0x3E8), gSpawnJitterProjectile.c (0x4E20); the lob
+            // and direct spawners pass 0x28.
+            short spawnHealth = shot.Definition.Action switch
+            {
+                5 => 0x3E8,
+                9 => 0x4E20,
+                _ => ProjectileContact.SpawnHealth,
+            };
             var projectile = new ProjectileContact(shooterId, unchecked((short)shot.Definition.ObjWord00),
                 (byte)shot.Definition.ObjWord0E, shot.X, shot.Z, shot.Y,
                 weapons.IsKind15(shot) ? ProjectileBlast.None
                     : ProjectileBlast.FromDefinition(shot.Definition, shot.Muzzle.X, shot.Muzzle.Y, shot.Muzzle.Z),
-                flightAxis: shot.Direction);
+                flightAxis: shot.Direction)
+            {
+                Kind = shooter?.Team18 ?? 0,        // gSpawnDirectShot.c:77, gSpawnLobShot.c: ent->unk18
+                Group17 = shooter?.Group17 ?? 0,    // gSpawnDirectShot.c:76: ent->unk17
+                Speed = weapons.Kind15Velocity(shot) is { } v
+                    ? MechMath.VectorLength3D(v.X, v.Y, v.Z) / 300 : shot.SpeedScale,
+                Health = spawnHealth,
+                MaxHealth = spawnHealth,
+                InstanceCoord = ProjectileQueryCoord(weapons, shot, shotCoord),
+            };
             DeliverShotContact(world, projectile, shotCoord, extraTargets, BindShotTargetPose, EntityAimPoint);
             // A contact that was spawned into the list touched an entity: the shot left the weapon.
             if (projectile.RuntimeId == 0) continue;
@@ -6466,7 +6676,7 @@ public sealed partial class LevelScene
     private Gte.Mat PickupMatrix(WeaponPickup item, Gte.Mat view) => PlacedMatrix(item.X, item.Y, item.Z, view);
 
     /// <summary>
-    /// Test observation (todo 348 census): the distinct model ids the last render pass queued
+    /// Test observation (pkg-1229 census): the distinct model ids the last render pass queued
     /// through <see cref="QueueModel"/>. Cleared at the start of every pass, so it describes the
     /// most recent <see cref="Render"/>/<see cref="RenderSplit"/> pass only.
     /// </summary>

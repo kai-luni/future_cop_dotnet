@@ -78,9 +78,9 @@ public sealed partial class LevelScene
     /// <c>&amp; 7</c>), so the host's count, which it derived from its own delta, is replaced.
     /// </summary>
     /// <remarks>
-    /// The clocks keep the host's delta: <c>gFrameTime</c> is the raw counter (<c>:71</c>), only
-    /// <c>gFrameDelta</c> is overridden. Retail replaces the delta once more while a demo plays
-    /// (<c>:98-108</c>); the port has no demo playback.
+    /// The focus override leaves <c>gFrameTime</c> alone and changes only <c>gFrameDelta</c>.
+    /// Unported demo playback (<c>gStepGameplayFrameTime.c:98-107</c>) replaces the delta and
+    /// rewrites both <c>gFrameTime</c> and <c>gGameClock</c>.
     /// </remarks>
     private (int Delta, int Steps) ApplyFocusFrameDelta(int dt, int steps)
     {

@@ -898,8 +898,8 @@ public sealed class PlacedProp : IRegisteredMapObject, IGroundSurface, ISceneRen
     /// RPNS offset (8002A5F4.c:108); 0 runs no script (8002AA1C.c:128-129).</summary>
     public int DamageScript { get; }
     /// <summary>Hook for the gFlagQuartileChange call of the damage arm (func_8003BA50,
-    /// 8002AA1C.c:123-124), with the old health. Null in production: no producer reaches a placed
-    /// prop's damage arm.</summary>
+    /// 8002AA1C.c:123-124), with the old health. Null in production: every shipped type-12
+    /// record carries the ignore-hits bit 0x80, so the pair sweep never gets past :87-89.</summary>
     internal Action<PlacedProp, int>? QuartileChange { get; set; }
     /// <summary>Hook for the gInterpretEntityScript call of the damage arm (func_80069D68,
     /// 8002AA1C.c:128-129): (prop, script, dead, source). Null in production for the same reason.</summary>

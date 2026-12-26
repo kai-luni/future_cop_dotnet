@@ -169,7 +169,9 @@ public sealed class TurretTargetingTests
             shooter.DirX = 0;
             shooter.DirZ = 0x10000;
             Pin(enemy, x, y, z + 0x8000);
-            (walker.X, walker.Y, walker.Z) = (x, y, z + 0x400);
+            // In the line of fire and clear of the tank's hull: touching hulls cost both sides their
+            // contact damage every frame (gTestEntityPairCollision.c:91-100).
+            (walker.X, walker.Y, walker.Z) = (x, y, z + 0x3000);
             Frame(scene);
         }
 

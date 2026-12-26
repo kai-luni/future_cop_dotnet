@@ -41,12 +41,14 @@ namespace FutureCop.Game;
 /// class-5 activation arm (<c>gHandleType5Entity.c:205-248</c>), message 5 removes the ground entry
 /// (<c>:337</c>, <c>asm/us/main.s:47644</c>), message 12 answers <c>+0x11E</c>, message 16 answers
 /// <c>+0x159</c> (or <c>+0x163</c> for type 26), and messages 7/8/10 fall through to the base handler.
-/// Still open (recorded in the todo file): <c>gResolveRailMoverContact</c> (message 11),
-/// <c>gUpdateChaseApproachSpeed</c> (message 13), <c>gStepIdleActorTurn</c>, the message-5 hit-point
-/// table and the type-26 AI state machine beyond <c>gUpdateType26Actor.c:124-165</c>.
+/// Message 11 is <c>gResolveRailMoverContact</c> and message 13 <c>gUpdateChaseApproachSpeed</c>
+/// (<see cref="RailMoverContact"/>); a type 26 then considers the partner as a target
+/// (<see cref="Type26TargetContact"/>). Still open (recorded in the todo file):
+/// <c>gStepIdleActorTurn</c>, the message-5 hit-point table, the target pass of the type-26 messages
+/// 9/14 and the type-26 AI state machine beyond <c>gUpdateType26Actor.c:124-165</c>.
 /// </para>
 /// </remarks>
-public sealed class CactClassFiveEntity : LiveEntity, ICsacNodeId, IGroundSurface, IEntityCommandTarget
+public sealed class CactClassFiveEntity : LiveEntity, ICsacNodeId, IGroundSurface, IEntityCommandTarget, IType26Actor
 {
     /// <summary><c>gHandleType5Entity</c> directly (<c>gGetEntityHandlerForType.c:62-63</c>).</summary>
     public const int Type5EntityType = 5;
@@ -87,8 +89,7 @@ public sealed class CactClassFiveEntity : LiveEntity, ICsacNodeId, IGroundSurfac
         X = record.X;
         Y = record.Y;
         Z = record.Z;
-        Team = record.Team;
-        Group = record.U8(0x1D);
+        SeedTeamAndGroup(record);
 
         // gInitEntityBase (8002A5F4.c:108-138)
         DamageScript = record.Scripts.ElementAtOrDefault(0);
@@ -96,7 +97,7 @@ public sealed class CactClassFiveEntity : LiveEntity, ICsacNodeId, IGroundSurfac
         FrameScript = record.Scripts.ElementAtOrDefault(2); // gInitEntityBase.c:107-110
         Health = MaxHealth = unchecked((short)record.Health);
         Word1A = unchecked((short)record.U16(0x1A));
-        Flags19 = (byte)Math.Max(15, record.U8(0x1F));
+        Flags19 = (byte)Math.Min(record.U8(0x1F), 15); // gInitEntityBase.c:122-126: the target priority
         SlotIndex = (byte)record.U8(0x20);
         Flags = record.Flags & 0xFFBFFFFFu;
         if ((Flags & IgnoreHitsFlag) != 0) Flags |= RetiredFlag;
@@ -150,6 +151,7 @@ public sealed class CactClassFiveEntity : LiveEntity, ICsacNodeId, IGroundSurfac
                 entity.Z = rail.Z;
                 entity.DirX = rail.Dir[0];
                 entity.DirZ = rail.Dir[2];
+                entity.Flags |= RailMoverContact.RailEntityFlag;             // gInitRailSegment.c:220
             }
         }
 
@@ -258,6 +260,15 @@ public sealed class CactClassFiveEntity : LiveEntity, ICsacNodeId, IGroundSurfac
     /// <summary>Rail segment and path step of the class-5 body (<c>obj +0xDC</c>).</summary>
     public RailPathMover? RailMover { get; private set; }
 
+    /// <inheritdoc/>
+    internal override RailPathMover? ContactRail => RailMover is { IsInitialized: true } rail ? rail : null;
+
+    byte IType26Actor.State15F { get => StateByte15F; set => StateByte15F = value; }
+    byte IType26Actor.Flags160 => StateByte160;
+    short IType26Actor.SpeedLimit158 => StateWord158;
+    AttackSlot? IType26Actor.TargetSlot => ArmyHandler?.Slot;
+    EnemyWorld? IType26Actor.TargetWorld => _attackWorld;
+
     /// <summary>
     /// The <c>obj +0xA0</c> attack scheduler slot of the message-2 arm (<c>gInitRailMoverEntity.c:102</c>),
     /// or null when the dispatch type has no army handler.
@@ -283,10 +294,10 @@ public sealed class CactClassFiveEntity : LiveEntity, ICsacNodeId, IGroundSurfac
     public int DirZ { get; private set; }
 
     /// <summary>Team byte (<c>obj +0x18</c>, from <c>tACT +0x1C</c>).</summary>
-    public int Team { get; }
+    public int Team => Team18;
 
     /// <summary>Group byte (<c>obj +0x17</c>, from <c>tACT +0x1D</c>).</summary>
-    public int Group { get; }
+    public int Group => Group17;
 
     /// <summary>Clip index byte <c>obj +0x158</c> of a type-5 record (<c>tACT +0x4A</c>).</summary>
     public byte Clip158 { get; private set; }
@@ -366,6 +377,20 @@ public sealed class CactClassFiveEntity : LiveEntity, ICsacNodeId, IGroundSurfac
     public override (int X, int Z) GroundPosition => (X, Z);
 
     /// <inheritdoc/>
+    public override int Word54 => Y;
+
+    /// <summary>obj+0x84: the rail mover's current speed (gStepPathMover.c:183), 0 without a route.</summary>
+    public override int Word84 => RailMover?.CurrentSpeed ?? 0;
+
+    /// <summary>
+    /// obj+0x5C: the frame centre under the live basis, which gUpdateFallMotion.c:121-122 stores on
+    /// every rail step; <see cref="LiveEntity.Coord"/> only follows the origin.
+    /// </summary>
+    public override CollisionCoord QueryCoord => Model is { } model
+        ? CollisionCoord.FromModel(X, Y, Z, model, Animation?.Frame ?? 0, Basis)
+        : base.QueryCoord;
+
+    /// <inheritdoc/>
     public override CollisionCoord? PairCoord => Coord;
 
     /// <summary>
@@ -407,6 +432,7 @@ public sealed class CactClassFiveEntity : LiveEntity, ICsacNodeId, IGroundSurfac
         if (ArmyHandler is not { HasAttack: true }) return;
         _attackWorld = attackWorld;
         _attackOwner = attackWorld.NewOwner();
+        _attackOwner.Source = this;
         _attackOwner.Id = RuntimeId;
         _attackOwner.Mode16 = (byte)DispatchType;
         _attackOwner.Type18 = (byte)Team;
@@ -418,6 +444,7 @@ public sealed class CactClassFiveEntity : LiveEntity, ICsacNodeId, IGroundSurfac
     private void SyncAttackOwner()
     {
         if (_attackOwner is null) return;
+        ArmyHandler?.Slot.Target18?.FollowSource();
         if (CommandQueue is { } commands) _attackOwner.BindCommandQueue(commands);
         _attackOwner.PositionX = X;
         _attackOwner.PositionY = Y;
@@ -589,12 +616,15 @@ public sealed class CactClassFiveEntity : LiveEntity, ICsacNodeId, IGroundSurfac
                 // jtbl_800113DC[9] = 0x80038718 (asm/us/main.s:1589) -> gEntityBaseHandler (returns 1).
                 return BaseHandler(message, this, world, data);
             case 11:
-                // jtbl_800113DC[10] = 0x8003836C (asm/us/main.s:1590,47421-47433): activated class-5 guard;
-                // gResolveRailMoverContact (func_800379D4) is unported, so the base answer stands.
+                // jtbl_800113DC[10] = 0x8003836C (asm/us/main.s:1590,47421-47433): activated class-5 guard,
+                // then gResolveRailMoverContact (func_800379D4); jtbl_8001104C[10] = 0x8002C468 for type 26.
                 if (activatedClassFive) return 0;
-                int result11 = BaseHandler(message, this, world, data);
+                if (ContactRail is not { } contactRail) BaseHandler(message, this, world, data);
+                else if (Record.Type == Type26EntityType)
+                    Type26TargetContact.Handle(message, this, this, contactRail, world, data);
+                else RailMoverContact.Resolve(message, this, contactRail, world, data);
                 SyncChildrenDamage(world);
-                return Record.Type is MountedTurretCarrier.EntityType or Type28EntityType ? 0 : result11;
+                return 0;
             case 12:
                 // jtbl_800113DC[11] = 0x800385FC (asm/us/main.s:1591,47597-47601) and jtbl_8001104C[11] =
                 // 0x8002C538: returns +0x11E (the mover's TargetArg) when selector == 6, else base.
@@ -602,7 +632,8 @@ public sealed class CactClassFiveEntity : LiveEntity, ICsacNodeId, IGroundSurfac
                     : BaseHandler(message, this, world, data);
             case 13:
                 // jtbl_800113DC[12] = 0x80038498 (asm/us/main.s:1592,47499-47503) and jtbl_8001104C[12] =
-                // 0x8002C454: gUpdateChaseApproachSpeed (func_80037B28), unported, returns 0.
+                // 0x8002C454: gUpdateChaseApproachSpeed (func_80037B28), returns 0.
+                if (ContactRail is { } chaseRail) RailMoverContact.UpdateApproachSpeed(this, chaseRail);
                 return 0;
             case 14:
                 // jtbl_800113DC[13] = 0x80038334 (asm/us/main.s:1593): activated class-5 guard, then base.

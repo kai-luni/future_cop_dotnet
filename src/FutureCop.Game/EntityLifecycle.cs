@@ -71,6 +71,16 @@ public sealed record DirectHit(uint SourceWord, short Damage, byte Kind, LiveEnt
 public sealed record AreaHit(uint SourceWord, LiveEntity? Source, ushort Amount);
 
 /// <summary>
+/// One D_8009FA58 player slot as gQueryBaseEntityField selector 5 reads it
+/// (gQueryBaseEntityField.c:72-85): the +0x5C position vector (X/Y/Z at +0x5C/+0x60/+0x64) and
+/// the +0x68 instance radius of <c>gPlayerEntities[slot]</c>. The level scene binds
+/// <see cref="EntityWorld.PlayerEntitySlot"/> to its real player slots and their live
+/// model-derived collision coordinates; a null answer is the empty slot (the solo second
+/// entry), which retail dereferences anyway - see the selector-5 arm of the base handler.
+/// </summary>
+public readonly record struct PlayerQuerySlot(int X, int Y, int Z, int Radius);
+
+/// <summary>
 /// The entity header words the damage and retirement chain reads and writes, with the shared base
 /// handler gEntityBaseHandler (func_8002AD58) for the messages of that chain.
 /// </summary>
@@ -201,8 +211,7 @@ public abstract class LiveEntity
 
     /// <summary>
     /// obj+0xDC: the linked child of a kind-1 entity, which the propagation arms of the entry pass
-    /// reach (8004CECC.c:154-174, :190-205). No class of this port links one yet: the player's child
-    /// part is not a <see cref="LiveEntity"/>.
+    /// reach (8004CECC.c:154-174, :190-205): the player's <see cref="PlayerCompanionEntity"/>.
     /// </summary>
     public LiveEntity? ChildDC { get; set; }
 
@@ -229,6 +238,70 @@ public abstract class LiveEntity
     /// <summary>obj+0x50 / +0x58: the position the active-list cull measures (8004DF28.c:119-129).</summary>
     public abstract (int X, int Z) GroundPosition { get; }
 
+    /// <summary>obj+0x50, the x word of the position vector.</summary>
+    public virtual int Word50 => GroundPosition.X;
+
+    /// <summary>
+    /// obj+0x54, the y word of the position vector: gInitEntityBase.c:159 copies the spawn source's
+    /// position triple and the class initializers and movers rewrite it. Every class of the port
+    /// that carries the position vector overrides this.
+    /// </summary>
+    public virtual int Word54 => 0;
+
+    /// <summary>obj+0x58, the z word of the position vector.</summary>
+    public virtual int Word58 => GroundPosition.Z;
+
+    /// <summary>
+    /// obj+0x84, the speed word. gInitEntityBase.c:164 stores 0 for every entity (asm 0x8002A7E4),
+    /// and the only entity writers after it are the rail mover (gStepPathMover.c:183,
+    /// gResolveRailMoverContact.c, gUpdateType26Actor.c), the hover flyer (gInitHoverEnemy.c:233),
+    /// the player locomotion (gTickOnFootPhysics.c:912, gTickHoverPhysics.c:498), the projectiles
+    /// (gProjectileInit.c:198 and their movers) and the unported type-27 actor (gSetActorMode.c:134).
+    /// Those classes override this; for every other class 0 is the retail word.
+    /// </summary>
+    public virtual int Word84 => 0;
+
+    /// <summary>
+    /// obj+0x5C..+0x68 as gQueryBaseEntityField selector 5 reads it, for every entity. gInitEntityBase
+    /// seeds +0x5C with the source position (gInitEntityBase.c:160) and a model-less instance has
+    /// radius 0 (gInitModelInstance.c); the class initializers then store the transformed frame
+    /// centre. <see cref="PairCoord"/> is the same field for the collision passes, which the port
+    /// takes an entity out of by answering null there.
+    /// </summary>
+    public virtual CollisionCoord QueryCoord =>
+        PairCoord ?? Coord ?? new CollisionCoord(Word50, Word54, Word58, 0, 0, 0);
+
+    /// <summary>
+    /// The team and group bytes of gInitEntityBase.c:118,120: source +0x1C to obj+0x18 and +0x1D to
+    /// obj+0x17, for every entity whose message 2 runs the base create. Each is one byte in retail:
+    /// the 0x42/0x43 command arms (gDispatchQueuedEntityCommands.c:145-150) and the outpost capture
+    /// (gTryCaptureObjective.c) overwrite it, so the class views read the live byte.
+    /// </summary>
+    protected void SeedTeamAndGroup(EntityRecord record)
+    {
+        ArgumentNullException.ThrowIfNull(record);
+        Team18 = unchecked((byte)record.Team);
+        Group17 = unchecked((byte)record.U8(0x1D));
+    }
+
+    /// <summary>obj+0x04: the retail address of the message handler (<see cref="RetailEntityHandler"/>).</summary>
+    public virtual uint HandlerAddress => RetailEntityHandler.AddressOf(this);
+
+    /// <summary>
+    /// obj+0x88: the nearest entity with flag 0x2000 the pair sweep found without a hit
+    /// (gTestEntityPairCollision.c:102-105), handed to message 13 and cleared by gDispatchEntityMsg0D.c:49-54.
+    /// </summary>
+    public LiveEntity? Closest88 { get; internal set; }
+
+    /// <summary>obj+0x90 (s16): the distance to <see cref="Closest88"/> &gt;&gt; 8; 0x7F00 without one (gInitEntityBase.c:166).</summary>
+    public short Distance90 { get; internal set; } = NoClosestDistance;
+
+    /// <summary>The +0x90 word of an entity without a closest partner.</summary>
+    public const short NoClosestDistance = 0x7F00;
+
+    /// <summary>The rail block at obj+0xDC of an entity that carries flag 0x80000000, else null.</summary>
+    internal virtual RailPathMover? ContactRail => null;
+
     /// <summary>The entity's message handler (the function pointer at obj+0x04).</summary>
     public abstract int HandleMessage(int message, EntityWorld world, object? data);
 
@@ -254,32 +327,82 @@ public abstract class LiveEntity
             case 5: case 6: case 7: case 8: case 13: return 0;
             case 9: return data is AreaHit area ? StepCountdown(entity, world, area) : 0;
             case 11: case 14: return ApplyBaseDamage(message, entity, world, data);
-            case 12: return QueryBaseField(entity, data);                          // :101-102
+            case 12: return QueryBaseField(entity, world, data);                     // :101-102
             case 10: case 16: return 1;
             default: return -1;
         }
     }
 
     /// <summary>
-    /// gQueryBaseEntityField (<c>func_8002AB8C</c>, gQueryBaseEntityField.c:61-94), the header slice
-    /// of the message-12 field query: selector 0 sign-extends the s16 health at +0x1C (:62-63), 7 and
-    /// 8 read the unsigned group/team bytes at +0x17/+0x18 (:86-89), and an unsupported selector
-    /// returns 0 (:90-93, case 6/9/default). The reads have no side effects (:48-49). Selectors 1-5
-    /// (the +0x50/+0x54/+0x58/+0x84 words and the two-player surface distance) stay outside this
-    /// slice and keep the -1 answer the unknown-message fall-through gave them before case 12
-    /// existed (docs/todo/344-base-entity-health-group-and-team-queries.md).
+    /// gQueryBaseEntityField (<c>func_8002AB8C</c>, gQueryBaseEntityField.c:61-94), the message-12
+    /// field query of the base handler. Selector 0 sign-extends the s16 health at +0x1C (:62-63),
+    /// 1/2/3/4 read the s32 words at +0x50/+0x54/+0x58/+0x84 (:64-71, the asm cases at
+    /// 0x8002ABDC-0x8002AC08), 7 and 8 read the unsigned group/team bytes at +0x17/+0x18 (:86-89),
+    /// and an unsupported selector returns 0 (:90-93, case 6/9/default). Selector 5 is the
+    /// two-player surface distance of :72-85. The reads have no side effects (:48-49).
     /// </summary>
-    private static int QueryBaseField(LiveEntity entity, object? data)
+    private static int QueryBaseField(LiveEntity entity, EntityWorld world, object? data)
     {
         if (data is not int selector) return 0;
         switch (selector)
         {
             case 0: return entity.Health;      // :62-63, s16 +0x1C sign-extended
+            case 1: return entity.Word50;      // :64-65, s32 +0x50
+            case 2: return entity.Word54;      // :66-67, s32 +0x54
+            case 3: return entity.Word58;      // :68-69, s32 +0x58
+            case 4: return entity.Word84;      // :70-71, s32 +0x84
+            case 5: return QueryPlayerSurfaceGap(entity, world); // :72-85
             case 7: return entity.Group17;     // :86-87, u8 +0x17
             case 8: return entity.Team18;      // :88-89, u8 +0x18
-            case 1: case 2: case 3: case 4: case 5: return -1; // slice boundary, unchanged
             default: return 0;                 // :90-93
         }
+    }
+
+    /// <summary>
+    /// The selector-5 arm of gQueryBaseEntityField (gQueryBaseEntityField.c:72-85, asm
+    /// func_8002AB8C at 0x8002AC0C-0x8002AC74): for both entries of D_8009FA58 the distance
+    /// func_8001A4E8 (gApproximateDistance3, <see cref="ShotMotion.OctagonalDistance"/>) between
+    /// the object's +0x5C vector and the player's +0x5C vector, minus both +0x68 radii, keeps the
+    /// minimum (:77-81, strict less-than, so a tie keeps the earlier slot), and the result is
+    /// returned with its sign cleared - <c>min - ((min &gt;&gt; 31) &amp; min)</c> (:83), which is
+    /// <c>max(min, 0)</c>: an overlapping (negative) gap answers 0.
+    /// </summary>
+    /// <remarks>
+    /// Retail dereferences both gPlayerEntities entries unconditionally (asm 0x8002AC20-0x8002AC64:
+    /// <c>lw $a1, 0($s0)</c> then <c>addiu $a1, $a1, 0x5C</c> with no null check). In a solo
+    /// session the second entry is null - gRetireAndFreeAllEntities (func_8004CCDC) clears both
+    /// slots and only gInitPlayerUnit (func_800579D4) writes the slot of a spawned player unit,
+    /// one per solo session - so a solo selector-5 query reads the words at absolute addresses
+    /// 0x5C..0x64 and 0x68 of the null page. The kernel owns that page: the psx-spx memory map gives
+    /// 0x60 = 2 (RAM megabytes), 0x64 = 0 and 0x68 = 0xFF, but documents no value for 0x5C, the last
+    /// word of the unused debug-break vector, and the game writes none (its only absolute low stores
+    /// are 0x80..0x8C, asm func_80077340). The x of that phantom player is therefore unknown. No
+    /// shipped script issues selector 5 (pkg-1229 census), so the port refuses the read instead of
+    /// inventing a value: an empty slot throws.
+    /// </remarks>
+    private static int QueryPlayerSurfaceGap(LiveEntity entity, EntityWorld world)
+    {
+        var coord = entity.QueryCoord;
+        int[] self = { coord.X, coord.Y, coord.Z };
+        int selfRadius = coord.Radius;
+        int min = int.MaxValue;                                        // :73
+        for (int slot = 0; slot < 2; slot++)                           // :74-82, two iterations
+        {
+            PlayerQuerySlot? player = world.PlayerEntitySlot?.Invoke(slot);
+            if (player is null)
+                throw new InvalidOperationException(
+                    "gQueryBaseEntityField selector 5 dereferences both D_8009FA58 entries "
+                    + "unconditionally (asm func_8002AB8C at 0x8002AC20-0x8002AC64); slot "
+                    + slot + " is empty, which retail reads through the null pointer (absolute "
+                    + "0x5C/0x68) - contents outside the port's evidence, no shipped script "
+                    + "reaches this (todo 344 census).");
+            int[] other = { player.Value.X, player.Value.Y, player.Value.Z };
+            int dist = unchecked(ShotMotion.OctagonalDistance(self, other)
+                - (selfRadius + player.Value.Radius));                 // :77-78
+            if (dist < min)                                            // :79-81
+                min = dist;
+        }
+        return min - ((min >> 31) & min);                              // :83, sign cleared
     }
 
     /// <summary>
@@ -533,6 +656,7 @@ public sealed class ProjectileContact : LiveEntity
         _recordId = (shooterRecordId | 0x8000) & 0xFFFF;
         Word1A = damage;
         SlotIndex = slotIndex;
+        Health = MaxHealth = SpawnHealth;
         _y = y;
         Blast = blast;
         _position = (x, z);
@@ -552,8 +676,35 @@ public sealed class ProjectileContact : LiveEntity
     /// <summary>Entity type 2 (8005E47C.c: args.kind = 2).</summary>
     public override int DispatchType => 2;
 
-    /// <summary>obj+0x18: compared for type-2 pairs (gHandleDirectShotProjectile.c:141).</summary>
-    public byte Kind { get; init; }
+    /// <summary>
+    /// args.unk18 of the direct and lob spawners (gSpawnDirectShot.c:91, gSpawnLobShot.c), the spawn
+    /// health. The two kind-0xF spawners pass their own words.
+    /// </summary>
+    public const short SpawnHealth = 0x28;
+
+    /// <summary>
+    /// obj+0x18, the shooter's team byte (gSpawnDirectShot.c:77 <c>args.unk1C = ent-&gt;unk18</c>),
+    /// compared for type-2 pairs (gHandleDirectShotProjectile.c:141).
+    /// </summary>
+    public byte Kind { get => Team18; init => Team18 = value; }
+
+    /// <summary>
+    /// obj+0x84: the projectile's speed scale (gProjectileInit.c:198, the kind-7/15 movers store
+    /// <c>length(velocity) / 300</c>, gStepProjectileMotion.c:264).
+    /// </summary>
+    public int Speed { get; init; }
+
+    /// <inheritdoc/>
+    public override int Word84 => Speed;
+
+    /// <summary>
+    /// obj+0x5C/+0x68 of the projectile's model instance. Kept apart from <see cref="LiveEntity.Coord"/>:
+    /// the port runs the projectile's own pair pass before it is spawned and it must not join another.
+    /// </summary>
+    public CollisionCoord? InstanceCoord { get; init; }
+
+    /// <inheritdoc/>
+    public override CollisionCoord QueryCoord => InstanceCoord ?? base.QueryCoord;
 
     /// <summary>obj+0x50/+0x54/+0x58: the position the message-4 blast is centred on.</summary>
     public (int X, int Y, int Z) Position => (_position.X, _y, _position.Z);
@@ -563,6 +714,9 @@ public sealed class ProjectileContact : LiveEntity
 
     /// <inheritdoc/>
     public override (int X, int Z) GroundPosition => _position;
+
+    /// <inheritdoc/>
+    public override int Word54 => _y;
 
     /// <summary>
     /// func_80036624 for the chain's messages. Message 11 sets the health to -1 so the next frame
@@ -656,6 +810,17 @@ public sealed class EntityWorld
     public int IdCounter { get; private set; }
 
     /// <summary>
+    /// The D_8009FA58 player table behind gQueryBaseEntityField selector 5
+    /// (gQueryBaseEntityField.c:22,72-85): <c>slot</c> is 0 or 1 and the answer carries that
+    /// entry's +0x5C vector and +0x68 radius, or null for an empty slot. The level scene binds
+    /// this to its real <c>_playerEntitySlots</c> and their live model-derived collision
+    /// coordinates (the same coord <c>PlayerPairCoord</c> builds); a world without the binding
+    /// answers null for both slots, which the selector-5 arm refuses like retail's null-page
+    /// read (no shipped script reaches it - pkg-1229 census).
+    /// </summary>
+    public Func<int, PlayerQuerySlot?>? PlayerEntitySlot { get; set; }
+
+    /// <summary>
     /// <c>gInterpretEntityScript(script, arg1, arg2, entity)</c> (func_80069D68) for the damage script
     /// (8002AA1C.c:128-130, 8002A940.c) and the retire script (8004D958.c:53-55). A hook because the
     /// RPNS VM is not ported.
@@ -712,8 +877,8 @@ public sealed class EntityWorld
 
     /// <summary>
     /// The id half of gSpawnQueuedEntity (<c>gSpawnQueuedEntity.c:57</c>, <c>entity-&gt;id =
-    /// ++gEntityIdCounter</c>) for an entity the port keeps outside <see cref="Units"/>: the player
-    /// units of D_8009FA58, whose list walks (cull, sweep, radial pass) the viewer runs itself. The
+    /// ++gEntityIdCounter</c>) for an entity the port keeps outside <see cref="Units"/>: the player units
+    /// of D_8009FA58 with their companions, whose list walks (cull, sweep, radial pass) the viewer runs. The
     /// id comes from the same counter as every listed entity, so it is positive, unique and newer
     /// than every entity spawned before it.
     /// </summary>
@@ -935,6 +1100,19 @@ public sealed class EntityWorld
 /// </summary>
 public static class EntityPairCollision
 {
+    /// <summary>
+    /// The 3D distance of the pair minus both radii (:45-72), or null when the ground distance (:59) or
+    /// that result (:73) reaches 0x4000.
+    /// </summary>
+    internal static int? Separation(in CollisionCoord a, in CollisionCoord b)
+    {
+        int dist = CaptureObjective.OctagonalDistance(a.Z - b.Z, a.X - b.X);
+        int radius = a.Radius + b.Radius;
+        if (dist - radius >= 0x4000) return null;
+        int d = CaptureObjective.OctagonalDistance(dist, a.Y - b.Y) - radius;
+        return d < 0x4000 ? d : null;
+    }
+
     /// <summary>
     /// True when the pair reaches gTestPartPairHit (800620D8.c:45-95) with pair flags that carry
     /// 0x200: the octagonal ground distance minus both radii below 0x4000 (:45-59), the 3D distance

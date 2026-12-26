@@ -44,11 +44,14 @@ public class PlayerHitFeedbackSceneTests
 
     private static void Pin(SpawnedCsacUnit unit, (int X, int Y, int Z) player)
     {
-        unit.X = player.X + 0x400;
+        // 0x3000 in front of the player and clear of his hull: a touching hull costs the tank the
+        // player's +0x1A every frame (gTestEntityPairCollision.c:91-100, gApplyEntityBaseDamage.c:95-103),
+        // which destroys it before its shots can destroy him.
+        unit.X = player.X;
         unit.Y = player.Y;
-        unit.Z = player.Z;
-        unit.DirX = -0x10000;
-        unit.DirZ = 0;
+        unit.Z = player.Z + 0x3000;
+        unit.DirX = 0;
+        unit.DirZ = -0x10000;
     }
 
     private static bool Played(SoundMixer mixer, int id) =>

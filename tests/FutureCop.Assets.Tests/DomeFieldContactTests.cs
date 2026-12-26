@@ -142,16 +142,43 @@ public sealed class DomeFieldContactTests
         friendly.Flags &= ~1u;   // the "not targetable" bit of gInitActorFromSpawn.c:236-241
         foreach (var candidate in new LiveEntity[] { beyond, ignored, friendly })
             scene.Entities!.Spawn(candidate);
+        var player = scene.PlayerUnit!;
+        var companion = player.ChildDC!;
+        var sources = new List<LiveEntity>();                             // of the current frame's hits
+        scene.WalkerWorld!.Candidates.HitTrace = (receiver, partner, _) =>
+        {
+            if (receiver == friendly) sources.Add(partner);
+        };
+        var playerHits = new List<int>();
+        var companionHits = new List<int>();
+        void Frame(uint pad)
+        {
+            sources.Clear();
+            scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, pad, AnalogPad.Digital);
+            playerHits.Add(sources.Count(s => s == player));
+            companionHits.Add(sources.Count(s => s == companion));
+            Assert.DoesNotContain(sources, s => s != player && s != companion);
+        }
 
-        scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, WeaponInput.PrimaryMask, AnalogPad.Digital);
+        Frame(WeaponInput.PrimaryMask);
         Assert.True(weapons.DomeActive);
         Assert.True(0x6000 >= weapons.DomePool.Find(weapons.Slots)!.ContactLimit * 16);
         for (int f = 0; f < 40; f++)
-            scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital);
+            Frame(0);
 
         Assert.Empty(beyond.Hits);                                        // :314-326
         Assert.Empty(ignored.Hits);                                       // :311
-        Assert.Equal(500, friendly.Health);                               // :308
+        // :308. The dome takes nothing; the player's hull, which stands in the objective, costs it his
+        // +0x1A on each contact frame, whatever the team (gTestEntityPairCollision.c:98-100,
+        // gApplyEntityBaseDamage.c:87-103). His companion (gInitPlayerUnit.c:205) stands higher and comes
+        // down with him. The retail pair test over these poses has no companion pair record in frames
+        // 1-3, a narrow-phase miss in frames 4-6 and a hit in frames 7-41. This trace sees delivered
+        // callbacks only, so the first six frames all read 0 here.
+        Assert.Equal((1, 1), ((int)player.Word1A, (int)companion.Word1A));
+        Assert.Equal(Enumerable.Repeat(1, 41), playerHits);
+        Assert.Equal(Enumerable.Repeat(0, 6).Concat(Enumerable.Repeat(1, 35)), companionHits);
+        Assert.Equal((41, 35), (playerHits.Sum(), companionHits.Sum()));
+        Assert.Equal(424, friendly.Health);                               // 500 - 41 - 35
     }
 
     /// <summary>

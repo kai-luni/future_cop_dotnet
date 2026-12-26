@@ -205,6 +205,8 @@ public sealed class SoundMixer
     /// <summary>D_8009F728..D_8009F72C: active positional channel queue ordered by descending
     /// priority (<c>gQueueSoundChannelByPriority.c:42-73</c>).</summary>
     private readonly List<int> _channelQueue = new(MaxPositionalChannels);
+    // gInitSoundChannelList / gReleaseSoundChannel: free channels form a LIFO list.
+    private readonly Stack<int> _freeChannels = new(MaxPositionalChannels);
 
     /// <summary>D_8009F33C gNextSoundVoiceGeneration: every allocation stores this word in the
     /// voice's +0x10 field and advances it, wrapping 0 to 1 (gAllocPrioritySoundVoice.c:100-104).
@@ -355,6 +357,9 @@ public sealed class SoundMixer
             _priorityList.Clear();
             _bankLists.Clear();
             _channelQueue.Clear();
+            _freeChannels.Clear();
+            for (int i = _positionalChannels.Length - 1; i >= 0; i--)
+                _freeChannels.Push(i);
             for (int i = 0; i < _positionalChannels.Length; i++)
             {
                 _positionalChannels[i].OwnerKey = -1;
@@ -672,19 +677,12 @@ public sealed class SoundMixer
             return -1;
         }
 
-        int channelIndex = -1;
+        int channelIndex;
         lock (_gate)
         {
-            for (int i = 0; i < _positionalChannels.Length; i++)
-            {
-                if (_positionalChannels[i].OwnerKey == -1)
-                {
-                    channelIndex = i;
-                    break;
-                }
-            }
-            if (channelIndex < 0)
+            if (_freeChannels.Count == 0)
                 return -1;
+            channelIndex = _freeChannels.Pop();
 
             _positionalChannels[channelIndex] = new PositionalChannelState
             {
@@ -745,6 +743,18 @@ public sealed class SoundMixer
         }
     }
 
+    /// <summary>Reads the assigned channel's stored priority without remixing
+    /// (<c>gIsSoundChannelActive</c>, <c>func_80045768</c>).</summary>
+    public bool IsPositionalChannelActiveSnapshot(int channelIndex)
+    {
+        if ((uint)channelIndex >= MaxPositionalChannels) return false;
+        lock (_gate)
+        {
+            var ch = _positionalChannels[channelIndex];
+            return ch.OwnerKey != -1 && ch.Priority != 0;
+        }
+    }
+
     /// <summary>
     /// The owner id (channel->id) and sound id of an allocated positional channel, or null when
     /// the channel is free (id == -1, <c>gStopSoundChannelByIndex.c:56-59</c>).
@@ -776,6 +786,7 @@ public sealed class SoundMixer
             ch.Priority = 0;
             ch.AttenuatedVolume = 0;
             _channelQueue.Remove(channelIndex); // gReleaseSoundChannel (func_80045548)
+            _freeChannels.Push(channelIndex);
             RemovePositionalVoiceLocked(channelIndex);
         }
     }
@@ -1366,6 +1377,9 @@ public sealed class SoundMixer
             _priorityList.Clear();
             _bankLists.Clear();
             _channelQueue.Clear();
+            _freeChannels.Clear();
+            for (int i = _positionalChannels.Length - 1; i >= 0; i--)
+                _freeChannels.Push(i);
             for (int i = 0; i < _positionalChannels.Length; i++)
             {
                 _positionalChannels[i].OwnerKey = -1;

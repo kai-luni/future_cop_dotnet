@@ -119,7 +119,7 @@ public sealed class PositionalChannelTableTests
         Assert.True(mixer.IsPositionalChannelActive(0, 0, 0, 0));
         Assert.Equal(voices, mixer.ActiveVoiceCount);
 
-        // The freed slot is reusable: the next allocation reclaims the lowest free index.
+        // The freed slot is reusable as the most recently released channel.
         Assert.Equal(1, mixer.AllocPositionalChannel(0x28, 0x40000003, 0x800, 0, 0, 0, 0));
         Assert.Equal((0x40000003, (byte)0x28), mixer.PositionalChannel(1));
         Assert.Equal((0x40000001, (byte)0x28), mixer.PositionalChannel(0));

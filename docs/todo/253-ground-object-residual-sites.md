@@ -923,7 +923,13 @@ blocks above):
   nibble state at retirement (its increment side was not fully audited); the msg-6 scale
   state (`+0xCC`/`+0x84`); the type-26 target/contact routes and the opcode-`0x5A` queue
   contents (script-data driven). Msg 9 has no found producer in either the class-5 or the
-  type-26 handler (grep hit count 0). The type-26 destruction case-4/case-8 sub-arms are
+  type-26 handler (grep hit count 0). pkg-1229 delivered the message-11 contact/target
+  and message-13 chase pass; the type-26 target pass on actual messages 9 and 14 remains absent:
+  `jtbl_8001104C` maps message 9 to `L_C4B4` and message 14 to `L_C488`
+  (`asm/us/main.s:1283-1299`), and `gHandleType26Entity.c:103-117` calls
+  `gConsiderType26Target` after the base handler. Port `CactClassFiveEntity.cs:608-643` runs only
+  the base handler for 9/14; `Type26TargetContact.Handle` is reached only from case 11 at
+  `:618-625`. The type-26 destruction case-4/case-8 sub-arms are
   excluded by shipped data (type nibble 0 for all 270 records).
 - **Deviation: base damage for a type-12 record without `0x80` remains unported.** The passing
   census pins all 22 shipped type-12 records with the flag and none without; `PlacedProp.OnMessage`

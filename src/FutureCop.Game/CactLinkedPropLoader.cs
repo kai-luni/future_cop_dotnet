@@ -28,8 +28,7 @@ public abstract class CactLinkedPropBase : LiveEntity, IEntityCommandTarget, ICs
         Record = record;
         Placement = placement;
         Animation = animation;
-        Team = record.Team;
-        Group = record.U8(0x1D);
+        SeedTeamAndGroup(record);
 
         // gInitEntityBase (8002A5F4.c:108-138) + gInitObjectFromDef.c:275-335
         DamageScript = record.Scripts.ElementAtOrDefault(0);
@@ -69,10 +68,10 @@ public abstract class CactLinkedPropBase : LiveEntity, IEntityCommandTarget, ICs
     public UnitAnimation? Animation { get; }
 
     /// <summary>Team byte (<c>obj +0x18</c>, from <c>tACT +0x1C</c>).</summary>
-    public int Team { get; }
+    public int Team => Team18;
 
     /// <summary>Group byte (<c>obj +0x17</c>, from <c>tACT +0x1D</c>).</summary>
-    public int Group { get; }
+    public int Group => Group17;
 
     /// <summary>World X (<c>obj +0x50</c>).</summary>
     public int X => Placement.Pose.Tx;
@@ -96,6 +95,9 @@ public abstract class CactLinkedPropBase : LiveEntity, IEntityCommandTarget, ICs
 
     /// <inheritdoc/>
     public override (int X, int Z) GroundPosition => (X, Z);
+
+    /// <inheritdoc/>
+    public override int Word54 => Y;
 
     /// <inheritdoc/>
     public override CollisionCoord? PairCoord => Coord is null
@@ -244,8 +246,7 @@ public sealed class LinkedPropBaseEntity : LiveEntity, ICsacNodeId
         X = pose.Tx;
         Y = pose.Ty;
         Z = pose.Tz;
-        Team = record.Team;
-        Group = record.U8(0x1D);
+        SeedTeamAndGroup(record);
         Animation = animation;
 
         // gInitEntityBase (8002A5F4.c:108-138) reads the type-11 spawn's source record - the same
@@ -291,10 +292,10 @@ public sealed class LinkedPropBaseEntity : LiveEntity, ICsacNodeId
     public int Z { get; }
 
     /// <summary>Team byte (<c>obj +0x18</c>, from <c>tACT +0x1C</c>).</summary>
-    public int Team { get; }
+    public int Team => Team18;
 
     /// <summary>Group byte (<c>obj +0x17</c>, from <c>tACT +0x1D</c>).</summary>
-    public int Group { get; }
+    public int Group => Group17;
 
     /// <summary>The parent prop this base was spawned from (<c>obj +0xB4</c>, gInitObjectFromDef.c:298).</summary>
     public CactLinkedPropEntity? Parent { get; internal set; }
@@ -318,6 +319,9 @@ public sealed class LinkedPropBaseEntity : LiveEntity, ICsacNodeId
 
     /// <inheritdoc/>
     public override (int X, int Z) GroundPosition => (X, Z);
+
+    /// <inheritdoc/>
+    public override int Word54 => Y;
 
     /// <inheritdoc/>
     public override CollisionCoord? PairCoord => Coord;

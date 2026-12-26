@@ -373,9 +373,11 @@ Captain by its later stored-`F84` paragraph and the C rescale cited above.
     (`gSpawnCompanionEntity.c:97-98` copies the player's team and flags, `gInitCompanionEntity.c:99`
     then ORs `0xA20210`, which carries `0x20000`), and `gFindNearestOpposingEntity.c:79` rejects
     every candidate with `unk24 & 0x20005`, so a player lock (`gAcquirePlayerLockOnTarget.c:60`) never
-    binds a companion and no player direct shot carries one as `unkC4`. The port has no companion
-    entity, and `Shot.TargetComplete` reads only the type-1 arm. Enemy-fire pursuit paths that might
-    bind a companion through other target searches were not examined here. (History: before base
+    binds a companion and no player direct shot carries one as `unkC4`. pkg-1229 now
+    creates a real `PlayerCompanionEntity`, but `Shot.TargetComplete` still reads only the type-1
+    arm and there is no direct companion target search; projectile contact against the companion is
+    tracked separately in TODO 357. Enemy-fire pursuit paths that might bind a companion through
+    other target searches were not examined here. (History: before base
     `194dfe7` the port offered no player lock at all, so the type-1 half was unreachable too; that is
     superseded by the last Status.)
 - The lock is proven non-null in the menu level by `LockedRocketHitReducesTurretHealth`

@@ -110,6 +110,24 @@ public sealed class PlayerUnit : LiveEntity
         Flags = (flags & 0xFEFFFFAEu) | 0x40800308u;
     }
 
+    /// <summary>
+    /// gInitPlayerUnit.c:205: spawns the companion at +0xDC (<see cref="LiveEntity.ChildDC"/>) right after
+    /// the player took its own id, so the companion gets the next one (gSpawnQueuedEntity.c:55-59).
+    /// A player has one companion for its whole life; a second call returns it.
+    /// </summary>
+    public PlayerCompanionEntity SpawnCompanion(EntityWorld world)
+    {
+        ArgumentNullException.ThrowIfNull(world);
+        if (ChildDC is PlayerCompanionEntity spawned) return spawned;
+        var companion = new PlayerCompanionEntity(this);
+        world.AssignRuntimeId(companion);
+        ChildDC = companion;
+        return companion;
+    }
+
+    /// <summary>gGameSession-&gt;unk5C == 1, the word <see cref="PlayerUnitHooks.Sharing"/> carries.</summary>
+    internal bool SessionActive => _hooks.Sharing?.Invoke().SharedGaugesBlocked == true;
+
     /// <inheritdoc/>
     public override int RecordId => _recordId;
 
@@ -123,11 +141,34 @@ public sealed class PlayerUnit : LiveEntity
     /// byte (<c>gFindNearestOpposingEntity.c:67-69</c>), for a player seeker as for a candidate.
     /// The runtime id at obj+0x08 is the shared counter's (<see cref="EntityWorld.AssignRuntimeId"/>,
     /// <c>gSpawnQueuedEntity.c:57</c>).
+    /// The property is the same word as <see cref="LiveEntity.Team18"/> - both are obj+0x18 - so
+    /// the setter writes the live byte the message-12 selector-8 query and the 0x43 command arm
+    /// read (gDispatchQueuedEntityCommands.c:148-150); the scene seeds it from the actor record
+    /// in RegisterPlayerEntity.
     /// </summary>
-    public int Team { get; set; }
+    public int Team
+    {
+        get => Team18;
+        set => Team18 = unchecked((byte)value);
+    }
 
     /// <inheritdoc/>
     public override (int X, int Z) GroundPosition => (WorldX, WorldZ);
+
+    /// <inheritdoc/>
+    public override int Word54 => WorldY;
+
+    /// <summary>obj+0x84: the locomotion speed (gTickOnFootPhysics.c:912, gTickHoverPhysics.c:498).</summary>
+    public override int Word84 => MotionBody?.Speed ?? 0;
+
+    /// <summary>
+    /// obj+0x5C/+0x68 of the player's own model instance (gUpdatePlayerEntity.c:281-286), which the
+    /// scene owns; the port's collision passes take it from there instead of <see cref="LiveEntity.PairCoord"/>.
+    /// </summary>
+    public override CollisionCoord QueryCoord => QueryCoordSource?.Invoke() ?? base.QueryCoord;
+
+    /// <summary>The scene's model-derived coordinate of this unit, or null without a scene.</summary>
+    public Func<CollisionCoord>? QueryCoordSource { get; set; }
 
     /// <summary>obj+0x50/+0x54/+0x58, kept in sync with the walker body by the viewer.</summary>
     public int WorldX { get; set; }
@@ -199,7 +240,7 @@ public sealed class PlayerUnit : LiveEntity
         {
             RespawnTimer318 = (short)(RespawnTimer318 - delta);                                 // :227-228
             if (RespawnTimer318 > 0) return;                                                    // :229-231
-            Flags &= ~0xA6u;                                                                    // :232-233
+            Flags &= ~0xA6u;                                                                    // :232
             Respawn();
         }
     }
@@ -216,6 +257,7 @@ public sealed class PlayerUnit : LiveEntity
         ApplyHealthDamage(amount);
         if (Health < 0) SourceUnitWord = source;                                                // :84-86
         Flags |= DamagedFlag;                                                                   // :89
+        if (ChildDC is { } companion) companion.Flags |= DamagedFlag;                           // :90
         if (DamageScript != 0) { /* func_80058378:93-97 runs the damage script; no RPNS here */ }
         // :99-109: with gPlayerCount >= 2 and gGameSession->unk5C == 0 the same amount also runs
         // through func_80058210 on the other D_8009FA58 entry - skipping the index that equals this
@@ -256,6 +298,7 @@ public sealed class PlayerUnit : LiveEntity
         bool first = DeathCount == 0;
         DeathCount++;
         Flags |= RetireFlags | DeadFlags;                                                        // :105-107
+        (ChildDC as PlayerCompanionEntity)?.RetireWithOwner();
         RespawnTimer318 = first ? RespawnTicks : QuickRespawnTicks;                              // :105
         _hooks.Retired?.Invoke(this);                                                            // :97-100
         // :100: the death cue, gated on gGameSession->active == 1 in retail; the listener applies that gate.
@@ -278,6 +321,7 @@ public sealed class PlayerUnit : LiveEntity
         WorldY = _checkpointY;
         WorldZ = _checkpointZ;
         Flags &= 0xFCFFFFEFu;                                                                    // :162 (retire/damaged/0x10)
+        (ChildDC as PlayerCompanionEntity)?.RespawnWithOwner();
         Health = MaxHealth;                                                                      // :166
         GaugeCharge = 0;                                                                         // :164 + :173-175
         RespawnTimer318 = 0;
@@ -322,13 +366,16 @@ public sealed class PlayerUnit : LiveEntity
                 return 0;                                                                          // :105-116
             case 10:
                 // gHandlePlayerEntityMsg.c:88-93: the pair gate answers 1 unless the other side is
-                // the ground object the unit stands on (+0xC4, func_80053514) or its companion
-                // (+0xDC), which has no entity in the port.
-                return data == this || IsPlatform(data) ? 0 : 1;
+                // the ground object the unit stands on (+0xC4, func_80053514) or its own companion (+0xDC).
+                return data == this || IsPlatform(data) || ChildDC is { } companion && companion == data ? 0 : 1;
             case 11:
-                if (data is not ProjectileContact contact) return 0;
-                if ((contact.Flags & 0x40) != 0) return 0;                                       // func_800584BC:83-85
-                ApplyHit(contact.Word1A, (uint)contact.RecordId);                                  // :117-119
+                // gHandlePlayerHitMessage.c:95-111 reads the partner itself as the hit record: flags
+                // +0x24, amount +0x1A, source +0x08 and, as the kind at +0x06, byte 2 of its handler
+                // pointer. The enemy-fire pass sends its contact before the contact has an id; its
+                // record id stands in there.
+                if (data is not LiveEntity other || (other.Flags & 0x40) != 0) return 0;
+                ApplyHit(other.Word1A, (uint)(other.RuntimeId > 0 ? other.RuntimeId : other.RecordId),
+                    unchecked((byte)(other.HandlerAddress >> 16)));
                 return 0;
             case 14:
                 if (data is not DirectHit direct) return 0;

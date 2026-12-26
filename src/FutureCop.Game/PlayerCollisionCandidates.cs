@@ -66,10 +66,14 @@ public readonly record struct CollisionGridSession(int Mode, int PlayerCount, in
 /// <para>
 /// The producer clears both count bytes, gathers D_800A8F90 into the cell grid
 /// (func_80062C3C / func_80062874) and sweeps it (func_80062614 -> func_800623FC / func_80062504 ->
-/// func_800620D8). The port keeps the message-11 half of that sweep in its own passes (the shot,
-/// pickup, pad and capture walks of the scene), so this sweep runs the append half alone
-/// (gTestEntityPairCollision.c:76-90). The message-10 vetoes run where the C runs them; the
-/// handlers answer an entity payload without side effects.
+/// func_800620D8), dispatching each admitted pair to the whole of func_800620D8 as the C
+/// sequences it: the :76-90 candidate append (<see cref="RecordPair"/>) first, then the :91-105
+/// narrow phase with the message-11 exchange or the closest-partner update
+/// (<see cref="CollisionGridPairs.TestEntityPairCollision(EntityWorld, LiveEntity, LiveEntity, in CollisionCoord, in CollisionCoord, uint, Action{LiveEntity, LiveEntity, uint}?)"/>).
+/// Both halves read the coordinate the gather resolved, the players' included. The projectile
+/// contacts never enter the port's D_800A8F90 build, so the scene's shot walks never deliver the
+/// same pair twice. The message-10 vetoes run where the C runs them; the handlers answer an
+/// entity payload without side effects.
 /// </para>
 /// <para>
 /// List order: a cell list is the reverse of the entity table. A player's own table position cannot
@@ -93,6 +97,17 @@ public sealed class PlayerCollisionCandidates
     private const int ViewListCapacity = 256;
 
     private readonly Bucket[] _buckets = { new(), new() };
+    private IReadOnlyList<CollisionListEntry> _list = Array.Empty<CollisionListEntry>();
+
+    /// <summary>Test observation of the sweep's message-11 callbacks: (receiver, partner, part mask).</summary>
+    internal Action<LiveEntity, LiveEntity, uint>? HitTrace { get; set; }
+
+    /// <summary>func_80026D1C -&gt; gDispatchEntityMsg0D over the list of the last <see cref="Update"/>.</summary>
+    public void DispatchClosestMessages(EntityWorld world)
+    {
+        CollisionGridPairs.DispatchClosestMessages(world, _list);
+        _list = Array.Empty<CollisionListEntry>();
+    }
 
     /// <summary>struct Entry: the partner's +0x08 id at the append and the partner.</summary>
     public readonly record struct Entry(int Id, LiveEntity? Target);
@@ -128,6 +143,7 @@ public sealed class PlayerCollisionCandidates
     {
         ArgumentNullException.ThrowIfNull(world);
         ArgumentNullException.ThrowIfNull(list);
+        _list = list;
         var grid = ClipGrid(session, view0.Anchor, view1.Anchor);
         bool dual = session.PlayerCount != 1;            // :85-86
         int count0 = 0, count1 = 0;                      // :56-57
@@ -160,8 +176,16 @@ public sealed class PlayerCollisionCandidates
 
         _buckets[0].Count = 0;                           // :87-90
         _buckets[1].Count = 0;
-        CollisionGridPairs.SweepCollisionGridPairs(grid, world,
-            (_, a, b, flags) => RecordPair(a, b, coords[a], coords[b], flags)); // :91
+
+        // func_800620D8 entire, in the C's order, on the coordinates of the gather.
+        void PairTest(EntityWorld w, LiveEntity a, LiveEntity b, uint flags)
+        {
+            var (ca, cb) = (coords[a], coords[b]);
+            RecordPair(a, b, ca, cb, flags);                                              // :76-90
+            CollisionGridPairs.TestEntityPairCollision(w, a, b, ca, cb, flags, HitTrace); // :91-105
+        }
+
+        CollisionGridPairs.SweepCollisionGridPairs(grid, world, PairTest); // :91
         return grid;
     }
 
@@ -208,7 +232,8 @@ public sealed class PlayerCollisionCandidates
 /// <summary>
 /// The D_800A8F90 entry of an object the port keeps outside <see cref="EntityWorld"/>: the placed
 /// elevators, props and movers of the map-object registry and the Sky Captain's drone. It carries the
-/// header words the pair sweep and func_80052098 read; the owner refreshes them.
+/// header words the pair sweep and func_80052098 read, which the owner refreshes, and hands the
+/// messages of the sweep to that object's own handler.
 /// </summary>
 public sealed class CollisionListProxy : LiveEntity
 {
@@ -221,6 +246,15 @@ public sealed class CollisionListProxy : LiveEntity
         _recordId = recordId;
         _dispatchType = dispatchType;
         Word1A = contactDamage;                          // gInitEntityBase.c:131
+        if (source is not IRegisteredMapObject item || Describe(item) is not { Record: { } record }) return;
+        // The rest of the base header a registry object has no field for (gInitEntityBase.c:107-134).
+        SeedTeamAndGroup(record);
+        DamageScript = record.Scripts.ElementAtOrDefault(0);
+        RetireScript = record.Scripts.ElementAtOrDefault(1);
+        Flags19 = (byte)Math.Min(record.U8(0x1F), 15);
+        SlotIndex = (byte)record.U8(0x20);
+        MaxHealth = unchecked((short)record.Health);
+        if (source is not MoverObject) Health = MaxHealth;
     }
 
     /// <summary>The object the entry stands for.</summary>
@@ -230,10 +264,24 @@ public sealed class CollisionListProxy : LiveEntity
     public override int DispatchType => _dispatchType;
     public override (int X, int Z) GroundPosition => Coord is { } c ? (c.X, c.Z) : (0, 0);
 
+    /// <summary>obj+0x1C; a mover keeps the word itself.</summary>
+    public override short Health
+    {
+        get => Source is MoverObject mover ? mover.Health : base.Health;
+        set
+        {
+            if (Source is MoverObject mover) mover.Health = value;
+            else base.Health = value;
+        }
+    }
+
+    /// <summary>True once message 4 retired the object: its id stays 0 until the sweep removes it.</summary>
+    public bool IsRetired { get; private set; }
+
     /// <summary>Copies the live +0x08 id, +0x24 flags and instance coord.</summary>
     public void Refresh(int id, uint flags, CollisionCoord? coord)
     {
-        RuntimeId = id;
+        RuntimeId = IsRetired ? 0 : id;
         Flags = flags;
         Coord = coord;
     }
@@ -251,6 +299,43 @@ public sealed class CollisionListProxy : LiveEntity
             _ => null,
         };
 
-    /// <summary>Every handler behind this entry answers message 10 through gEntityBaseHandler (:103-105).</summary>
-    public override int HandleMessage(int message, EntityWorld world, object? data) => message == 10 ? 1 : 0;
+    /// <summary>
+    /// Message 10 is gEntityBaseHandler's 1 for every handler behind this entry (:103-105) and message 13
+    /// its 0 (:95). Message 11 goes to the object: the drone's own block, the prop's damage arm, or the
+    /// lift counter (gHandleElevatorEntityMessages.c:51-56) and the base damage a lift and a mover share.
+    /// Message 4 is the base retirement of a mover or lift whose health went below 0.
+    /// </summary>
+    public override int HandleMessage(int message, EntityWorld world, object? data)
+    {
+        switch (message)
+        {
+            case 10:
+                return 1;
+            case 11 when Source is LiveEntity drone:
+                return drone.HandleMessage(11, world, data);
+            case 11 when Source is PlacedProp prop:
+                int result = prop.OnMessage(11, data);
+                Flags = prop.ObjectFlags;
+                return result;
+            case 11 when Source is Elevator or MoverObject:
+                if (Source is Elevator lift) lift.OnMessage(11, 0, 0);
+                BaseHandler(11, this, world, data);
+                StoreFlags();
+                return 0;
+            case 4 when Source is Elevator or MoverObject:
+                BaseHandler(4, this, world, data);
+                IsRetired = RuntimeId == 0;
+                StoreFlags();
+                return 0;
+            default:
+                return 0;
+        }
+    }
+
+    /// <summary>Writes obj+0x24 back to the object, whose own handlers and cull read it.</summary>
+    public void StoreFlags()
+    {
+        if (Source is Elevator lift) lift.ObjectFlags = Flags;
+        else if (Source is MoverObject mover) mover.ObjectFlags = Flags;
+    }
 }

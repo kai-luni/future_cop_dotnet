@@ -38,6 +38,15 @@ public sealed class PurchasePad
     /// <summary>Whether this pad is a type-95 map zone or a type-14 trigger attachment.</summary>
     public PurchasePadKind Kind { get; }
 
+    /// <summary>tACT +0x1C, the team byte of a type-14 entity (gInitEntityBase.c:118).</summary>
+    public byte SourceTeam { get; init; }
+
+    /// <summary>tACT +0x1D, the group byte of a type-14 entity (gInitEntityBase.c:120).</summary>
+    public byte SourceGroup { get; init; }
+
+    /// <summary>tACT +0x18, the health word of a type-14 entity (gInitEntityBase.c:129).</summary>
+    public short SourceHealth { get; init; }
+
     /// <summary>World-space centre (tACT +0x08..+0x13), with Y snapped when a surface is available.</summary>
     public int WorldX { get; }
     public int WorldY { get; }
@@ -170,6 +179,11 @@ public sealed class PurchasePad
         {
             RetireScript = _retireScriptOffset,
             Owner = system,
+            // gInitEntityBase.c:118-120,129,134 on the pad's tACT block.
+            Team18 = SourceTeam,
+            Group17 = SourceGroup,
+            Health = SourceHealth,
+            MaxHealth = SourceHealth,
         });
 
     // Type 95 is a map-zone node, not an entity. Type 14 uses the shared entity lifecycle;
@@ -195,6 +209,15 @@ public sealed class PurchasePad
         public override int RecordId => Pad.RecordId;
         public override int DispatchType => (int)PurchasePadKind.TriggerAttachment;
         public override (int X, int Z) GroundPosition => (Pad.WorldX, Pad.WorldZ);
+
+        /// <summary>obj+0x54: the surface height gInitTriggerAttachmentEntity.c:150 stores.</summary>
+        public override int Word54 => Pad.WorldY;
+
+        /// <summary>
+        /// obj+0x5C/+0x68: the snapped position and the trigger radius
+        /// (gInitTriggerAttachmentEntity.c:111,150), the coordinate the pad pair test reads.
+        /// </summary>
+        public override CollisionCoord QueryCoord => Pad.PairCoord;
 
         /// <summary>
         /// gDispatchTriggerAttachmentEntity (<c>gDispatchTriggerAttachmentEntity.c:103-129</c>):
@@ -801,7 +824,12 @@ public sealed class PurchasePadSystem
                         wx, wy, wz,
                         radius, radius, radius,
                         flags, matchVal, selector,
-                        s0, s2, retireScriptOffset: s1, pairTestWord: rawRadius));
+                        s0, s2, retireScriptOffset: s1, pairTestWord: rawRadius)
+                    {
+                        SourceTeam = src[0x1C],
+                        SourceGroup = src[0x1D],
+                        SourceHealth = BinaryPrimitives.ReadInt16LittleEndian(src[0x18..]),
+                    });
                 }
                 break;
             }

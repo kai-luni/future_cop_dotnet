@@ -136,7 +136,7 @@ public sealed class ModelWaveAnimationTests
     }
 
     /// <summary>
-    /// Todo 348 acceptance gap (i), shipped-scene census over all 15 retail archives. Every 3DAL
+    /// pkg-1229 acceptance gap (i), shipped-scene census over all 15 retail archives. Every 3DAL
     /// wave model is attributed to a producer that can reach the live model walk:
     /// - the shipped weapon id 0x22 (action 5 in every mission) names the wave pair as its
     ///   projectile resource words, record +0x44/+0x50 = the aRSL slots 0/3 of its definition chunk
@@ -218,7 +218,7 @@ public sealed class ModelWaveAnimationTests
     }
 
     /// <summary>
-    /// Todo 348 acceptance gap (i), production-path regression on the todo's own cited models:
+    /// pkg-1229 acceptance gap (i), production-path regression on the todo's own cited models:
     /// the shipped CONFT weapon id 0x22 (action 5, both halves) names Cobj 51/52 as its projectile
     /// resource words (+0x44/+0x50). Firing it through the production entry (TryFireSlot) spawns a
     /// kind-15 projectile whose model is Cobj 51, and the production Render pass walks that model's
@@ -265,7 +265,7 @@ public sealed class ModelWaveAnimationTests
     }
 
     /// <summary>
-    /// Todo 348 acceptance gap (ii): the wave clock is retail's gFrameTime channel - the raw clock
+    /// pkg-1229 acceptance gap (ii): the wave clock is retail's gFrameTime channel - the raw clock
     /// sampled in gStepGameplayFrameTime's wait loop (gStepGameplayFrameTime.c:66-72), which keeps
     /// the full raw diff of a timing hitch; the four-sample smoothing and the 0x3C cap
     /// (:73-95) touch only gFrameDelta, and gStepAnimations hands gFrameTime to func_800135C0
