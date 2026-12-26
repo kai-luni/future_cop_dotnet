@@ -171,6 +171,71 @@ public class EnemyWeaponFireTests
         Assert.Equal((uint)2, slot.Burst26); // the fail tail ran
     }
 
+    // func_8005F6E8:304-307 at the exact boundary. Independently derived pair
+    // (docs/todo/368-enemy-fire-dot-threshold.md): muzzle (0,0,0) -> target
+    // (0x40000,0,0) normalises to aim X 0xFFE0 (sum 0x1000000, table index 0x100,
+    // packed entry 0xFFE9, scale 0xFFE); facing X 0xF24E/0xF24F against that aim
+    // give dots 0xF22F/0xF230 after the FMUL shift. Equality must take the fail
+    // tail; one unit above must fire.
+    [Fact]
+    public void AngleGateHardThresholdRejectsEqualityAtDotF22F()
+    {
+        var env = Env();
+        var self = env.NewOwner();
+        self.FacingX = 0xF24E; self.FacingY = 0; self.FacingZ = 0; // dot = 0xF22F
+        var target = env.NewOwner();
+        target.Mode16 = 3;
+        target.Vec5CX = 0x40000;   // delta (0x40000,0,0) -> normalised aim X 0xFFE0
+        env.OnTraceMapRay = (_, _, _) => 0;
+        env.OnSpawnDirectShot = _ => 1; // must not be reached
+        var slot = new AttackSlot
+        {
+            Definition = Def(type: 3),
+            Flags = 0x800,
+            AmmoGate20 = 3,
+            Playing22 = 1,
+            FrameAcc24 = 0x30,
+            Burst26 = 1,
+        };
+        slot.Target18 = target;
+        slot.Target18Value = target.Id;
+        Assert.Equal(0, EnemyWeaponFire.Fire(slot, self, null, 1, env)); // 0xF22F <= 0xF22F
+        Assert.Equal(0, env.DirectShots.Count);
+        Assert.Equal((short)3, slot.AmmoGate20); // the fail tail never decrements ammo
+        Assert.Equal((uint)2, slot.Burst26);     // 8005F6E8.c:458 burst increment
+    }
+
+    [Fact]
+    public void AngleGateHardThresholdAdmitsOneUnitAboveAtDotF230()
+    {
+        var env = Env();
+        var self = env.NewOwner();
+        self.FacingX = 0xF24F; self.FacingY = 0; self.FacingZ = 0; // dot = 0xF230
+        var target = env.NewOwner();
+        target.Mode16 = 3;
+        target.Vec5CX = 0x40000;
+        env.OnTraceMapRay = (_, _, _) => 0;
+        env.OnSpawnDirectShot = _ => 1;
+        var slot = new AttackSlot
+        {
+            Definition = Def(type: 3),
+            Flags = 0x800,
+            AmmoGate20 = 3,
+            Playing22 = 1,
+            FrameAcc24 = 0x30,
+            Burst26 = 1,
+        };
+        slot.Target18 = target;
+        slot.Target18Value = target.Id;
+        Assert.Equal(1, EnemyWeaponFire.Fire(slot, self, null, 1, env)); // 0xF230 > 0xF22F
+        var a = Assert.Single(env.DirectShots);
+        Assert.Equal(0xFFE0, a.AimX);      // the normalised aim reached the spawn
+        Assert.Equal(0, a.AimY);
+        Assert.Equal(0, a.AimZ);
+        Assert.Equal((short)2, slot.AmmoGate20); // 8005F6E8.c:427-429: ammo decremented
+        Assert.Equal((uint)1, slot.Burst26);     // the fail tail did not run
+    }
+
     [Theory]
     // Band rows must NOT carry 0x800: bit 0x800 routes into the hard dot <= 0xF22F
     // threshold first (8005F6E8.c:304-307), so the band masks are unreachable with it set.
