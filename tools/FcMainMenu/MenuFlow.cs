@@ -1258,7 +1258,13 @@ public sealed class MenuFlow
                 Preview = new WireframeScene(mission, new ViewerOptions(Assembly: true, Textured: true, AutoFire: false));
             else
             {
-                var level = new LevelScene(mission) { EnableCsacSpawner = _enableLevelMovement };
+                // D_8009F338 is one global across the front-end -> module transition in retail
+                // (gGetVoiceVolume.c:26-29 reads it at every gAppendScriptEvent/gQueueScriptEvent),
+                // so carry the accepted option word into the scene here, while the front-end mixer
+                // is still attached: the host stops and detaches it on SceneEntered (Program.cs),
+                // and a mixer-free host keeps the word in this flow's own option storage, which
+                // VolumeWord falls back to.
+                var level = new LevelScene(mission, VolumeWord(3)) { EnableCsacSpawner = _enableLevelMovement };
                 LevelCreated?.Invoke(level);
                 if (_enableLevelMovement) level.EnableMechMovement();
                 if (_enableLevelMovement) level.EnableFiring(FrontEnd.Session);
