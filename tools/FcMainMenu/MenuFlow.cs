@@ -25,6 +25,20 @@ public sealed record MenuPanel(string Heading, IReadOnlyList<string> Entries, in
 
     /// <summary>Retail-positioned text of the panel; hosts draw it with <see cref="TextGlyphRaster"/>.</summary>
     public IReadOnlyList<TextGlyphSprite> TextSprites { get; init; } = Array.Empty<TextGlyphSprite>();
+
+    /// <summary>
+    /// Per-frame prompts queued for this rendered panel (gQueueMenuPrompt, func_80078B34), e.g. the
+    /// alternating prompt pair of gUpdatePasswordScreen.c:183-190. Bounded to the current frame.
+    /// </summary>
+    public IReadOnlyList<(int Id, int Slot)> QueuedPrompts { get; init; } = Array.Empty<(int Id, int Slot)>();
+
+    /// <summary>
+    /// Per-frame text palette updates emitted for this rendered panel (gSetTextPaletteEntry,
+    /// func_800493C0), e.g. entry 0x11 before a pending password status text
+    /// (gUpdatePasswordScreen.c:180-182). Bounded to the current frame.
+    /// </summary>
+    public IReadOnlyList<(int Index, int Blue, int Green, int Red)> TextPaletteEntrySets { get; init; } =
+        Array.Empty<(int Index, int Blue, int Green, int Red)>();
 }
 
 /// <summary>Supplies the live panel and its retail backdrop to the launcher draw call.</summary>
@@ -410,14 +424,42 @@ public sealed class MenuFlow
     /// <summary>D_8009F518: the loaded front-end text table; null keeps gLookupTextString at 0.</summary>
     private FrontEndText? _frontEndText;
 
-    /// <summary>One frame of func_8007F1F8 through func_800788F0 on the registered font banks.</summary>
-    private IReadOnlyList<TextGlyphSprite> PasswordScreenSprites()
+    /// <summary>
+    /// One frame of func_8007F1F8 through func_800788F0 on the registered font banks. Drains only
+    /// the prompt and text-palette events appended by this draw call so repeated host frames keep
+    /// bounded per-frame output without clearing earlier unrelated FrontEnd event history.
+    /// </summary>
+    private (IReadOnlyList<TextGlyphSprite> Sprites,
+        IReadOnlyList<(int Id, int Slot)> Prompts,
+        IReadOnlyList<(int Index, int Blue, int Green, int Red)> PaletteEntrySets) PasswordScreenFrame()
     {
         var text = new AlignedMultilineText(FrontEnd.Panels.Fonts, () => FrontEnd.Panels.PanelSyncValue,
             id => _frontEndText?.Lookup(id) is { } s ? System.Text.Encoding.ASCII.GetBytes(s) : null,
             InGameHud.TextColour);
-        FrontEnd.DrawPasswordScreen(text.Draw);
-        return text.Sprites;
+        int promptStart = FrontEnd.QueuedPrompts.Count;
+        int paletteStart = FrontEnd.TextPaletteEntrySets.Count;
+        (int Id, int Slot)[] prompts;
+        (int Index, int Blue, int Green, int Red)[] paletteEntries;
+        try
+        {
+            FrontEnd.DrawPasswordScreen(text.Draw);
+        }
+        finally
+        {
+            prompts = DrainAppended(FrontEnd.QueuedPrompts, promptStart);
+            paletteEntries = DrainAppended(FrontEnd.TextPaletteEntrySets, paletteStart);
+        }
+        return (text.Sprites, prompts, paletteEntries);
+    }
+
+    private static T[] DrainAppended<T>(List<T> list, int start)
+    {
+        int count = list.Count - start;
+        if (count <= 0) return Array.Empty<T>();
+        var items = new T[count];
+        list.CopyTo(start, items, 0, count);
+        list.RemoveRange(start, count);
+        return items;
     }
 
     /// <summary>FC_MENU_SCENE value: "wireframe" (any case) keeps the old preview, anything else is the level.</summary>
@@ -1390,10 +1432,15 @@ public sealed class MenuFlow
                     "ARROWS: SELECT / CHANGE   ESC: BACK");
             }
             case MenuScreen.Password:
+            {
+                var (sprites, prompts, paletteEntries) = PasswordScreenFrame();
                 return new MenuPanel("", Array.Empty<string>(), -1, "ENTRY NOT IMPLEMENTED   ESC: BACK")
                 {
-                    TextSprites = PasswordScreenSprites(),
+                    TextSprites = sprites,
+                    QueuedPrompts = prompts,
+                    TextPaletteEntrySets = paletteEntries,
                 };
+            }
             case MenuScreen.Loadout:
             {
                 var entries = new List<string>();
