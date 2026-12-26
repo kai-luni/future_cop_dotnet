@@ -8,6 +8,7 @@ mkdir -p "$out/legacy/src/game" "$out/game"
 ln -s "$decomp/src/game/gpu-2d-hud/gDrawInGameHud.c" "$out/legacy/src/game/80047F30.c"
 ln -s "$decomp/src/game/gpu-2d-hud/gEmitTranslucentTileRect.c" "$out/legacy/src/game/8001C214.c"
 DECOMP="$out/legacy" bash "$here/../hud/hud_test.sh"
+python3 "$here/oblique_oracle.py" "$decomp/build/disc/files/SLUS_007.39" >&2
 python3 "$here/prepare.py" "$decomp" "$out"
 cp "$here/../hud/types.h" "$out/game/types.h"
 "${CC:-gcc}" -std=gnu99 -O0 -fwrapv -I"$out" "$here/radar.c" "$out"/*.c -o "$out/radar"
