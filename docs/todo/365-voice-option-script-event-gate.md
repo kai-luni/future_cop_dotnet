@@ -63,6 +63,12 @@ red without the LevelScene seam.
 
 ## Status
 
+Scope bound (docs-only correction on top of `baeaea1`): the evidence below records a bounded first
+hub-to-level increment - the accepted voice word carried from the hub audio panel into the first
+level creation and its script-event gate. It is not full TODO closure: the Open items below remain
+open, the TODO 365 implementation attempt budget is exhausted and is not reset by this correction,
+and no lifecycle redesign is authorized or claimed.
+
 Implemented on `task/1230-365b` at base `a60306c8a5c43f711ebc0d06824f067423be44b2`:
 
 - `src/FutureCop.View/LevelScene.cs`: `private const int ScriptVoiceVolume = 0x40` is replaced by a
@@ -115,11 +121,70 @@ Acceptance evidence:
 
 Open:
 
-- Kai's gameplay/listening comparison (the same trigger with voice off and on) remains open and is not
-  claimed here; no portrait image is expected from this audio-only stream.
-- The desktop MenuAudio pw-play process is not exercised by the tests; the mixer-side disposal
-  (StopAll + FrontEndMixer detach on SceneEntered) is mirrored at the MenuFlow seam.
-- Pre-existing storage contract, unchanged by this task: a mixer-backed option change is not mirrored
-  into MenuFlow's mixer-free fallback words, so the PA round-reload path (FinishResults -> StartScene,
-  which runs with FrontEndMixer already null) reads the fallback word rather than the last mixer word.
-  Outside this TODO's acceptance; flagged for the menu owner.
+1. Real `MenuAudio.Dispose`/`pw-play` remains unexercised; only the mixer side is mirrored. The desktop
+   host starts pw-play in `MenuAudio.TryStart` (`tools/FcMainMenu/Program.cs:299-302`) and
+   `MenuAudio.Dispose` runs `sfxMixer?.StopAll()` before killing the process
+   (`tools/FcMainMenu/Program.cs:366-374`); the tests mirror `frontEndMixer.StopAll()`
+   (`tests/FutureCop.Assets.Tests/VoiceOptionScriptEventGateTests.cs:83`) and the FrontEndMixer detach
+   on SceneEntered (`tools/FcMainMenu/Program.cs:84-87`) at the MenuFlow seam, never the real pw-play
+   process. Kai's gameplay/listening comparison (the same trigger with voice off and on) remains open
+   and is not claimed here; no portrait image is expected from this audio-only stream.
+2. The mixer-backed first muted round now loads at voice 0, but the PA round-reload discontinuity is
+   newly observable. `FinishResults` -> `StartScene` (`tools/FcMainMenu/MenuFlow.cs:1188-1211,1251-1267`)
+   runs with `FrontEndMixer` already null (detached on SceneEntered, `Program.cs:84-87`), so
+   `VolumeWord(3)` (`MenuFlow.cs:313-318`) reads the unchanged fallback storage `_voiceVolumeWord`
+   (`MenuFlow.cs:305,316`; `SetVolumeWord` at `MenuFlow.cs:320-336` writes the attached mixer, not the
+   fallback) and `new LevelScene(mission, VolumeWord(3))` (`MenuFlow.cs:1267`) loads the next round at
+   the 0x40 boot default. Original `gFinishScreenModule.c:115-121` (state_9 selects the reload) and the
+   `gGameMain.c` module loop (`for(;;)` at :246 rerunning `gRunScreenModule(gFrontEndModuleName, 0)` at
+   :263) do not reinitialize sound - `gInitSoundState` is reached only from boot
+   `gInitCvkStreamSubsystem.c:110`. The wrong reload gate value already existed at base `a60306c`; the
+   candidate changes an already-wrong path, and the mixer-backed fallback-storage defect predates 365.
+   The reviewer scratch probe (deleg_43439857) passed 1/0 and restored the probed file byte-identically
+   (SHA-256 `03df382c5db6b03ae15791d60b9d73182ac2f9eca5f033e3416b91b3d54eaead`), but it did NOT fire a
+   specific PA script event after reload - post-reload event behavior is not proven. Pre-existing
+   storage contract, unchanged by this task; outside this TODO's acceptance, flagged for the menu owner.
+3. Desktop `Program.SceneLeft` recreates `MenuAudio`/`SoundMixer` and `InitSoundState` resets the voice
+   word to 0x40; this host behavior predates 365 and differs from retail. `SceneLeft` reruns
+   `MenuAudio.TryStart` (`tools/FcMainMenu/Program.cs:97-102`), which constructs
+   `new SoundMixer(bank, MenuMusic.SampleRate)` (`Program.cs:292`); the `SoundMixer` constructor runs
+   `InitSoundState()` (`src/FutureCop.Audio/SoundMixer.cs:405-412`), which resets the voice word via
+   `SetVoiceVolume(0x40)` (`SoundMixer.cs:386-397`, :393). `Program.cs` and `SoundMixer.cs` are
+   unchanged by `873eaed`/`baeaea1`. Retail differs: `gInitSoundState` (`gInitSoundState.c:44-53`,
+   voice 0x40 at :50) is boot initialization reached from `gInitCvkStreamSubsystem.c:110`, not a module
+   return, and the original reload path (`gFinishScreenModule.c:115-121` -> `gGameMain.c:246-263`) does
+   not re-run it.
+4. `LevelScene.ScriptVoiceVolume` is a load-time snapshot, while retail reads a live global. The port
+   binds the ring probe to the carried word fixed at construction
+   (`src/FutureCop.View/LevelScene.cs:1169-1171`, property :2315, constructor parameter :5036-5038),
+   while retail `gGetVoiceVolume` reads `D_8009F338` live at every producer call
+   (`gGetVoiceVolume.c:26-29`) and the in-scene options panel can change it:
+   `gDrawOptionsSubPanel.c:268-270` (`gSetVoiceVolume(gGetVoiceVolume() + delta)`) reached from
+   `gRunSoloSessionFrame.c:186-187` -> `gRunMapScreenOnScratch` -> `gUpdateMapScreenView.c:249-251`.
+   No reachable port in-scene `SetVoiceVolume` caller was found (port callers are the front-end
+   `MenuFlow.cs:331` and tests only). Recorded as a limitation for future in-scene options, not a
+   demonstrated new regression.
+5. The mixer-free zone tests still attach a level `SoundMixer` to observe the stream start:
+   `EnterZone377` creates `var mixer = new SoundMixer(); level.SfxMixer = mixer;`
+   (`tests/FutureCop.Assets.Tests/VoiceOptionScriptEventGateTests.cs:140-141`), used by the mixer-free
+   runs as well (`MixerFreeVoiceZero_MutesShippedZone377ScriptEvent` :258,
+   `MixerFreeVoiceOne_StartsShippedZone377Stream` :284). They prove front-end mixer-free option
+   storage, not a completely audio-device-free level.
+
+## Review
+
+- `deleg_261b1a39` (read-only safe-partial review at `baeaea1`): verdict **SAFE_BOUNDED_PARTIAL** - no
+  blocking divergence found in the bounded first hub-to-level path; hub handoff/disposal acceptance
+  classified PARTIAL, with real `MenuAudio.Dispose`/`pw-play` UNEXERCISED and Kai listening OPEN
+  explicitly retained.
+- `deleg_43439857` (bounded follow-up on the same candidate): classified the PA round-reload lifecycle
+  as **PRE_EXISTING_NOT_A_365_REGRESSION**, with the qualification that the candidate newly makes the
+  first mixer-backed muted round obey mute and then reloads at 0x40 (the wrong reload gate value
+  already existed at base `a60306c`; the fallback-storage defect predates 365) - recorded under Open
+  item 2. Its scratch probe passed 1/0 and restored the probed file byte-identically but did not fire
+  a specific PA script event after reload; the remaining lifecycle observations are recorded under
+  Open items 3-5.
+- Both reviews are explicitly **NON-INDEPENDENT ROUTE / AUTHOR-FREE CODEX REVIEW**: the reviewers
+  authored none of `873eaed`/`baeaea1`, but this is not the configured independent FCPR review and
+  confers no merge permission or independent approval. The authorized AGY route `deleg_6ef64518`
+  produced no verdict (individual quota reached).
