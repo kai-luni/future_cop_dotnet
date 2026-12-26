@@ -19,3 +19,49 @@ Carry the accepted voice word through level creation and bind the scene's existi
 - Run `leaf_century_c_test.sh`, `leaf_century_d_test.sh` and `leaf_ui_r4_test.sh`. Use the real hub audio controls and accepted exit, then load M2C through the Crime War route (`CrimeWarEntryTests.cs:115-130`). Verify the selected word survives front-end mixer disposal. Repeat with the menu's mixer-free option storage.
 - In fresh scenes at volume 0 and 1, move the live player into zone 377 and advance the normal frame. Prove the zone fired in both runs. At zero, no event 39, request or stream start; at one, exactly one event 39 and the normal stream request. Observe the event callback and request state, not just the drained ring count. Retain the muted opcode-13 busy-ring no-latch/no-stop control. Do not replace the scene's probe or inject an event.
 - Reverting the binding to `0x40` must fail the mute case; restore byte-for-byte and rebuild green. Kai can compare the same trigger with voice off and on; no portrait image is expected from this audio-only stream.
+
+## Attempt 1 findings (blocked on LevelScene.cs ownership)
+
+Attempt 1 (branch `task/1230-364-365`, base `c3804359649309bfbf7005b15a18ded4a6fb616d`) verified
+the C evidence and the retail bytes but made **no production or test change**: the required seam
+lies entirely inside `src/FutureCop.View/LevelScene.cs`, which the pkg-1230 coordination assigns
+to the active TODOs 357-358 worker ("do not edit LevelScene.cs; report BLOCKED with the exact
+needed change"). The exact needed change is recorded below so the owner or a later attempt can
+apply it without re-derivation.
+
+### C evidence verified (reference `b0b3084dbdc67f316ce746b6da90429d120397e7`, read-only)
+
+- `gGetVoiceVolume.c:26-29` returns `gVoiceVolumeBase` (D_8009F338); `gAppendScriptEvent.c:50-62`
+  and `gQueueScriptEvent.c:58-85` both gate on screen < 5 and nonzero voice before any ring write,
+  latch or stop, exactly as the port's `ScriptEventRing.Append`/`Queue` guards model.
+- Leaf suites run with `OUT` redirected outside the reference tree: `leaf_century_c_test.sh` 27
+  functions / 55 checks PASS (incl. `func_800452C8` reading back `0x55` then zero,
+  `leaf_century_c_harness.c:138-143`), `leaf_century_d_test.sh` 18 / 111 PASS (incl.
+  `func_800298EC` `gAppendScriptEvent`), `leaf_ui_r4_test.sh` 5 / 163 PASS (incl. `func_80029974`
+  `gQueueScriptEvent` with the muted `SILENT_VOICE` busy-ring cases, `leaf_ui_r4_harness.c:448-462`).
+- Retail `CW/M2C.MIS` re-measured: 5,627,904 bytes; file offset `0x336` holds `A7 0C 00` (push 39,
+  append, return) for zone 377's RPNS offset `0x2CE`; the RVWS header at `0x342000` names
+  `1_05_11.stream`.
+
+### Exact needed change (not applied)
+
+1. `src/FutureCop.View/LevelScene.cs:2306` - replace `private const int ScriptVoiceVolume = 0x40;`
+   with a carried word (constructor parameter or settable property) that defaults to `0x40` when no
+   settings were supplied.
+2. `src/FutureCop.View/LevelScene.cs:1167-1169` - bind the `ScriptEventRing` voice provider to that
+   carried word instead of the constant.
+3. `tools/FcMainMenu/MenuFlow.cs:1219` - pass the accepted voice word (`VolumeWord(3)`, which
+   already survives front-end mixer disposal through `_voiceVolumeWord`/`FrontEndMixer` and the
+   mixer-free option storage) into the `new LevelScene(mission)` creation.
+
+No ring policy, save format, mixer scaling or TODO 167 playback change is needed; the guards at
+`src/FutureCop.Game/ScriptEventRing.cs:158,179` already implement the C behavior and only wait for
+a non-constant voice word. The acceptance tests (fresh scenes at volume 0 and 1 through the Crime
+War M2C route, zone 377, event-39/request observation, muted opcode-13 busy-ring control, and the
+`0x40`-constant mutation proof) are specified above but were not implemented, because they would be
+red without the LevelScene seam.
+
+## Status
+
+Blocked at base `c3804359649309bfbf7005b15a18ded4a6fb616d` on the LevelScene.cs ownership
+boundary; C evidence and retail bytes verified as listed above.

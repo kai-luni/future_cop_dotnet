@@ -1619,6 +1619,12 @@ public sealed class MenuFlow
     /// <summary>D_800AAC50 + port * 56: the button mapping one port's pad word is built with.</summary>
     public PadMapping ControllerMapping(int port) => _controllerMapping[port];
 
+    /// <summary>
+    /// D_8009F7C0[port]: the mapped pad word func_80057864 refreshed for one port on the last
+    /// advanced frame, before func_800576A8 translates it.
+    /// </summary>
+    public uint MappedPadWord(int port) => _padWords[port];
+
     /// <summary>Advances the running scene by elapsed seconds.</summary>
     public void Advance(double seconds) => Advance(seconds, PadButtons.None, AnalogPad.Digital);
 
@@ -1681,8 +1687,12 @@ public sealed class MenuFlow
         // what the host polls with; boot preset 0 is PadMapping.Default.
         var pad2 = externalPad2 ?? AnalogPad.Digital;
         bool twoPlayers = Level.SecondPlayer is not null;
+        // gUpdateMappedPadWords.c:32-33 refreshes both ports whatever the player count, so the second
+        // supplied button set is retained in solo too: gTranslatePadButtons.c:101-112 merges its three
+        // weapon bits (Square/Cross/Circle) into the one-player translate. Discarding the port-1 word
+        // in solo dropped every second-pad action before the translator could merge it.
         MechInput.RefreshPadWords(_padWords, buttons, _controllerMapping[0],
-            twoPlayers ? HeldPadButtons2() | externalButtons2 : PadButtons.None, _controllerMapping[1]);
+            HeldPadButtons2() | externalButtons2, _controllerMapping[1]);
         int players = twoPlayers ? 2 : 1;
         uint flags = MechInput.TranslatePadButtons(_padWords[0], players, _padWords[1]);
         // gWeaponSlotInput reads the translated word, not the raw buttons: pass the same one the
