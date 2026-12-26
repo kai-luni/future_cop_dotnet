@@ -1,4 +1,4 @@
-Status: PARTIAL — pkg 1230 attempt 2 delivered the FrontEnd production Password path (ten-letter entry, cursor, prompts, status text, sounds, commit and `gApplyPasswordUnlocks` in `PrecinctAssaultFrontEnd.cs` with `PasswordEntryScreenTests.cs`), verified against the reference binary and C and proved by four targeted mutations; the MenuFlow host dispatch residual (file owned by another assignment), the profile-detail caller (blocked on TODO 340) and Kai's desktop/TV checks stay open.
+Status: PARTIAL — pkg 1230 attempt 2 delivered the FrontEnd Password logic (ten-letter entry, cursor, prompts, status text, sounds, commit and `gApplyPasswordUnlocks` in `PrecinctAssaultFrontEnd.cs` with `PasswordEntryScreenTests.cs`, plus worker-reported QEMU and mutation checks); the bounded expert correction slice (`70fabdf`) bounded per-frame prompt/palette drain at the `MenuFlow` password render seam and corrected the false suite baseline docs. Direct `PrecinctAssaultFrontEnd` methods are not the real playable `MenuFlow` host path; real `MenuFlow` password input/render/audio wiring, the profile-detail caller (blocked on TODO 340), asset-free CI, and Kai's desktop/TV checks stay open.
 
 ## Problem
 
@@ -70,11 +70,14 @@ ten-letter Password screen, not the eight-cell name grid and not `ProfileCardAda
 - The delivered decoder/packer are unchanged (no diff to `CodeDisplayDecoder.cs` /
   `ProgressPasswordPacker.cs`) and their tests stay green.
 - Production reach: `CodeDisplayProductionCallerTests` censuses `ApplyPasswordUnlocks(` and
-  `HandlePasswordScreenInput(` to `PrecinctAssaultFrontEnd.cs` only. Host residual: 
-  `tools/FcMainMenu/MenuFlow.cs:668` still prints "Not implemented: password entry"; that file is
-  owned by another assignment and was not edited, so no host dispatches the input states yet. The
-  profile-detail caller stays blocked on TODO 340's card transfer.
-- Mutation proofs (forced `--no-incremental` rebuilds; baseline `PrecinctAssaultFrontEnd.cs` sha256
+  `HandlePasswordScreenInput(` to `PrecinctAssaultFrontEnd.cs` only. Direct
+  `PrecinctAssaultFrontEnd` methods are not the real playable `MenuFlow` host path:
+  `tools/FcMainMenu/MenuFlow.cs` still prints `"Not implemented: password entry"` on accept and does
+  not wire password input dispatch, letter-row/highlight/prompt/status host rendering, password SE
+  playback or `GameClock` updates. The profile-detail caller stays blocked on TODO 340's card
+  transfer.
+- Worker-reported mutation proofs (not Nova-reproduced; forced `--no-incremental` rebuilds; baseline
+  `PrecinctAssaultFrontEnd.cs` sha256
   `eed2e6b8027c0fca2bada1dce7bebb0873f5a2f0a01c453f8b5aaad0d23a0f3b`): (A) letter wrap 0x1A to 0x1B
   (sha256 `018f5b8cbe5b8b12cf8a216242f2d14cdf3ec7b5bdde3fac8f76a2b10ec3b96c`) RED 1 failed /
   15 passed (`EditStatesStepLettersAndCursorWithRetailWraps`); (B) cursor wrap 10 to 11 (sha256
@@ -88,12 +91,52 @@ ten-letter Password screen, not the eight-cell name grid and not `ProfileCardAda
   reverted to the byte-identical baseline (final sha256 `eed2e6b8…0f3b` matches) and the forced
   rebuild turned the focused set GREEN (61 passed, 0 failed, 0 skipped over
   PasswordEntryScreenTests|ProfileCardAdapterTests|CodeDisplay*|NameEntrySessionTests).
-- Original QEMU at `b0b3084`: `leaf_gameplay` 15/15 functions, 565 checks, exit 0 (including
-  `func_8007EA78` 59 checks); `leaf_hw_free_a` 25/25, 374 checks, exit 0 (including `func_8007E7A8`
-  14 checks); `leaf_queue_r8` 21/21, 425 checks, exit 0; `leaf_res_r4` 5/5, 158 checks, exit 0.
-  Full managed suites with this delivery's tree: Assets 6406 passed / 9 failed / 0 skipped (the 9
-  backdrop/portrait failures reproduce identically at base `17a5de3` with this work stashed —
-  pre-existing, unrelated); Gpu 179 passed / 0 failed / 0 skipped. Focused retail baseline:
-  61 passed, 0 failed, 0 skipped.
-- Open: the MenuFlow host dispatch (owned by another assignment), the profile-detail/card-transfer
-  reach (TODO 340), and Kai's desktop/TV visual and gameplay checks — not claimed here.
+- Worker-reported original QEMU at `b0b3084` (not Nova-reproduced): `leaf_gameplay` 15/15 functions,
+  565 checks, exit 0 (including `func_8007EA78` 59 checks); `leaf_hw_free_a` 25/25, 374 checks,
+  exit 0 (including `func_8007E7A8` 14 checks); `leaf_queue_r8` 21/21, 425 checks, exit 0;
+  `leaf_res_r4` 5/5, 158 checks, exit 0.
+- Suite verification (Nova independently observed serial forced-build Retail runs, replacing the
+  earlier erroneous worker nine-failure baseline claim):
+  - Base `17a5de38b98870f7274b8485625debe481a47fff`: Assets 6399 passed / 0 failed / 0 skipped,
+    GPU 179 passed / 0 failed / 0 skipped; all build and test exits 0
+    (`/home/kai-luni/.hermes/cache/scratch/pkg-next/full-17a5de3-baseline.log`).
+  - Delivery `ef03403b5b021911c410d52db52b7d8d83bb09d9`: Assets 6415 passed / 0 failed / 0 skipped,
+    GPU 179 passed / 0 failed / 0 skipped, focused 61 passed / 0 failed / 0 skipped; all build and
+    test exits 0 (`/home/kai-luni/.hermes/cache/scratch/pkg-next/full-ef03403-delivery.log`).
+
+## Expert correction increment (bounded partial; `task/1230-360-expert-fix`, commit `70fabdf`)
+
+- Per-frame render accumulation fix: `tools/FcMainMenu/MenuFlow.cs` (`MenuPanel.QueuedPrompts`,
+  `MenuPanel.TextPaletteEntrySets`, `PasswordScreenFrame`, `DrainAppended`) now drains only the
+  prompt and text-palette entries appended by each `FrontEnd.DrawPasswordScreen(text.Draw)` frame
+  call into that frame's `MenuPanel`. `PrecinctAssaultFrontEnd.DrawPasswordScreen` itself is
+  unchanged, preserving direct-call event-history semantics (`PasswordEntryScreenTests` lines
+  424-456) and leaving unrelated producers (`PrecinctAssaultParityTests` / `HandleProfileListItem(0)`)
+  intact.
+- Regression and mutation proofs (`tests/FutureCop.Assets.Tests/CodeDisplayScreenProductionTests.cs`,
+  `RepeatedPasswordPanelRenderStaysBoundedWithoutClearingPriorEventHistory`, driving the real
+  `MenuFlow.Panel` password render seam repeatedly across clock phases and status transitions with
+  prior `LevelSelect` prompts and a sentinel palette entry):
+  - RED at unmodified `ef03403` (`tools/FcMainMenu/MenuFlow.cs` sha256
+    `2c1565091d3767ef6273e418ab21dd2abe5f518d84c858d9c8c38e8ab8f786cb`): 1 failed / 0 passed, exit 1
+    (leaked `(0x3AA2, 0), (0x10CC, 1)` onto `FrontEnd.QueuedPrompts`).
+  - Fixed `tools/FcMainMenu/MenuFlow.cs` sha256
+    `93b6e0fb25cd1c6a035418705ca3a6b094003611f8dd06219669df9d14934603`.
+  - Targeted mutation A (omit `list.RemoveRange(start, count)` in `DrainAppended`; sha256
+    `f7b0799a5ef045f7fc52df2e7567439a000de7715ee5b5bf6a7d57777669261f`, forced `--no-incremental`
+    rebuild): RED 1 failed / 61 passed / 0 skipped, exit 1.
+  - Targeted mutation B (replace `list.RemoveRange(start, count)` with `list.Clear()`; sha256
+    `9ed78dda6bb5d6ef6c96c439d40941f28dff5168c86822922e3078bec200862f`, forced `--no-incremental`
+    rebuild): RED 1 failed / 61 passed / 0 skipped, exit 1 (wiped prior unrelated `LevelSelect`
+    prompts).
+  - Byte-identical restore to `93b6e0fb25cd1c6a035418705ca3a6b094003611f8dd06219669df9d14934603` +
+    forced `--no-incremental` rebuild: focused GREEN 62 passed / 0 failed / 0 skipped, exit 0;
+    `tools/FcMainMenu/FcMainMenu.csproj` build 0 warnings / 0 errors, exit 0.
+- Full serial Retail suites at `70fabdf3199cfeb93d56da5b932100c67633b903` (forced `--no-incremental`
+  builds before `--no-build` tests, `FC_REQUIRE_RETAIL=1`):
+  - `FutureCop.Assets.Tests`: build exit 0, test exit 0 — 6416 passed / 0 failed / 0 skipped.
+  - `FutureCop.Gpu.Tests`: build exit 0, test exit 0 — 179 passed / 0 failed / 0 skipped.
+- Open (TODO 360 stays PARTIAL): real playable `MenuFlow` password input dispatch, host rendering
+  of the ten-letter row / highlight quad / prompts / status palette entry, password sound playback
+  on the host mixer, `GameClock` advancement on front-end frames, the profile-detail/card-transfer
+  caller (blocked on TODO 340), asset-free CI, and Kai's desktop/TV visual and gameplay checks.

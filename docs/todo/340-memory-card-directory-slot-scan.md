@@ -1,4 +1,4 @@
-Status: OPEN — pkg 1227 delivered (ProfileCardAdapter.cs memory-card directory slot lookup with 114 lines of tests; task/1227-340b b1e540f, merge c8085fd); pkg 1230 attempt 2 verified the adapter parity against the reference C and proved it by mutation, but the production-reach acceptance stays open (no production `IProfileCardDevice` implementation/caller exists and the hub Save row is unimplemented); the Acceptance items not named above stay open.
+Status: OPEN / BLOCKED — pkg 1227 delivered (ProfileCardAdapter.cs memory-card directory slot lookup with 114 lines of tests; task/1227-340b b1e540f, merge c8085fd); pkg 1230 attempt 2 verified adapter parity against the reference C (worker-reported QEMU and mutation checks), but production reach stays BLOCKED (no production `IProfileCardDevice` implementation/caller exists, the hub Save row is unimplemented, and no card/profile backend or writer was fabricated); the Acceptance items not named above stay open.
 
 ## Status (pkg 1227)
 
@@ -63,17 +63,30 @@ adapter itself, and the hub Save row is unimplemented. No card backend or profil
 fabricated; the smallest remaining seam is a production `IProfileCardDevice` plus the save/profile
 flow of TODO 322.
 
-Mutation proof (forced `--no-incremental` rebuilds): baseline `ProfileCardAdapter.cs` sha256
-`326b253babfe4f68eee03b3cb35318f4aaa7267fb5dbbf48ce90cd258cde38f7`; mutating the lookup arm
-`_state[i] == 1` to `_state[i] == 0` (sha256 `f5a439a8a6136b9caf63a2025103863a3826fe824c5b345664abef7d6fedf143`)
-turned `ProfileCardAdapterTests` RED (4 failed, 1 passed — the encoder test does not use the lookup);
-restoring byte-identically (sha256 back to `326b253b…38f7`) and force-rebuilding turned it GREEN
-(5 passed, 0 failed, 0 skipped).
+Worker-reported mutation proof (not Nova-reproduced; forced `--no-incremental` rebuilds): baseline
+`ProfileCardAdapter.cs` sha256 `326b253babfe4f68eee03b3cb35318f4aaa7267fb5dbbf48ce90cd258cde38f7`;
+mutating the lookup arm `_state[i] == 1` to `_state[i] == 0` (sha256
+`f5a439a8a6136b9caf63a2025103863a3826fe824c5b345664abef7d6fedf143`) turned `ProfileCardAdapterTests`
+RED (4 failed, 1 passed — the encoder test does not use the lookup); restoring byte-identically
+(sha256 back to `326b253b…38f7`) and force-rebuilding turned it GREEN (5 passed, 0 failed, 0
+skipped).
 
-Original QEMU at `b0b3084`: `leaf_queue_r8` 21/21 functions, 425 checks, exit 0 (including
-`func_80020C90` 18 checks and `func_800822CC` 10); `leaf_res_r4` 5/5, 158 checks, exit 0;
-`leaf_hw_free_a` 25/25, 374 checks, exit 0. Full managed suites with this delivery's tree:
-Assets 6406 passed / 9 failed / 0 skipped (the 9 failures — FrontEndBackdropPictureTests,
-FrontEndBackdropPanelMappingTests, PortraitPanelTests, PanelBackdropPresentationTests — reproduce
-identically at base `17a5de3` with this work stashed, so they are pre-existing and unrelated);
-Gpu 179 passed / 0 failed / 0 skipped. Kai's save/load gameplay check remains open.
+Worker-reported original QEMU at `b0b3084` (not Nova-reproduced): `leaf_queue_r8` 21/21 functions,
+425 checks, exit 0 (including `func_80020C90` 18 checks and `func_800822CC` 10); `leaf_res_r4` 5/5,
+158 checks, exit 0; `leaf_hw_free_a` 25/25, 374 checks, exit 0.
+
+Suite verification (Nova independently observed serial forced-build Retail runs, replacing the
+earlier erroneous worker nine-failure baseline claim):
+- Base `17a5de38b98870f7274b8485625debe481a47fff`: Assets 6399 passed / 0 failed / 0 skipped,
+  GPU 179 passed / 0 failed / 0 skipped; all build and test exits 0
+  (`/home/kai-luni/.hermes/cache/scratch/pkg-next/full-17a5de3-baseline.log`).
+- Delivery `ef03403b5b021911c410d52db52b7d8d83bb09d9`: Assets 6415 passed / 0 failed / 0 skipped,
+  GPU 179 passed / 0 failed / 0 skipped, focused 61 passed / 0 failed / 0 skipped; all build and
+  test exits 0 (`/home/kai-luni/.hermes/cache/scratch/pkg-next/full-ef03403-delivery.log`).
+
+Bounded expert correction increment (`70fabdf3199cfeb93d56da5b932100c67633b903` on
+`task/1230-360-expert-fix`; TODO 340 remains OPEN/BLOCKED with no `ProfileCardAdapter.cs` or
+card-backend changes): serial forced-build Retail Assets 6416 passed / 0 failed / 0 skipped, GPU
+179 passed / 0 failed / 0 skipped, focused 62 passed / 0 failed / 0 skipped, all exits 0.
+Asset-free CI, production `IProfileCardDevice`/save-flow reach, and Kai's save/load gameplay check
+remain open.
