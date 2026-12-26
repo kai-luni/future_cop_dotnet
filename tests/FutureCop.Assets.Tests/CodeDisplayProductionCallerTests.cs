@@ -9,9 +9,11 @@ namespace FutureCop.Assets.Tests;
 /// command-0 draw of gUpdatePasswordScreen (func_8007F1F8, gUpdatePasswordScreen.c:193), ported and
 /// reached from the hub's Password row, and gDrawProfileDetailScreen (func_80080038, st944 gate,
 /// gDrawProfileDetailScreen.c:378), which needs the unported card transfer. The ten packed bytes at
-/// D_800A3938 have one writer, gPackInputRecord through gPackCurrentProgressPassword;
-/// gApplyPasswordUnlocks (func_8007EA78) encodes into a local buffer and is not ported. The pixels and
-/// producer values are covered by CodeDisplayScreenProductionTests.
+/// D_800A3938 have one writer, gPackInputRecord through gPackCurrentProgressPassword.
+/// gApplyPasswordUnlocks (func_8007EA78) is ported as PrecinctAssaultFrontEnd.ApplyPasswordUnlocks and
+/// reached from the commit state of HandlePasswordScreenInput; its profile-detail caller stays blocked
+/// on TODO 340. The pixels and producer values are covered by CodeDisplayScreenProductionTests, the
+/// entry and commit by PasswordEntryScreenTests.
 /// </summary>
 public sealed class CodeDisplayProductionCallerTests
 {
@@ -95,7 +97,8 @@ public sealed class CodeDisplayProductionCallerTests
     }
 
     // Source census across every .cs file of src and tools: one decoder caller, one packer caller, one
-    // screen caller and the two hosts that rasterise the sprites. The commit stays unported.
+    // screen caller and the two hosts that rasterise the sprites. The commit is ported in the front
+    /// end only; no host dispatches it yet (tools/FcMainMenu/MenuFlow.cs is owned by another assignment).
     [Fact]
     public void ProductionCodeCallsTheCodeDisplayDecoderThroughThePasswordScreen()
     {
@@ -106,6 +109,7 @@ public sealed class CodeDisplayProductionCallerTests
         Assert.Equal(new[] { frontEnd, "tools/FcMainMenu/MenuFlow.cs" }, ProductionFilesContaining("DrawPasswordScreen("));
         Assert.Equal(new[] { "tools/FcMainMenu.Tizen/BitmapPanel.cs", "tools/FcMainMenu/X11PanelLayout.cs" },
             ProductionFilesContaining("TextGlyphRaster.Draw("));
-        Assert.Empty(ProductionFilesContaining("ApplyPasswordUnlocks("));
+        Assert.Equal(new[] { frontEnd }, ProductionFilesContaining("ApplyPasswordUnlocks("));
+        Assert.Equal(new[] { frontEnd }, ProductionFilesContaining("HandlePasswordScreenInput("));
     }
 }

@@ -302,7 +302,12 @@ public sealed class CodeDisplayScreenProductionTests
         Assert.True(drawPanel >= 0 && call > drawPanel && call < source.IndexOf("public void DrawScene(", StringComparison.Ordinal));
     }
 
-    /// <summary>Controls for the unported entry: accept and the direction keys change nothing.</summary>
+    /// <summary>
+    /// Host residual of TODO 360: the FrontEnd entry is ported (PasswordEntryScreenTests), but
+    /// tools/FcMainMenu/MenuFlow.cs - owned by another assignment - still prints
+    /// "Not implemented: password entry" instead of dispatching the input states, so accept and the
+    /// direction keys change nothing on this host path and back returns to the Password row.
+    /// </summary>
     [RetailFact]
     public void EntryKeysNeitherCommitNorEditAndBackReturnsToThePasswordRow()
     {
@@ -329,10 +334,11 @@ public sealed class CodeDisplayScreenProductionTests
 
     /// <summary>
     /// The lifecycle of D_8009F3C1 in the executable: image value 0, and two stores in the whole text,
-    /// inside the password commit and the card profile load. The other flag inputs start at 0 as well.
+    /// inside the password commit (now ported as ApplyPasswordUnlocks) and the card profile load
+    /// (still unported with TODO 340). The other flag inputs start at 0 as well.
     /// </summary>
     [RetailFact]
-    public void PlayerWrapLimitIsTheImageByteWithTwoUnportedWriters()
+    public void PlayerWrapLimitIsTheImageByteWithTwoImageWriters()
     {
         byte[] exe = File.ReadAllBytes(Environment.GetEnvironmentVariable("FUTURECOP_SLUS")
             ?? Path.Combine(LevelTerrainTests.FindDisc()!, "SLUS_007.39"));
@@ -350,5 +356,63 @@ public sealed class CodeDisplayScreenProductionTests
             if ((BinaryPrimitives.ReadUInt32LittleEndian(exe.AsSpan(o)) & 0xFFE0FFFFu) == 0xA38001ADu)
                 stores.Add((uint)(o - 0x800) + 0x80010000u);
         Assert.Equal(new[] { 0x8007EE44u, 0x800819C0u }, stores);
+    }
+
+    /// <summary>
+    /// Repeated rendering through the real MenuFlow password seam (MenuFlow.Panel ->
+    /// PasswordScreenFrame -> FrontEnd.DrawPasswordScreen) must produce bounded per-frame prompt
+    /// pairs and palette updates without growing FrontEnd.QueuedPrompts or
+    /// FrontEnd.TextPaletteEntrySets and without clearing prior unrelated FrontEnd event history
+    /// (gUpdatePasswordScreen.c:180-190).
+    /// </summary>
+    [RetailFact]
+    public void RepeatedPasswordPanelRenderStaysBoundedWithoutClearingPriorEventHistory()
+    {
+        var flow = PrecinctPassword(TextWriter.Null);
+        var pa = flow.FrontEnd;
+
+        // Seed unrelated event history through the real LevelSelect producer before password draws,
+        // plus a sentinel palette entry to prove neither shared list is cleared unconditionally.
+        pa.ActiveMenu = PrecinctAssaultMenus.LevelSelect;
+        pa.HandleProfileListItem(0);
+        pa.ActiveMenu = PrecinctAssaultMenus.Password;
+        var priorPrompts = new[] { (0x44C, 0), (0x10CC, 1) };
+        var priorPalette = new[] { (0x10, 1, 2, 3) };
+        pa.TextPaletteEntrySets.Add(priorPalette[0]);
+        Assert.Equal(priorPrompts, pa.QueuedPrompts.ToArray());
+        Assert.Equal(priorPalette, pa.TextPaletteEntrySets.ToArray());
+
+        for (int frame = 0; frame < 5; frame++)
+        {
+            pa.GameClock = 0;
+            pa.PasswordStatusTextId = 0;
+            var panel = PasswordPanel(flow);
+            Assert.Equal(40, panel.TextSprites.Count);
+            Assert.Equal(BootFrame, Hash(DesktopFrame(panel)));
+            Assert.Equal(new[] { (0x3AA2, 0), (0x10CC, 1) }, panel.QueuedPrompts.ToArray());
+            Assert.Empty(panel.TextPaletteEntrySets);
+            Assert.Equal(priorPrompts, pa.QueuedPrompts.ToArray());
+            Assert.Equal(priorPalette, pa.TextPaletteEntrySets.ToArray());
+        }
+
+        for (int frame = 0; frame < 5; frame++)
+        {
+            pa.GameClock = 0x200;
+            pa.PasswordStatusTextId = 0x3AAC;
+            var panel = PasswordPanel(flow);
+            Assert.True(panel.TextSprites.Count > 40);
+            Assert.Equal(new[] { (0x6E5, 0), (0x6E0, 1) }, panel.QueuedPrompts.ToArray());
+            Assert.Equal(new[] { (0x11, 0x1F, 0x0A, 0x0A) }, panel.TextPaletteEntrySets.ToArray());
+            Assert.Equal(priorPrompts, pa.QueuedPrompts.ToArray());
+            Assert.Equal(priorPalette, pa.TextPaletteEntrySets.ToArray());
+        }
+
+        // Clearing the status text drops the per-frame palette update on the next rendered frame.
+        pa.PasswordStatusTextId = 0;
+        var clearedPanel = PasswordPanel(flow);
+        Assert.Equal(new[] { (0x6E5, 0), (0x6E0, 1) }, clearedPanel.QueuedPrompts.ToArray());
+        Assert.Empty(clearedPanel.TextPaletteEntrySets);
+        Assert.Equal(priorPrompts, pa.QueuedPrompts.ToArray());
+        Assert.Equal(priorPalette, pa.TextPaletteEntrySets.ToArray());
     }
 }
