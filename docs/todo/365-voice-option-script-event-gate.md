@@ -96,9 +96,11 @@ Implemented on `task/1230-365b` at base `a60306c8a5c43f711ebc0d06824f067423be44b
 Acceptance evidence:
 
 1. Hub controls + accepted exit + Crime War route at voice 0 and 1, mixer-backed and mixer-free:
-   COMPLETED. The created LevelScene carries exactly the accepted word (asserted on
-   `ScriptVoiceVolume`) after the front-end mixer was stopped and detached; the mixer-free runs carry
-   the fallback-storage word the same way.
+   PARTIAL for the bounded seam. Real hub controls, accepted exit, Crime War route and the carried
+   word are COMPLETED: the created LevelScene carries exactly the accepted word (asserted on
+   `ScriptVoiceVolume`) after the front-end mixer was stopped and detached, and the mixer-free runs
+   carry the fallback-storage word the same way. Real front-end disposal/process lifetime
+   (`MenuAudio.Dispose`/`pw-play`) is PARTIAL/OPEN as detailed in Open item 1.
 2. Zone 377 fired in every run (`zone.LastFire` triggered). At voice 0: no event-39 callback,
    OutStreamId stays -1, ring count/flags/deadline/latch stay 0, no VAGM call gate, no tracked voice,
    no audio bytes - on the firing frame and the next. At voice 1: exactly one event 39, OutStreamId 39,
@@ -161,9 +163,11 @@ Open:
    (`gGetVoiceVolume.c:26-29`) and the in-scene options panel can change it:
    `gDrawOptionsSubPanel.c:268-270` (`gSetVoiceVolume(gGetVoiceVolume() + delta)`) reached from
    `gRunSoloSessionFrame.c:186-187` -> `gRunMapScreenOnScratch` -> `gUpdateMapScreenView.c:249-251`.
-   No reachable port in-scene `SetVoiceVolume` caller was found (port callers are the front-end
-   `MenuFlow.cs:331` and tests only). Recorded as a limitation for future in-scene options, not a
-   demonstrated new regression.
+   Port `SetVoiceVolume` callers are `SoundMixer.InitSoundState`'s own `SetVoiceVolume(0x40)`
+   (`src/FutureCop.Audio/SoundMixer.cs:393`), the front-end audio panel `MenuFlow.cs:331`, and tests.
+   Outside SoundMixer initialization and tests, the only production caller found is the front-end
+   MenuFlow audio panel at `MenuFlow.cs:331`; no reachable in-scene option writer was found.
+   Recorded as a limitation for future in-scene options, not a demonstrated new regression.
 5. The mixer-free zone tests still attach a level `SoundMixer` to observe the stream start:
    `EnterZone377` creates `var mixer = new SoundMixer(); level.SfxMixer = mixer;`
    (`tests/FutureCop.Assets.Tests/VoiceOptionScriptEventGateTests.cs:140-141`), used by the mixer-free
