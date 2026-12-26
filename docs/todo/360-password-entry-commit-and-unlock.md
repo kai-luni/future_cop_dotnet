@@ -1,3 +1,5 @@
+Status: PARTIAL — pkg 1230 attempt 2 delivered the FrontEnd production Password path (ten-letter entry, cursor, prompts, status text, sounds, commit and `gApplyPasswordUnlocks` in `PrecinctAssaultFrontEnd.cs` with `PasswordEntryScreenTests.cs`), verified against the reference binary and C and proved by four targeted mutations; the MenuFlow host dispatch residual (file owned by another assignment), the profile-detail caller (blocked on TODO 340) and Kai's desktop/TV checks stay open.
+
 ## Problem
 
 The port can pack and draw the current progress code, but the password screen has no letter entry, prompts, status text, commit or unlock behaviour. Pressing Enter changes nothing, so the save-code screen is display-only.
@@ -28,3 +30,70 @@ At base `c3804359649309bfbf7005b15a18ded4a6fb616d`, the delegated brief asks for
 Reference checkout `b0b3084dbdc67f316ce746b6da90429d120397e7`: QEMU `leaf_res_r4` 158/158 and `leaf_gameplay` 565/565 (including 59 `func_8007EA78` checks), both exit 0. The latter uses synthetic alphabets and callers; it does not establish managed production reach. Focused retail baseline `ProfileCardAdapterTests|NameEntrySessionTests|CodeDisplayScreenProductionTests`: 33 passed, 0 failed, 0 skipped, exit 0. The current password entry remains display-only.
 
 No implementation or mutation proof was performed; ask the lead to reconcile the brief with the separate retail password and profile-save paths before proceeding. Full retail/asset-free suites and Kai's desktop/TV visual and gameplay checks remain pending for an eventual implementation.
+
+## Attempt 2 evidence (pkg 1230; FrontEnd path delivered, host residual open)
+
+At base `17a5de38b98870f7274b8485625debe481a47fff`, using the actual board contract (the separate
+ten-letter Password screen, not the eight-cell name grid and not `ProfileCardAdapter.Save`):
+
+- Input states pinned from the retail binary, not the decompiled C's label order: `jtbl_800121A4`
+  (asm/us/main.s:2697-2703) maps dispatcher actions 0..5 to arms 0x8007F370 (draw), 0x8007F318
+  (cursor++, wrap 10 to 0, sound 0x47), 0x8007F340 (cursor--, wrap below 0 to 9, sound 0x47),
+  0x8007F250 (commit), 0x8007F28C (letter down, wrap 0 to 0x19, sound 0x46) and 0x8007F2D0 (letter
+  up, wrap 0x1A to 0, sound 0x46); `sltiu $a0, 6` returns immediately for states of 6 and above, and
+  every edit arm clears D_8009F92A while the commit arm does not. Ported as
+  `HandlePasswordScreenInput` + `DrawPasswordScreen`.
+- `gApplyPasswordUnlocks.c` verified line by line against `ApplyPasswordUnlocks`: the alternating
+  (j - i) & 0xF / & 7 decode with stop-on-miss, the nibble field map, the all-ten promotion
+  (n5 = n2 + n1 - 20, n1 = n2 = 10), CLAMPN 8/10, the three modular checksums, the flag-gated session
+  (+0x8C/+0x90/+0x94 inside the f2 gate) and menu-flag writes, the +0x1F/+0x20 mission-record writes
+  over D_8009B72C = 3,7,10,15,6, the PA/CW list setup with max index min(progress, 7) and the unlock
+  refresh order. The commit arm matches the binary: low byte zero sets status 0x3AAC and sound 0x4C,
+  otherwise sound 0x4D and the panel pop.
+- `gInitModeDependentState.c` verified against `InitPasswordMenu`/`SeedPasswordLetters`: armed flag,
+  pack, the alternating table seed over the byte-exact SLUS tables D_8009C1AC "STCFGMBHRJDKLNQP" /
+  D_8009C1BC "EIARUYOL", scalar cursor and status clear, and the 4-way mode byte. The
+  `leaf_hw_free_a_harness.c:1014-1041` vector (synthetic alphabets "ACEGIKMOQSUWYBDF"/"HJLNPRTV",
+  guard byte past the tenth letter) is transferred in `SeedMatchesTheOriginalHarnessVector`.
+- The state-0 draw was verified against the func_8007F1F8 disassembly: status text with palette entry
+  (0x11, 0x1F, 0x0A, 0x0A) at (0xA0, 0x82), the prompt pair on bit 9 of D_8009FA60, heading 0x3A98 /
+  caption 0x3AB6, func_8007F128 code display, and the ten-letter row reading font+8 as the cell width
+  and font+6 as the height (gRegisterFontBank.c maxima of glyph record bytes 2/3), per-glyph advance
+  from the signed byte at glyph offset +8 (gMeasureTextExtent.c), highlight word D_8009F8F8[active
+  player], quad (x, 100+height+2, width, 2, 10, shade+0x80) with shade from D_8009F3F8[(clock>>4)&7],
+  colour 8 vs 0xF and round-toward-zero centring. `DrawQueuesPromptsAndDrawsTheHighlightedLetterRow`
+  drives it over the real CW/FE.MIS font banks.
+- `leaf_gameplay_harness.c:1638-1760` pw1/pw2/pw8 accepted vectors and pw3-pw7 rejected vectors are
+  transferred in `PasswordEntryScreenTests.cs` through the real FrontEnd methods; where the harness
+  stubs the list setup and unlock refresh, the test comments derive the expectations from the real
+  ported callees (gSetupCrimeWarMissionList.c:54-58, gUpdateMainMenuUnlocks.c:48-61) instead.
+- The delivered decoder/packer are unchanged (no diff to `CodeDisplayDecoder.cs` /
+  `ProgressPasswordPacker.cs`) and their tests stay green.
+- Production reach: `CodeDisplayProductionCallerTests` censuses `ApplyPasswordUnlocks(` and
+  `HandlePasswordScreenInput(` to `PrecinctAssaultFrontEnd.cs` only. Host residual: 
+  `tools/FcMainMenu/MenuFlow.cs:668` still prints "Not implemented: password entry"; that file is
+  owned by another assignment and was not edited, so no host dispatches the input states yet. The
+  profile-detail caller stays blocked on TODO 340's card transfer.
+- Mutation proofs (forced `--no-incremental` rebuilds; baseline `PrecinctAssaultFrontEnd.cs` sha256
+  `eed2e6b8027c0fca2bada1dce7bebb0873f5a2f0a01c453f8b5aaad0d23a0f3b`): (A) letter wrap 0x1A to 0x1B
+  (sha256 `018f5b8cbe5b8b12cf8a216242f2d14cdf3ec7b5bdde3fac8f76a2b10ec3b96c`) RED 1 failed /
+  15 passed (`EditStatesStepLettersAndCursorWithRetailWraps`); (B) cursor wrap 10 to 11 (sha256
+  `a18c981e7daaa638013e9756838a2d3932923454befdd34e3d575f73a346eacd`) RED 1/15 (same test); (C)
+  first checksum `return 0` to `return 1` (sha256
+  `4be55a7898644b8f686a6c8ef026c00c2b985568d44b0575d4a4a17681371b30`) RED 2/14
+  (`InvalidCommitSetsStatusAndSoundWithoutSideEffects`, `HarnessRejectedVectorsReturnZeroWithoutSideEffects`
+  pw7) — an invalid code is accepted; (D) commit `return 1` to `return 0` (sha256
+  `71ccfb9e46663e882a8e84d5e381515d5c88a5dd0039e8fb7634e2fa56a6c3ad`) RED 5/11
+  (`ValidCommitRoundTripsThePackedProgressAndPopsThePanel`, HarnessPw1/Pw2/Pw8). Each mutation was
+  reverted to the byte-identical baseline (final sha256 `eed2e6b8…0f3b` matches) and the forced
+  rebuild turned the focused set GREEN (61 passed, 0 failed, 0 skipped over
+  PasswordEntryScreenTests|ProfileCardAdapterTests|CodeDisplay*|NameEntrySessionTests).
+- Original QEMU at `b0b3084`: `leaf_gameplay` 15/15 functions, 565 checks, exit 0 (including
+  `func_8007EA78` 59 checks); `leaf_hw_free_a` 25/25, 374 checks, exit 0 (including `func_8007E7A8`
+  14 checks); `leaf_queue_r8` 21/21, 425 checks, exit 0; `leaf_res_r4` 5/5, 158 checks, exit 0.
+  Full managed suites with this delivery's tree: Assets 6406 passed / 9 failed / 0 skipped (the 9
+  backdrop/portrait failures reproduce identically at base `17a5de3` with this work stashed —
+  pre-existing, unrelated); Gpu 179 passed / 0 failed / 0 skipped. Focused retail baseline:
+  61 passed, 0 failed, 0 skipped.
+- Open: the MenuFlow host dispatch (owned by another assignment), the profile-detail/card-transfer
+  reach (TODO 340), and Kai's desktop/TV visual and gameplay checks — not claimed here.

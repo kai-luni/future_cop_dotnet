@@ -1,4 +1,4 @@
-Status: OPEN — pkg 1227 delivered (ProfileCardAdapter.cs memory-card directory slot lookup with 114 lines of tests; task/1227-340b b1e540f, merge c8085fd); the Acceptance items not named above stay open.
+Status: OPEN — pkg 1227 delivered (ProfileCardAdapter.cs memory-card directory slot lookup with 114 lines of tests; task/1227-340b b1e540f, merge c8085fd); pkg 1230 attempt 2 verified the adapter parity against the reference C and proved it by mutation, but the production-reach acceptance stays open (no production `IProfileCardDevice` implementation/caller exists and the hub Save row is unimplemented); the Acceptance items not named above stay open.
 
 ## Status (pkg 1227)
 
@@ -37,3 +37,43 @@ At base `c3804359649309bfbf7005b15a18ded4a6fb616d`, the requested acceptance nee
 The adapter has no production `IProfileCardDevice` implementation or caller at this base; the hub's Save row is unimplemented. The original save path builds and checksums a full profile image before queueing a transfer (`gSaveSelectedProfileToCard.c:103-175`), so no card writer or profile record was invented. Reference checkout `b0b3084dbdc67f316ce746b6da90429d120397e7`: QEMU `leaf_res_r4` 158/158, `leaf_queue_r8` 425/425 (including 18 `func_80020C90` and 10 `func_800822CC` checks), `leaf_hw_free_a` 374/374 (including 8 `func_80020E68` checks); all exit 0. These C harness fixtures do not establish managed production reach. Focused retail baseline `ProfileCardAdapterTests|NameEntrySessionTests|CodeDisplayScreenProductionTests`: 33 passed, 0 failed, 0 skipped, exit 0.
 
 No implementation or mutation proof was performed. Clarify the intended allocation acceptance and the production card backend with the lead. Full retail/asset-free suites and Kai's save/load gameplay check remain pending for an eventual implementation.
+
+## Attempt 2 evidence (pkg 1230; adapter parity verified, production reach OPEN)
+
+At base `17a5de38b98870f7274b8485625debe481a47fff` the withdrawn attempt-1 examples were not used.
+`gFindCardFileSlot.c` and `gParseCardDirectory.c` were re-verified at reference checkout
+`b0b3084dbdc67f316ce746b6da90429d120397e7` line by line against `ProfileCardAdapter.cs`: the
+usability gate (`IsCardResultUsable(1)` before any parse), the slot-0 reservation, the 15-frame parse
+with the XOR-127 checksum that overwrites the type with 0x53 on mismatch, the 0xA0/0xA1/0xA3 free
+state 2, the 0x51 twenty-byte filename copy, the fallback label, the state-1-only scan in slot order,
+the case-sensitive NUL-terminated comparison, the first-match return and the slot-zero/miss zero
+ambiguity all match. `gFindFreeCardBlockRun` was not implemented as this TODO.
+
+The cited `leaf_queue_r8_harness.c:860` `test_80020C90` cases are transferred in
+`ProfileCardAdapterTests.cs` through the real parser (the harness stubs the parser, so its synthetic
+slot-0/state-2 names cannot survive it; the managed tests produce the equivalent observable sequence
+from real frames): unusable card (no parse — `DirectoryReads` stays while `Checks` grows), parse
+order (usability check gates the directory read), state filtering (a 0xA0 frame holding the wanted
+name is skipped), first state-1 match (slot 9 before slot 15), last-slot search, miss, case-sensitive
+miss and the slot-zero ambiguity (a slot-0 label match and a miss both return 0).
+
+Production reach remains absent: a source census over `src/` and `tools/` finds no production
+`IProfileCardDevice` implementation, no `ProfileCardAdapter`/`FindCardFileSlot` caller outside the
+adapter itself, and the hub Save row is unimplemented. No card backend or profile writer was
+fabricated; the smallest remaining seam is a production `IProfileCardDevice` plus the save/profile
+flow of TODO 322.
+
+Mutation proof (forced `--no-incremental` rebuilds): baseline `ProfileCardAdapter.cs` sha256
+`326b253babfe4f68eee03b3cb35318f4aaa7267fb5dbbf48ce90cd258cde38f7`; mutating the lookup arm
+`_state[i] == 1` to `_state[i] == 0` (sha256 `f5a439a8a6136b9caf63a2025103863a3826fe824c5b345664abef7d6fedf143`)
+turned `ProfileCardAdapterTests` RED (4 failed, 1 passed — the encoder test does not use the lookup);
+restoring byte-identically (sha256 back to `326b253b…38f7`) and force-rebuilding turned it GREEN
+(5 passed, 0 failed, 0 skipped).
+
+Original QEMU at `b0b3084`: `leaf_queue_r8` 21/21 functions, 425 checks, exit 0 (including
+`func_80020C90` 18 checks and `func_800822CC` 10); `leaf_res_r4` 5/5, 158 checks, exit 0;
+`leaf_hw_free_a` 25/25, 374 checks, exit 0. Full managed suites with this delivery's tree:
+Assets 6406 passed / 9 failed / 0 skipped (the 9 failures — FrontEndBackdropPictureTests,
+FrontEndBackdropPanelMappingTests, PortraitPanelTests, PanelBackdropPresentationTests — reproduce
+identically at base `17a5de3` with this work stashed, so they are pre-existing and unrelated);
+Gpu 179 passed / 0 failed / 0 skipped. Kai's save/load gameplay check remains open.

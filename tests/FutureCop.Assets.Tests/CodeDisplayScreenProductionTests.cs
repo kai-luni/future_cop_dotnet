@@ -302,7 +302,12 @@ public sealed class CodeDisplayScreenProductionTests
         Assert.True(drawPanel >= 0 && call > drawPanel && call < source.IndexOf("public void DrawScene(", StringComparison.Ordinal));
     }
 
-    /// <summary>Controls for the unported entry: accept and the direction keys change nothing.</summary>
+    /// <summary>
+    /// Host residual of TODO 360: the FrontEnd entry is ported (PasswordEntryScreenTests), but
+    /// tools/FcMainMenu/MenuFlow.cs - owned by another assignment - still prints
+    /// "Not implemented: password entry" instead of dispatching the input states, so accept and the
+    /// direction keys change nothing on this host path and back returns to the Password row.
+    /// </summary>
     [RetailFact]
     public void EntryKeysNeitherCommitNorEditAndBackReturnsToThePasswordRow()
     {
@@ -329,10 +334,11 @@ public sealed class CodeDisplayScreenProductionTests
 
     /// <summary>
     /// The lifecycle of D_8009F3C1 in the executable: image value 0, and two stores in the whole text,
-    /// inside the password commit and the card profile load. The other flag inputs start at 0 as well.
+    /// inside the password commit (now ported as ApplyPasswordUnlocks) and the card profile load
+    /// (still unported with TODO 340). The other flag inputs start at 0 as well.
     /// </summary>
     [RetailFact]
-    public void PlayerWrapLimitIsTheImageByteWithTwoUnportedWriters()
+    public void PlayerWrapLimitIsTheImageByteWithTwoImageWriters()
     {
         byte[] exe = File.ReadAllBytes(Environment.GetEnvironmentVariable("FUTURECOP_SLUS")
             ?? Path.Combine(LevelTerrainTests.FindDisc()!, "SLUS_007.39"));
