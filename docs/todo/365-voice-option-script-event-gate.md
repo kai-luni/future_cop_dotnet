@@ -1,0 +1,21 @@
+## Problem
+
+Turning the voice option down to zero should prevent a script from enqueueing a voice event. The level always tests the boot volume instead. A muted stream can therefore still enter the request queue; silencing the final audio samples would not correct that state change.
+
+## Evidence
+
+- PS1 `b0b3084d`, under `src/game/platform/`: `gInitSoundState.c:50` sets the initial `0x40`; `gHandleMusicPreviewMenu.c:92-114` adjusts row 3. `gGetVoiceVolume.c:26-29` reads `D_8009F338` (`func_800452C8`). `tests/host/leaf_century_c_harness.c:138-143`, `test_register_state_accessors`, `@leaf 800452C8`, reads back `0x55` then zero.
+- `src/game/gameplay-ai/gInterpretEntityScript.c:314-319` dispatches opcodes 13 and 12. In `src/game/boot-frontend/`, `gAppendScriptEvent.c:50-62` and `gQueueScriptEvent.c:58-85` require screen < 5 and nonzero voice before any ring write or preemption. See `tests/host/leaf_century_d_harness.c:320-345` (`test_ring_and_lookup`, `@leaf 800298EC`, `gAppendScriptEvent`) and `tests/host/leaf_ui_r4_harness.c:448-462` (`test_80029974`, `@leaf 80029974` at line 317, `gQueueScriptEvent`), including the muted busy case.
+- Port `f5a7e9bf`: `tools/FcMainMenu/MenuFlow.cs:285-311,1170-1187` owns the option and creates the scene. The desktop replaces the mixer at `tools/FcMainMenu/Program.cs:83-93`. `src/FutureCop.View/LevelScene.cs:1162-1166,2205-2207` binds a constant `ScriptVoiceVolume = 0x40`. Both `src/FutureCop.Game/RpnsScriptVm.cs:387-392` calls reach the existing guards at `src/FutureCop.Game/ScriptEventRing.cs:158,179`.
+- `git grep -nE 'ScriptVoiceVolume|VolumeWord\(3\)|SetVoiceVolume\(0\)' -- tests` returns no matches. Under `tests/FutureCop.Assets.Tests/`, `HubAudioOptionRowsTests.cs:118-142` checks the option, `ScriptEventRingTests.cs:30-86` injects the probe, and `PortraitPlaybackResidualTests.cs:23-59` triggers event 39 at default volume. These are separate checks.
+- Retail `CW/M2C.MIS` (5,627,904 bytes): zone 377 uses RPNS offset `0x2CE`, bytes `A7 0C 00` at file offset `0x336` (push 39, append, return). The RVWS header at `0x342000` names `1_05_11.stream`.
+
+## Task
+
+Carry the accepted voice word through level creation and bind the scene's existing event probe to it, including the no-audio-device path. Preserve the boot default when no settings were supplied. Do not change ring policy, save formats, mixer scaling or TODO 167's stream playback.
+
+## Acceptance
+
+- Run `leaf_century_c_test.sh`, `leaf_century_d_test.sh` and `leaf_ui_r4_test.sh`. Use the real hub audio controls and accepted exit, then load M2C through the Crime War route (`CrimeWarEntryTests.cs:115-130`). Verify the selected word survives front-end mixer disposal. Repeat with the menu's mixer-free option storage.
+- In fresh scenes at volume 0 and 1, move the live player into zone 377 and advance the normal frame. Prove the zone fired in both runs. At zero, no event 39, request or stream start; at one, exactly one event 39 and the normal stream request. Observe the event callback and request state, not just the drained ring count. Retain the muted opcode-13 busy-ring no-latch/no-stop control. Do not replace the scene's probe or inject an event.
+- Reverting the binding to `0x40` must fail the mute case; restore byte-for-byte and rebuild green. Kai can compare the same trigger with voice off and on; no portrait image is expected from this audio-only stream.
