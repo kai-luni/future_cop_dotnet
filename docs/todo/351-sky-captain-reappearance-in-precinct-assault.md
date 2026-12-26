@@ -5,19 +5,36 @@ captain destroyed once and then no second one; retail behaviour is not establish
 
 ## Evidence
 
-- Port: `src/FutureCop.View/LevelSceneSkyCaptain.cs:720-793` — after death the dead body runs
-  `StepDeadDrone` (message 4 of the corpse: subtract the frame delta from +0x100), then calls
-  `RearmDrone()` -> `StrategicDroneHandler.RearmDroneWander`, whose comment says it restores
-  health to the spawn maximum and the AI state. `:233` notes the dead state 5 hides the drone;
-  `:1276` puts the grounded corpse out of the pair pass until rearm.
-- Retail: `src/game/gameplay-ai/gHandleStrategicDroneMessage.c:100-101,109` — message 4 acts
-  only while `unkFA == 5` and re-arms wandering when the +0x100 timer expires; message 2
-  (`gInitStrategicDrone`, `func_800331CC`) is the spawn path; `gRearmDroneWander.c:128-161` is
-  the rearm. Entity type 37 (0x25) is dispatched from the table at `func_8002AE54`.
-- Not yet pinned: whether the rearm condition (`unkFA == 5`) is reached on shipped Precinct
-  Assault maps, how long the corpse timer is in the port (it is derived from `func_80019668()`
-  in `gInitStrategicDrone.c:198`), and whether retail visibly re-spawns the captain within a
-  normal Precinct Assault match.
+- The existing port path already contains the rearm, including the state-5 message-4 gate in
+  `src/FutureCop.View/LevelSceneSkyCaptain.cs:733-735` and signed timer subtraction/rearm at
+  `:778-783`. No production fix was made in this attempt.
+- In the shipped CONFT 1P session, round/difficulty 0, the actual primary weapon and lock kill
+  the id-287 Captain on patrol; `SkyCaptainPaHealthRearmTests.SoloConftPrimaryHitAndCorpseCountdown`
+  keeps the walker aimed at the moving patrol for deterministic targeting, but injects no hit,
+  death state, timer or lock. Production then reaches state **5** after the tumble and impact,
+  with health **-1**, hidden, and timer **2095**. After 418 more solo frames the timer is **5**
+  and state is still 5; the 419th rearms state **1**, health **250**, visible at home, with
+  session word E0 **9**, and the Captain flies away again.
+- Retail `gHandleTumblingFlyer.c:74-90` enters the type-`0x25` tumble;
+  `gUpdateHoverEnemy.c:247-275` assigns `(10 - k) * 150 + 600` ticks on impact and enters
+  state 5. For round word `k=0` this is **2100**; the impact frame's message 4 consumes 5,
+  leaving **2095**. `gHandleStrategicDroneMessage.c:148-161` gates on state 5, subtracts frame
+  delta and checks the signed 16-bit result before `gRearmDroneWander.c:128-160` restores
+  health, home and initial state. The random-derived value in `gInitStrategicDrone.c:198`
+  is the AI threshold, **not** this corpse timer. Source-based C arithmetic and this production
+  trace agree for the measured session; this is not a direct retail-device playtest.
+- Reproduce with `SkyCaptainPaHealthRearmTests.SoloConftPrimaryHitAndCorpseCountdown` under
+  `FC_REQUIRE_RETAIL=1`, `FC_RETAIL_DISC=$PWD/build/disc/files`, and
+  `FUTURECOP_SLUS=$PWD/build/disc/files/SLUS_007.39`. The shared retail CONFT.MIS SHA-256 is
+  `d0e32fdf3221bd3d87de036218a2477ab7b0d096bbc28497eb98b35e3cf9876e`. From the worktree root,
+  build `dotnet build tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj -m:1` then run
+  `dotnet test tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj --no-build -m:1 --filter FullyQualifiedName~SkyCaptainPaHealthRearmTests --logger 'console;verbosity=detailed'`.
+
+## Status
+
+- Engineering comparison: **measured agreement** for the CONFT round-0 case above; the Captain
+  returns in the production simulation. This does not establish every map or match outcome.
+- Kai's gameplay acceptance remains **open**; no device/window playtest is claimed.
 
 ## Task
 

@@ -5,22 +5,34 @@ life and dies too fast.
 
 ## Evidence
 
-- Port: `src/FutureCop.View/LevelSceneSkyCaptain.cs:35` (`SkyCaptainType = 0x25`),
-  `:1207` (`Health = MaxHealth = (short)record.Health`), `:1292` (write-back to the drone body),
-  `:109` (`Difficulty` mirrors `DroneStrategy.Glob.S4C`, the session word +0x4C),
-  `:441` (`StrategicDroneInit.ClampDifficulty`). `src/FutureCop.Game/StrategicDrone.cs:43` holds
-  only the clamp; no health scaling for the drone's max-health word was found by grep in
-  `src/FutureCop.Game`.
-- Retail: `src/game/gameplay-ai/gInitStrategicDrone.c:180-197` (`func_800331CC`, the drone spawn
-  path reached from `gHandleStrategicDroneMessage.c:85,109` message 2) scales the drone's max
-  health `unk1E` with the session word `gGameSession->unk4C`: `w < 6` subtracts
-  `((7 - w) >> 1) * (unk1E >> 2)`, `w >= 8` adds `(w - 7) * (unk1E >> 3)`, and copies the result
-  into the current health `unk1C`; `:167-176` scales `unkF4` the same way.
-  `:198` then stores a derived value into the gauge record.
-- Not yet pinned: whether the port applies that health scaling at all (the spawn path in
-  `LevelSceneSkyCaptain.cs:271-380` prepares from the type-0x25 record), which record field feeds
-  `record.Health` on shipped Precinct Assault maps, and the per-hit damage the captain actually
-  receives in the port versus retail.
+- Current base `c380435`: `StrategicDroneInit.Apply` (`src/FutureCop.Game/StrategicDrone.cs:49-76`)
+  already implements the two health-scaling arms. The previous grep finding that no scaling existed
+  is stale; no production fix was made in this attempt.
+- Measured solo PA CONFT, round and difficulty 0, started through the production frontend:
+  the load walk selects type `0x25`, id 287, header `0x18AA98`, tACT `0x18AB28`.
+  Its raw signed health at file offset `0x18AB48` is **1000**. Retail
+  `gInitEntityBase.c:130,134` initializes both health words from record +`0x18`;
+  `gInitStrategicDrone.c:180-187` computes `1000 - ((7 - 0) >> 1) * (1000 >> 2)` =
+  **250**, copying it to current health. The production body and target both start at **250/250**.
+- The actual selected primary has section 63, record `0x17B9E0`, direct-hit amount at
+  `0x17B9F0` = **1**, action `0x0A`, and radial amount 0. On an unobstructed lock onto that
+  Captain, retail `gBeamPartUpdate.c:352-385` passes that amount to message 14 and
+  `gApplyEntityBaseDamage.c:87-103` subtracts it: **250 -> 249**. The production trigger,
+  lock, beam, and body show the same transition. This is an agreement for this weapon and
+  session, not a claim about all weapons or every difficulty.
+- Reproduce using `SkyCaptainPaHealthRearmTests.SoloConftPrimaryHitAndCorpseCountdown` with the
+  retail environment (`FC_REQUIRE_RETAIL=1`, `FC_RETAIL_DISC=$PWD/build/disc/files`,
+  `FUTURECOP_SLUS=$PWD/build/disc/files/SLUS_007.39`). CONFT.MIS SHA-256:
+  `d0e32fdf3221bd3d87de036218a2477ab7b0d096bbc28497eb98b35e3cf9876e`. From the worktree root,
+  build `dotnet build tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj -m:1` then run
+  `dotnet test tests/FutureCop.Assets.Tests/FutureCop.Assets.Tests.csproj --no-build -m:1 --filter FullyQualifiedName~SkyCaptainPaHealthRearmTests --logger 'console;verbosity=detailed'`.
+
+## Status
+
+- Engineering comparison: **measured agreement** for the CONFT round-0 case above; no code
+  divergence established. Existing isolated scaling tests also cover `w=0,4,6,9`, but are not
+  additional shipped-session damage measurements.
+- Kai's gameplay acceptance remains **open**; no claim of longer survival is made.
 
 ## Task
 
