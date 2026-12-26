@@ -452,6 +452,74 @@ static void run_rail_csac75(void)
     }
 }
 
+/* Paired corner traces: CONFT 75 tuning, except the synthetic low-bit lock. */
+static void run_rail_curve_lock(int lock)
+{
+    u8 cnet[0x60];
+    u8 *cnet_desc[1];
+    u8 arg0[0x14];
+    u8 obj[0x160];
+    int i;
+
+    zero_mem(cnet, sizeof(cnet));
+    wr16(cnet, 0x0E, 3);
+    write_cnet_node(cnet, 0, 1, 0x3FF, 0x3FF, 0x3FF, 0x8D3, 0x10, 0xE18);
+    write_cnet_node(cnet, 1, 2, 0x3FF, 0x3FF, 0x3FF, 0x8D3, 0x18, 0xD2A);
+    write_cnet_node(cnet, 2, 0x3FF, 0x3FF, 0x3FF, 0x3FF, 0x903, 0x20, 0xCF6);
+    cnet_desc[0] = cnet;
+    zero_mem(arg0, sizeof(arg0));
+    wr16(arg0, 0x00, lock ? 0x1000 : 0);
+    wr16(arg0, 0x02, 1024);
+    wr16(arg0, 0x04, 0x0133);
+    wr16(arg0, 0x06, 0x1000);
+    wr16(arg0, 0x08, 1228);
+    wr16(arg0, 0x0A, 614);
+    wr16(arg0, 0x0C, 0x0666);
+    wr16(arg0, 0x0E, 0x2000);
+    wr16(arg0, 0x10, 0x0002);
+    arg0[0x12] = 0x04;
+    zero_mem(obj, sizeof(obj));
+    *(void **)(obj + 0x28) = g_dummy_model;
+    wr32(obj, 0x50, 0x8D300);
+    wr32(obj, 0x54, 0);
+    wr32(obj, 0x58, 0xE1800);
+    func_800197A8(0x457);
+    func_80050E0C(arg0, obj + 0xDC, cnet_desc, obj, (s32 *)(obj + 0x50));
+    for (i = 1; i <= 125; i++) {
+        if (i == 125) {
+            put_str(lock ? "rail_curve_locked_pre" : "rail_curve_unlocked_pre");
+            put_sp_int(rd32(obj, 0xDC + 0x3C));
+            put_sp_int(rds16(obj, 0xDC + 0x20));
+            put_sp_int(rd32(obj, 0xDC + 0x1C));
+            put_sp_int(rds16(obj, 0xDC + 0x24));
+            put_sp_int(rds16(obj, 0xDC + 0x28));
+            put_sp_int(rds16(obj, 0xDC + 0x16));
+            put_sp_int(rds16(obj, 0xDC + 0x18));
+            put_sp_int(rds16(obj, 0xDC + 0x1A));
+            put_sp_int(rds16(obj, 0xDC + 0x4C));
+            put_sp_int(rds16(obj, 0xDC + 0x4E));
+            put_sp_int(rd32(obj, 0x50)); put_sp_int(rd32(obj, 0x54)); put_sp_int(rd32(obj, 0x58));
+            put_str("\n");
+        }
+        func_8003802C(6, obj, 8);
+        if (i == 125) {
+            put_str(lock ? "rail_curve_locked_post" : "rail_curve_unlocked_post");
+            put_sp_int(rd32(obj, 0xDC + 0x3C));
+            put_sp_int(rds16(obj, 0xDC + 0x20));
+            put_sp_int(rd32(obj, 0xDC + 0x1C));
+            put_sp_int(rds16(obj, 0xDC + 0x24));
+            put_sp_int(rds16(obj, 0xDC + 0x28));
+            put_sp_int(rds16(obj, 0xDC + 0x16));
+            put_sp_int(rds16(obj, 0xDC + 0x18));
+            put_sp_int(rds16(obj, 0xDC + 0x1A));
+            put_sp_int(rds16(obj, 0xDC + 0x4C));
+            put_sp_int(rds16(obj, 0xDC + 0x4E));
+            put_sp_int(rd32(obj, 0x50)); put_sp_int(rd32(obj, 0x54)); put_sp_int(rd32(obj, 0x58));
+            put_str("\n");
+        }
+    }
+}
+
 static void run_rail_csac57(void)
 {
     u8 cnet[0x60];
@@ -629,5 +697,7 @@ int main(int argc, char **argv)
     run_rail_csac57();
     run_moving_center_flyer6();
     run_basis_axes();
+    run_rail_curve_lock(0);
+    run_rail_curve_lock(1);
     return 0;
 }

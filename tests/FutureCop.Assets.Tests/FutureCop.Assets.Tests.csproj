@@ -77,5 +77,6 @@
     <None Include="../golden/radial-blast.vectors" CopyToOutputDirectory="PreserveNewest" Link="golden/radial-blast.vectors" />
     <None Include="../golden/turret-math.vectors" CopyToOutputDirectory="PreserveNewest" Link="golden/turret-math.vectors" />
     <None Include="../golden/unit-movers.vectors" CopyToOutputDirectory="PreserveNewest" Link="golden/unit-movers.vectors" />
+    <None Include="../portable/rail-curve.vectors" CopyToOutputDirectory="PreserveNewest" Link="portable/rail-curve.vectors" />
   </ItemGroup>
 </Project>
