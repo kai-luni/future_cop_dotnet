@@ -19,7 +19,7 @@ struct Node { u8 pad[8]; s32 id; u8 pad2[0x17]; u8 type; u32 flags; u8 pad3[0x28
 s32 gRadarOriginX, gRadarOriginZ, gRadarYawSin, gRadarHeadingCosine, gMapGridHeader = 1;
 s32 gMapGridBounds[] = { -32768,0,-65536,0,0x400000,0x400000 };
 /* Static palette entries initialized by retail gInitMarkerColorsAndPools (8004CAE4). */
-u32 gMarkerColorTable[32] = { [1]=0x0000f8, [2]=0xf80000, [3]=0x00f800 };
+u32 gMarkerColorTable[32] = { [1]=0x0000f8, [2]=0xf80000, [3]=0x00f800, [9]=0x000078 };
 u16 gEffectUvV = 0x1234;
 u32 gHudTpageClutTable[] = {0x5678099e};
 u32 gFrameTime;
@@ -122,6 +122,34 @@ int main(void)
     gDrawRadarBackgroundAndMarkers(&game, origin, direction);
     gDrawTargetMarkers(&game);
     dump();
+
+    /* 0x100 steps in each quadrant: forward = retail gSinCos(heading).
+     * The angle codes and sprite positions were independently calculated from
+     * gApproximateAngle256, D_8009A234 and gDrawRadarMarker before recording. */
+    static const struct { const char *name; int heading, angle, x, y; } oblique[] = {
+        {"heading000", 0x000, 0, 50, 43},
+        {"heading100", 0x100, 13, 49, 39},
+        {"heading500", 0x500, 77, 34, 31},
+        {"heading900", 0x900, -115, 27, 46},
+        {"headingd00", 0xd00, -51, 42, 54},
+    };
+    extern void gSinCos(u32, s32 *, s32 *);
+    extern int gApproximateAngle256(int, int);
+    origin[0] = origin[2] = 0;
+    nodes[0] = (struct Node){ .id=1, .type=9, .pos={0x10000,0,0} };
+    gCommandListHead[0] = 1;
+    for (unsigned i=0; i<sizeof oblique / sizeof oblique[0]; ++i) {
+        gSinCos(oblique[i].heading, &direction[0], &direction[2]);
+        if (gApproximateAngle256(direction[2], direction[0]) != oblique[i].angle) return 1;
+        reset(oblique[i].name);
+        gDrawRadarBackgroundAndMarkers(&game, origin, direction);
+        gDrawTargetMarkers(&game);
+        u32 *blip = (u32 *)packets[4];
+        if (gPacketCursor != packets[5] || blip[1] != 0x66000078 ||
+            blip[2] != ((u32)oblique[i].y << 16 | (u32)oblique[i].x) ||
+            blip[4] != 0x00030003) return 2;
+        dump();
+    }
 
     reset("lock");
     u8 target[0x68] __attribute__((aligned(4))) = {0};

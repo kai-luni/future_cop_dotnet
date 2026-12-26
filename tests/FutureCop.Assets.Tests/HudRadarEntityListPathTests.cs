@@ -158,6 +158,58 @@ public sealed class HudRadarEntityListPathTests
     }
 
     [ConftFact]
+    public void LiveWalkerHeadingProjectsIdentifiableContactToOriginalSpritePositions()
+    {
+        string mission = Assert.IsType<string>(LevelSceneRetirementTests.FindMission());
+        string disc = Path.GetDirectoryName(Path.GetDirectoryName(mission))!;
+        var flow = new MenuFlow(Path.Combine(disc, "CW", "FE.MIS"), SceneKind.Level,
+            TextWriter.Null, TextWriter.Null, enableLevelMovement: true);
+        foreach (uint key in new uint[] { 116, 116, 36, 36, 36, 36, 36 }) flow.HandleKey(key);
+        Assert.Equal(MenuScreen.Scene, flow.Screen);
+        var level = Assert.IsType<LevelScene>(flow.Level);
+        var world = Assert.IsType<EntityWorld>(level.Entities);
+        var walker = Assert.IsType<FutureCop.Game.Mech.MechBody>(level.Walker);
+        int mx = level.MechWorld.X, mz = level.MechWorld.Z;
+        var contact = new BlipProbe(0x5000, mx + 0x10000, mz, 9, geometry: true);
+        Assert.Equal(0u, contact.Flags); // No fixture flags before the real cull sets the active bit.
+        world.Spawn(contact);
+        world.CullActive(mx, mz);
+        int id = contact.RuntimeId;
+        Assert.True(id > 0);
+        Assert.Equal(0x20000000u, contact.Flags);
+        Assert.Contains(contact, world.Active);
+
+        // Derived independently from func_80018580, gSinCos and func_8005B088 using
+        // D_8009A234; the host original draw checks these before emitting the vectors.
+        var cases = new (ushort Heading, uint Position)[]
+        {
+            (0x100, 0x00270031), (0x500, 0x001f0022), (0x900, 0x002e001b),
+            (0xd00, 0x0036002a), (0x000, 0x002b0032),
+        };
+        foreach (var (heading, position) in cases)
+        {
+            walker.Angle = heading;
+            var hud = flow.BuildHud();
+            Assert.Equal((short)heading, hud.Radar!.Value.Heading);
+            Assert.Equal((mx, mz), (hud.Radar.Value.X, hud.Radar.Value.Z));
+            Assert.Equal(0, hud.Player.ValueC1);
+            Assert.False(hud.RadarFrame!.ShowMap);
+            Assert.Equal(id, contact.RuntimeId);
+            Assert.Contains(contact, world.Active);
+            var frameContact = Assert.Single(hud.RadarFrame.Entities.Where(e => e.Type == 9));
+            Assert.Equal(new RadarEntityBlip(mx + 0x10000, mz, 9, contact.Flags), frameContact);
+
+            var device = new HudRadarDrawVectorTests.Recorder();
+            HudDraw.Draw(device, hud, level.ScoreSession(flow.Session), level.HudGlobals(flow.Globals));
+            string packet = Assert.Single(device.Packets.Where(p => CommandOf(p) == 0x66000078u));
+            var words = packet.Split(' ');
+            Assert.Equal("04000000", words[0]);
+            Assert.Equal(position.ToString("x8"), words[2]);
+            Assert.Equal("00030003", words[4]);
+        }
+    }
+
+    [ConftFact]
     public void ProductionHudBlipWalkMatchesFunc8004EDC8NotTheMapScreenList()
     {
         var fixture = StartFixture();
