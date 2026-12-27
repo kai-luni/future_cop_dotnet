@@ -490,6 +490,150 @@ public sealed class BaseEntityShotQueryTests
         Assert.NotEqual(falling, words);
     }
 
+    /// <summary>
+    /// TODO 363: gInitKind15Projectile.c:146-155 initializes the static lob's zero velocity to +z
+    /// and builds +0x2C once via gBuildBasisFromAxis (func_800193F8); gStepProjectileMotion.c:215-217
+    /// leaves +0x2C untouched while not spinning even after :262-265 turns direction downwards.
+    /// gHandleProjectileMessage.c:70-73 and gTestEntityPairCollision.c:91-95 use that retained
+    /// matrix and transformed centre for both the coarse and part tests.
+    /// </summary>
+    [ConftFact]
+    public void StaticLob_PairPassUsesRetainedLaunchBasisWhileFalling()
+    {
+        var (scene, _, shot) = Fire(0x22);
+        Assert.Equal((-16, 36, 0), (shot.Model.FrameBounds[0][0], shot.Model.FrameBounds[0][1], shot.Model.FrameBounds[0][2]));
+        scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital);
+        Assert.Contains(shot, scene.Weapons!.Shots);
+        Assert.True(shot.Direction[1] < 0);
+        Assert.Null(scene.Weapons.ShotBasis(shot));
+
+        var receivers = new List<Receiver>();
+        for (int x = -768; x <= 768; x += 192)
+        for (int y = -192; y <= 1152; y += 192)
+        {
+            var r = new Receiver();
+            r.Place(shot.X + x, shot.Y + y, shot.Z, 64);
+            scene.Entities!.Spawn(r);
+            receivers.Add(r);
+        }
+        scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital);
+        // Retail func_800193F8 on (0, 0, 0x10000), verified by QEMU unit-movers.vectors basis_axis_posz.
+        int[] retailLaunchBasis = { 65504, 0, 0, 0, 65504, 0, 0, 0, 65536 };
+        var retail = CollisionCoord.FromModel(shot.X, shot.Y, shot.Z, shot.Model, basis: retailLaunchBasis);
+        int expectedHits = 0;
+        foreach (var receiver in receivers)
+        {
+            var target = receiver.Coord!.Value;
+            bool expected = EntityPairCollision.ReachesPartTest(target, retail)
+                && EntityPairCollision.PartHitMask(target, retail) != 0;
+            if (expected) expectedHits++;
+            Assert.Equal(expected, receiver.Hits.Any(h => h.Shot.RecordId == (scene.Actor.Id | 0x8000)));
+        }
+        Assert.True(expectedHits > 0, "no target tested the shipped static-lob pose");
+    }
+
+    /// <summary>
+    /// TODO 363: gInitKind15Projectile.c:146-155 builds the static lob's +0x2C matrix once from +z,
+    /// and gStepProjectileMotion.c:215-217 leaves +0x2C untouched while not spinning even as gravity
+    /// turns direction downward to (0, -0x10000, 0). ShotDrawBasis must return that same retained
+    /// launch basis instead of collapsing to FlightBasis((0, -0x10000, 0)) with zero rows 0 and 1.
+    /// </summary>
+    [ConftFact]
+    public void StaticLob_DrawBasisStaysLaunchIdentityWhileFalling()
+    {
+        var (scene, _, shot) = Fire(0x22);
+        scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital);
+        Assert.Contains(shot, scene.Weapons!.Shots);
+        Assert.True(shot.Direction[1] < 0);
+        Assert.Null(scene.Weapons.ShotBasis(shot));
+        // Retail func_800193F8 on (0, 0, 0x10000), verified by QEMU unit-movers.vectors basis_axis_posz.
+        int[] retailLaunchBasis = { 65504, 0, 0, 0, 65504, 0, 0, 0, 65536 };
+        Assert.Equal(retailLaunchBasis, scene.ShotDrawBasis(shot));
+        Assert.NotEqual(ShotMotion.FlightBasis(shot.Direction), scene.ShotDrawBasis(shot));
+    }
+
+    /// <summary>
+    /// TODO 363: action 9 (weapon 0x24, gSpawnJitterProjectile -> kind-15 handler func_80037708)
+    /// is also a kind-15 entity whose +0x2C matrix is built once from its launch vector
+    /// (gInitKind15Projectile.c:146-155) and retained while arcing (gStepProjectileMotion.c:215-217).
+    /// </summary>
+    [ConftFact]
+    public void JitterLob_Action9RetainsLaunchBasisInDrawAndQueryWhileArcing()
+    {
+        var (scene, receiver, shot) = Fire(0x24);
+        Assert.Equal(9, shot.Definition.Action);
+        int[] launchBasis = ShotMotion.FlightBasis(shot.Direction);
+        int[] launchDir = shot.Direction.ToArray();
+
+        for (int i = 0; i < 6; i++)
+            scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital);
+        Assert.Contains(shot, scene.Weapons!.Shots);
+        Assert.NotEqual(launchDir, shot.Direction);
+        Assert.Null(scene.Weapons.ShotBasis(shot));
+        Assert.Equal(launchBasis, scene.ShotDrawBasis(shot));
+        Assert.NotEqual(ShotMotion.FlightBasis(shot.Direction), scene.ShotDrawBasis(shot));
+
+        var (hit, _, _) = Meet(scene, receiver, shot);
+        var expectedCoord = CollisionCoord.FromModel(hit.Shot.Position.X, hit.Shot.Position.Y, hit.Shot.Position.Z,
+            shot.Model, basis: launchBasis);
+        Assert.Equal(Words(expectedCoord), Words(hit.Shot.QueryCoord));
+        Assert.NotNull(hit.Shot.QueryCoord.PartPose);
+        Assert.Equal(launchBasis, hit.Shot.QueryCoord.PartPose!.Value.Matrix.W);
+    }
+
+    /// <summary>
+    /// TODO 363: once proximity contact sets control bit 1 on weapon 0x22 (gStepProjectileMotion.c:203,
+    /// 215-217), the pair pass must test the off-centre (-16, 36, 0) model using the live x-spin
+    /// matrix at +0x2C, matching gHandleProjectileMessage.c:70-73 and gTestEntityPairCollision.c:91-95.
+    /// </summary>
+    [ConftFact]
+    public void StaticLob_SpinningPairPassUsesSpinMatrixOverReceiverGrid()
+    {
+        var (scene, _, shot) = Fire(0x22);
+        var decoy = new Decoy(shot.X, shot.Y - 0x4E20, shot.Z);
+        scene.Entities!.Spawn(decoy);
+        for (int i = 0; i < 11; i++)
+            scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital);
+        Assert.Contains(shot, scene.Weapons!.Shots);
+        var spinBefore = scene.Weapons.ShotBasis(shot);
+        Assert.NotNull(spinBefore);
+        LiveEntity.Retire(decoy, scene.Entities);
+
+        var vel = scene.Weapons.Kind15Velocity(shot)!.Value;
+        int nextVy = vel.Y - (0x8000 * RetailClock.TicksPerFrame) / 300;
+        int nextY = shot.Y + (int)(((long)nextVy * (RetailClock.TicksPerFrame * 218)) >> 16);
+        var receivers = new List<Receiver>();
+        for (int x = -1536; x <= 1536; x += 192)
+        for (int z = -1536; z <= 1536; z += 192)
+        {
+            var r = new Receiver();
+            r.Place(shot.X + x, nextY + 576, shot.Z + z, 64);
+            scene.Entities.Spawn(r);
+            receivers.Add(r);
+        }
+        scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital);
+        // After step 12, spin angle = 12 * 5 << 4 = 960; build from gBuildRotationMatrix.
+        var spinBasis = new int[9];
+        MechWalker.RotationMatrix(12 * RetailClock.TicksPerFrame << 4, 0, 0, spinBasis);
+        int[] retailLaunchBasis = { 65504, 0, 0, 0, 65504, 0, 0, 0, 65536 };
+        var retailSpin = CollisionCoord.FromModel(shot.X, shot.Y, shot.Z, shot.Model, basis: spinBasis);
+        var identityLaunch = CollisionCoord.FromModel(shot.X, shot.Y, shot.Z, shot.Model, basis: retailLaunchBasis);
+        int expectedHits = 0, launchDiffs = 0;
+        foreach (var receiver in receivers)
+        {
+            var target = receiver.Coord!.Value;
+            bool expected = EntityPairCollision.ReachesPartTest(target, retailSpin)
+                && EntityPairCollision.PartHitMask(target, retailSpin) != 0;
+            bool ifIdentity = EntityPairCollision.ReachesPartTest(target, identityLaunch)
+                && EntityPairCollision.PartHitMask(target, identityLaunch) != 0;
+            if (expected) expectedHits++;
+            if (expected != ifIdentity) launchDiffs++;
+            Assert.Equal(expected, receiver.Hits.Any(h => h.Shot.RecordId == (scene.Actor.Id | 0x8000)));
+        }
+        Assert.True(expectedHits > 0, "no receiver tested the spinning static-lob pose");
+        Assert.True(launchDiffs > 0, "receiver grid did not distinguish spinning pose from launch pose");
+    }
+
     private sealed class Decoy : LiveEntity
     {
         private readonly (int X, int Z) _ground;

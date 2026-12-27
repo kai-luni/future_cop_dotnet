@@ -1568,8 +1568,13 @@ public sealed class LevelWeapons
         // because its mover gStepBurstProjectileMotion.c:121-178 never tests a radius.
         int proximity = half.Action == 5 ? ReadHalfWord(half, 0x10) : 0;
         var shot = new Shot(half, model, origin[0], origin[1], origin[2], direction: direction, positionDivisor: 1);
+        // gInitKind15Projectile.c:146-155 builds +0x2C once at spawn for kind-0xF projectiles
+        // (actions 5 and 9) and gStepProjectileMotion.c:215-217 only rebuilds it when control
+        // bit 1 (spin) is set. Kind-7 lob shots (actions 4/0x14) rebuild +0x2C every frame in
+        // gHandleProjectileMsg.c:146-157, so their LaunchBasis stays null.
+        int[]? launchBasis = lobShot ? null : ShotMotion.FlightBasis(direction);
         _kind15.Add(shot, new Kind15Motion(velocity, lob ? half.ArcWord << 4 : 0x10000, lifetime,
-            lobShot ? new[] { body.X, body.Y, body.Z } : null, proximity));
+            lobShot ? new[] { body.X, body.Y, body.Z } : null, proximity, launchBasis));
         Shots.Add(shot);
         return shot;
     }
@@ -1621,19 +1626,26 @@ public sealed class LevelWeapons
         /// <summary><c>+0xD1</c>: the spin angle <c>unkD1 += step</c> advances (:216) and the contact clears (:202).</summary>
         internal int Spin;
         /// <summary>
+        /// The instance matrix <c>+0x2C</c> built once at spawn for kind-0xF shots (actions 5 and 9,
+        /// gInitKind15Projectile.c:146-155); null for kind-7 lob shots (actions 4/0x14), which
+        /// rebuild +0x2C from live direction every frame (gHandleProjectileMsg.c:146-157).
+        /// </summary>
+        internal readonly int[]? LaunchBasis;
+        /// <summary>
         /// The instance matrix <c>+0x2C</c> once the spin pass of :215-217 has rebuilt it, else null.
-        /// Until the first rebuild the entity keeps the basis func_800193F8 built at spawn
-        /// (gInitKind15Projectile.c:155), which the viewer draws as <see cref="ShotMotion.FlightBasis"/>.
+        /// Until the first rebuild a kind-0xF entity keeps <see cref="LaunchBasis"/>.
         /// </summary>
         internal int[]? SpinBasis;
 
-        internal Kind15Motion(int[] velocity, int gravity, int remaining, int[]? leashHome, int radius)
+        internal Kind15Motion(int[] velocity, int gravity, int remaining, int[]? leashHome, int radius,
+            int[]? launchBasis)
         {
             Velocity = velocity;
             Gravity = gravity;
             Remaining = remaining;
             LeashHome = leashHome;
             Radius = radius;
+            LaunchBasis = launchBasis;
         }
     }
 
@@ -1649,13 +1661,19 @@ public sealed class LevelWeapons
             ? (motion.Velocity[0], motion.Velocity[1], motion.Velocity[2]) : null;
 
     /// <summary>
-    /// The instance matrix the projectile draw has to load for <paramref name="shot"/> - the
-    /// <c>+0x2C</c> matrix gHandleProjectileMessage.c:72 hands to gGteLoadMatrix right after the
-    /// mover tick - or null while the shot still holds the basis its spawner wrote
-    /// (gInitKind15Projectile.c:155). Only the spin pass of gStepProjectileMotion.c:215-217 rebuilds
-    /// it, and that pass runs only while control bit 1 is set, i.e. after a proximity contact.
+    /// The spinning instance matrix <c>+0x2C</c> rebuilt by gStepProjectileMotion.c:215-217 once a
+    /// proximity contact set control bit 1, or null while the shot is not spinning.
     /// </summary>
     internal int[]? ShotBasis(Shot shot) => _kind15.TryGetValue(shot, out var motion) ? motion.SpinBasis : null;
+
+    /// <summary>
+    /// The live <c>+0x2C</c> instance matrix of a kind-0xF projectile (actions 5 and 9): the spin
+    /// matrix once spinning (gStepProjectileMotion.c:215-217), else the launch matrix retained from
+    /// spawn (gInitKind15Projectile.c:146-155). Returns null for kind-7 (actions 4/0x14) and kind-2
+    /// direct shots, which rebuild +0x2C from their live flight direction every frame.
+    /// </summary>
+    internal int[]? RetainedOrSpinBasis(Shot shot) =>
+        _kind15.TryGetValue(shot, out var motion) ? motion.SpinBasis ?? motion.LaunchBasis : null;
 
     /// <summary>
     /// The kind-0xF lifetime countdown <c>+0xC4</c> of a live shot (gStepProjectileMotion.c:267-268):

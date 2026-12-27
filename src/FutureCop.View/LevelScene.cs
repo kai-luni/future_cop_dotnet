@@ -4706,16 +4706,15 @@ public sealed partial class LevelScene
     }
 
     /// <summary>
-    /// obj+0x5C/+0x68 of a player's shot for the message-12 query. A kind-0xF mover rebuilds the +0x2C
-    /// matrix only while it spins (gStepProjectileMotion.c:215-217); until then the entity keeps the
-    /// basis of its launch axis, +z for the static lob (gInitKind15Projectile.c:150-156), whose shipped
-    /// models are off centre. The jitter lob's models are centred, so no basis moves their centre; every
-    /// other shot follows its flight basis.
+    /// obj+0x5C/+0x68 of a player's shot for the message-12 query. A kind-0xF mover (actions 5 and 9)
+    /// rebuilds the +0x2C matrix only while it spins (gStepProjectileMotion.c:215-217); until then it
+    /// keeps the launch basis built once at spawn (gInitKind15Projectile.c:146-155, +z for action 5
+    /// and normalized launch velocity for action 9). Kind-7 (actions 4/0x14) and kind-2 direct shots
+    /// rebuild +0x2C from their live flight direction every frame.
     /// </summary>
     private static CollisionCoord ProjectileQueryCoord(LevelWeapons weapons, Shot shot, CollisionCoord flight)
     {
-        var basis = weapons.ShotBasis(shot);
-        if (basis is null && shot.Definition.Action == 5) basis = ShotMotion.FlightBasis(new[] { 0, 0, 0x10000 });
+        var basis = weapons.RetainedOrSpinBasis(shot);
         return basis is null ? flight : CollisionCoord.FromModel(shot.X, shot.Y, shot.Z, shot.Model, basis: basis);
     }
 
@@ -4728,7 +4727,10 @@ public sealed partial class LevelScene
             : weapons.ExtraHitTargets.Concat(new LiveEntity[] { rival }).ToList();
         foreach (var shot in weapons.Shots.ToArray())
         {
-            var basis = ShotMotion.FlightBasis(shot.Direction);
+            var basis = weapons.RetainedOrSpinBasis(shot) ?? ShotMotion.FlightBasis(shot.Direction);
+            // Kind-0xF's handler transforms the model with its retained/spinning +0x2C matrix
+            // (gHandleProjectileMessage.c:70-73); the region pair reads that same coordinate
+            // and matrix (gTestEntityPairCollision.c:91-95), not the changed direction word.
             var shotCoord = CollisionCoord.FromModel(shot.X, shot.Y, shot.Z, shot.Model, basis: basis);
             bool second = ReferenceEquals(weapons, _secondWeapons);
             int shooterId = second ? _secondPlayerId : Actor.Id;
@@ -6638,13 +6640,14 @@ public sealed partial class LevelScene
     }
 
     /// <summary>
-    /// The 3x3 basis the projectile draw composes: the instance matrix <c>+0x2C</c> the mover rebuilt
-    /// from the spin angle once the shot took a proximity contact (gStepProjectileMotion.c:215-217,
-    /// loaded for the draw by gHandleProjectileMessage.c:72-73), else the flight basis of the spawn
-    /// vector (func_800193F8, gInitKind15Projectile.c:155).
+    /// The 3x3 basis the projectile draw composes: for kind-0xF shots (actions 5 and 9), the live
+    /// <c>+0x2C</c> matrix (spin matrix once spinning per gStepProjectileMotion.c:215-217, else the
+    /// launch matrix retained from gInitKind15Projectile.c:146-155); for kind-7 and kind-2 shots, the
+    /// flight basis of the live direction.
     /// </summary>
     internal int[] ShotDrawBasis(Shot shot) =>
-        (_weapons?.ShotBasis(shot) ?? _secondWeapons?.ShotBasis(shot)) ?? ShotMotion.FlightBasis(shot.Direction);
+        (_weapons?.RetainedOrSpinBasis(shot) ?? _secondWeapons?.RetainedOrSpinBasis(shot))
+            ?? ShotMotion.FlightBasis(shot.Direction);
 
     /// <summary>
     /// One weapon state block per player entity of D_8009FA58, player 1 first: the effect spawns of
