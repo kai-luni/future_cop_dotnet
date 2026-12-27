@@ -4,7 +4,9 @@ An accelerating enemy bolt updates its live speed word but continues to integrat
 
 ## Evidence
 
-### Current candidate status: partial
+Status: partial — live-speed integrator, message-4 radial blast and retirement ordering delivered and mutation-pinned; Kai playtest and map-dead impact effects remain open.
+
+### Delivered at this head
 
 `gSpawnDirectShot.c:92-99` initializes speed from the definition; the scaled
 acceleration word is read from definition `+0x14`, and
@@ -12,9 +14,18 @@ acceleration word is read from definition `+0x14`, and
 integrating direction times `delta * speed`. M2C key 2 raw `+0x12 = 0x1000`,
 `+0x14 = 0x28` at definition offset `0x1c1aac` becomes speed word 13 and
 acceleration 34 in the port; a live placed-turret test observes step speeds
-43 then 60. C-derived ground and wall tests now require message-4 retirement
+43 then 60. C-derived ground and wall tests require message-4 retirement
 before the pair sweep, and direct contact defers radial blast to message 4
-on the following frame. Impact effects for map-dead enemy shots remain
+on the following frame. `EnemyFireSceneTests.ArmyDirectShotDamagesAnEnemyTankButNotTheOwnerRecord`
+now asserts that retail timing exactly: the contact-dead shot is still in
+flight after the contact tick (`ShotCount` 1) and retired by the following
+advance (`ShotCount` 0), per `gRunSoloSessionFrame.c:180-183`,
+`gProcessDeferredEntityUpdates.c:59-60`, `gHandleDirectShotProjectile.c:144-155`,
+`gRetireEntityBase.c:141` and `gBuildSingleViewObjectGrid.c:99`; mutating the
+direct-shot tail to retire on contact makes the test RED (ShotCount 0 after
+the contact tick), and the byte-identical restore (LevelEnemyFire.cs sha256
+aee2df4a8e13eb3ae52878240c95eb813de64b7fb241dffbc492701346e5ff17 before and
+after) rebuilds GREEN. Impact effects for map-dead enemy shots remain
 unported; see TODO 361 for the owner-bank and effect caveats.
 
 The M4A1 action-0x13 fixture injects requests and is not proof that a normal
@@ -22,7 +33,9 @@ scheduler reaches that action. JOKE and M4A1 calculations still use port
 easing/normalization helpers, rather than independent goldens. A targeted
 constant-launch-speed mutation makes the M2C live-shot test fail; after
 byte-identical source restoration and a no-incremental rebuild it passes.
-Kai's gameplay check is still open.
+Kai's gameplay check is still open. The retirement-timing and blast-centre
+pins added under TODO 361 rest partly on C-source reading plus disc census
+rather than executed retail behavior; see the coverage caveats there.
 
 - Historical baseline: the port advanced `shot.Speed` but integrated with the constant launch `Scale`.
 - Retail: `gStepProjectileMotion.c:247-265` handles a separate velocity-based projectile path; the direct enemy weapon source and integrator are pinned above.
