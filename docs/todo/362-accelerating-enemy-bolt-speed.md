@@ -37,6 +37,20 @@ Kai's gameplay check is still open. The retirement-timing and blast-centre
 pins added under TODO 361 rest partly on C-source reading plus disc census
 rather than executed retail behavior; see the coverage caveats there.
 
+### Merge with TODOs 357-358 (merge `1ac3281`)
+
+The live-speed integrator, map ray, bounded leash and deferred detonation are unchanged and were
+rechecked against `gGuidedProjectileUpdate.c:354-357,434-450,522-550`. The merge changed only the
+contact callback order and removed the blast helpers' immediate player message 4 (TODO 357). No
+shipped direct-shot definition has a zero or negative leash word (census of the 15 mission files), so
+the port's unbounded-leash fallback is not reached on shipped data. The LevelEnemyFire.cs hash above
+belongs to the pre-merge head.
+
+Open: `LevelEnemyFire.Tick` fills the fallback player view's `Timer324` from `HitFlash31A`
+(`+0x31A`), but `gFireEntityWeapon.c:246` and `gGuidedProjectileUpdate.c:483` read `+0x324`
+(`DamageTimer324`, which the army views in `LevelSceneArmy.cs` use). Both merge parents already had
+this; it was not changed here.
+
 - Historical baseline: the port advanced `shot.Speed` but integrated with the constant launch `Scale`.
 - Retail: `gStepProjectileMotion.c:247-265` handles a separate velocity-based projectile path; the direct enemy weapon source and integrator are pinned above.
 - X1 counted 25 shipped direct-shot definitions with acceleration; this lead verification did not independently recount the disc records.

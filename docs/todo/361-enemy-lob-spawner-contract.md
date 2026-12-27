@@ -48,6 +48,16 @@ before and after):
   `gRetireEntityBase.c:141`, `gBuildSingleViewObjectGrid.c:99`). Mutation: immediate
   retirement on contact RED (ShotCount 0 instead of 1 after the contact tick).
 
+### Merge with TODOs 357-358 (merge `1ac3281`)
+
+- The merged contact pass called the projectile first for every pair, so the LAX2 record 22 receiver,
+  spawned after the lob, read health -1 instead of 0x28. Retail calls the newer list entry first;
+  `DeliverContacts` now follows that order (C chain and mutation proof in TODO 357). Burst children
+  take their list position when they are allocated (`gAllocAndLinkEntity.c`).
+- `DetonateLob` and `DetonateDirectShot` no longer send message 4 to a player below zero health; the
+  next frame's deferred pass does (TODO 357).
+- The LevelEnemyFire.cs hashes above belong to the pre-merge head.
+
 ### Burst-child SecondaryColumn (review F3) — no-divergence settlement
 
 Retail calls `gSpawnTypeAtOwner(new, unkB5, 0, 1, 0)` for each burst child
