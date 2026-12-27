@@ -113,23 +113,59 @@ public sealed class PlayerCompanionShotContactTests
         return (playerCoord, companionCoord, def.ResolvedW20, boltModel);
     }
 
-    private static bool Overlaps(CollisionCoord target, Model boltModel, int x, int y, int z)
+    /// <summary>
+    /// The injected bolts' flight: 0x1000 per tick along -Z, one locomotion step long. The +X approach
+    /// is not reachable in retail: the CONFT base walls at x = 0x88000..0x8C000 lie between a muzzle
+    /// at x - 0x8000 and the walker at x = 0x8E000, so gTraceMapRay (gGuidedProjectileUpdate.c:536-539)
+    /// stops the bolt there and message 4 retires it before the pair sweep. The -Z approach is the
+    /// open lane <see cref="EnemyFire_RealSchedulerShot_HitsCompanionOnly"/> fires through.
+    /// </summary>
+    private static readonly int[] BoltDirection = { 0, 0, -0x10000 };
+    private const int BoltStep = 0x1000 * RetailClock.LocomotionTicks;
+
+    /// <summary>
+    /// The injected attack definition: damage 50, speed 0x100 &lt;&lt; 4 per tick and leash 0x1000 &lt;&lt; 4.
+    /// No shipped direct-shot definition has a zero leash word; one would expire the bolt as soon as
+    /// it is off its home point, itself rounded down to 0x100 (gGuidedProjectileUpdate.c:354-357,434).
+    /// </summary>
+    private static AttackDefinition BoltDefinition(int boltModelId) =>
+        new() { Type = 2, W0C = 50, W12 = 0x100, W16 = 0x1000, ResolvedW20 = boltModelId };
+
+    /// <summary>
+    /// Queues one bolt at the gSpawnDirectShot boundary whose first step ends at (x, y, z), after
+    /// checking that the original's swept map ray and ground test leave that step open.
+    /// </summary>
+    private static void QueueBolt(LevelScene scene, AttackSlot slot, int boltModelId,
+        int x, int y, int z, int shooterRecordId, byte kind)
     {
-        var shotCoord = CollisionCoord.FromModel(x, y, z, boltModel,
-            basis: ShotMotion.FlightBasis(new[] { 0x10000, 0, 0 }));
+        var from = new Vec3(x, y, z + BoltStep);
+        Assert.Equal(0, MechCollision.Ray(scene.Map, from, new Vec3(x, y, z), floors: false, callerS1: 0).Result);
+        Assert.True(y >= LevelGround.Height(scene.Map, x, y, z, out _));
+        scene.ArmyAttackWorld!.DirectShots.Add(new DirectSpawnArgs(slot, BoltDefinition(boltModelId),
+            from.X, from.Y, from.Z, BoltDirection[0], BoltDirection[1], BoltDirection[2], 0, 2, 0, 0, 0, 0, null)
+        {
+            ShooterRecordId = shooterRecordId,
+            Kind = kind,
+        });
+    }
+
+    private static bool Overlaps(CollisionCoord target, Model boltModel, int x, int y, int z, int[] direction)
+    {
+        var shotCoord = CollisionCoord.FromModel(x, y, z, boltModel, basis: ShotMotion.FlightBasis(direction));
         return EntityPairCollision.ReachesPartTest(target, shotCoord)
             && EntityPairCollision.PartHitMask(target, shotCoord) != 0;
     }
 
     private static int FindY(CollisionCoord playerCoord, CollisionCoord companionCoord, Model boltModel,
-        int x, int z, bool wantPlayer, bool wantCompanion)
+        int x, int z, bool wantPlayer, bool wantCompanion, int[]? direction = null)
     {
+        direction ??= BoltDirection;
         int low = Math.Min(playerCoord.Y, companionCoord.Y) - 0x4000;
         int high = Math.Max(playerCoord.Y, companionCoord.Y) + 0x4000;
         for (int y = low; y <= high; y += 0x100)
         {
-            if (Overlaps(playerCoord, boltModel, x, y, z) == wantPlayer
-                && Overlaps(companionCoord, boltModel, x, y, z) == wantCompanion)
+            if (Overlaps(playerCoord, boltModel, x, y, z, direction) == wantPlayer
+                && Overlaps(companionCoord, boltModel, x, y, z, direction) == wantCompanion)
                 return y;
         }
         throw new InvalidOperationException(
@@ -154,15 +190,8 @@ public sealed class PlayerCompanionShotContactTests
                 wantPlayer: false, wantCompanion: true);
             short before = player.Health;
 
-            // Queue at gSpawnDirectShot boundary with the real attack def (damage 50, speed 0x100 -> 0x1000/tick).
-            var def = new AttackDefinition { Type = 2, W0C = 50, W12 = 0x100, ResolvedW20 = boltModelId };
-            int step = 0x1000 * RetailClock.LocomotionTicks;
-            scene.ArmyAttackWorld!.DirectShots.Add(new DirectSpawnArgs(shooter.AttackSlot!, def,
-                companionCoord.X - step, yCompOnly, companionCoord.Z, 0x10000, 0, 0, 0, 2, 0, 0, 0, 0, null)
-            {
-                ShooterRecordId = shooter.RecordId,
-                Kind = (byte)shooter.Team,
-            });
+            QueueBolt(scene, shooter.AttackSlot!, boltModelId, companionCoord.X, yCompOnly, companionCoord.Z,
+                shooter.RecordId, (byte)shooter.Team);
 
             scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital);
 
@@ -172,7 +201,7 @@ public sealed class PlayerCompanionShotContactTests
             var contact = Assert.Single(scene.Entities!.Units.OfType<ProjectileContact>());
             Assert.Equal((shooter.RecordId | 0x8000) & 0xFFFF, contact.RecordId);
             Assert.Equal(-1, contact.Health);
-            Assert.Equal(0, scene.EnemyFire.ShotCount);
+            AssertContactDeadBoltRetiresNextFrame(scene, player, hits: 1);
         }
 
         // 2. Player-only overlap with unmodified poses through real AdvanceSoloFrame.
@@ -187,14 +216,8 @@ public sealed class PlayerCompanionShotContactTests
                 wantPlayer: true, wantCompanion: false);
             short before = player.Health;
 
-            var def = new AttackDefinition { Type = 2, W0C = 50, W12 = 0x100, ResolvedW20 = boltModelId };
-            int step = 0x1000 * RetailClock.LocomotionTicks;
-            scene.ArmyAttackWorld!.DirectShots.Add(new DirectSpawnArgs(shooter.AttackSlot!, def,
-                playerCoord.X - step, yPlayerOnly, playerCoord.Z, 0x10000, 0, 0, 0, 2, 0, 0, 0, 0, null)
-            {
-                ShooterRecordId = shooter.RecordId,
-                Kind = (byte)shooter.Team,
-            });
+            QueueBolt(scene, shooter.AttackSlot!, boltModelId, playerCoord.X, yPlayerOnly, playerCoord.Z,
+                shooter.RecordId, (byte)shooter.Team);
 
             scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital);
 
@@ -238,14 +261,8 @@ public sealed class PlayerCompanionShotContactTests
                 return c;
             };
 
-            var def = new AttackDefinition { Type = 2, W0C = 50, W12 = 0x100, ResolvedW20 = boltModelId };
-            int step = 0x1000 * RetailClock.LocomotionTicks;
-            scene.ArmyAttackWorld!.DirectShots.Add(new DirectSpawnArgs(shooter.AttackSlot!, def,
-                playerCoord.X - step, yBoth, playerCoord.Z, 0x10000, 0, 0, 0, 2, 0, 0, 0, 0, null)
-            {
-                ShooterRecordId = shooter.RecordId,
-                Kind = (byte)shooter.Team,
-            });
+            QueueBolt(scene, shooter.AttackSlot!, boltModelId, playerCoord.X, yBoth, playerCoord.Z,
+                shooter.RecordId, (byte)shooter.Team);
 
             scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital);
 
@@ -262,7 +279,115 @@ public sealed class PlayerCompanionShotContactTests
             var contact = Assert.Single(scene.Entities!.Units.OfType<ProjectileContact>());
             Assert.Equal((shooter.RecordId | 0x8000) & 0xFFFF, contact.RecordId);
             Assert.Equal(-1, contact.Health);
-            Assert.Equal(0, scene.EnemyFire.ShotCount);
+            AssertContactDeadBoltRetiresNextFrame(scene, player, hits: 2);
+        }
+    }
+
+    /// <summary>
+    /// Message 11 only sets +0x1C to -1 (gHandleDirectShotProjectile.c:155), so the bolt is still
+    /// listed after the contact frame. The next frame's gProcessDeferredEntityUpdates
+    /// (gRunSoloSessionFrame.c:182) retires it before the pair sweep, without another hit.
+    /// </summary>
+    private static void AssertContactDeadBoltRetiresNextFrame(LevelScene scene, PlayerUnit player, int hits)
+    {
+        short health = player.Health;
+        Assert.Equal(1, scene.EnemyFire!.ShotCount);
+        scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital);
+        Assert.Equal(0, scene.EnemyFire.ShotCount);
+        Assert.Equal(hits, scene.EnemyFire.HitsDelivered);
+        Assert.Equal(health, player.Health);
+    }
+
+    /// <summary>
+    /// A bolt that kills the player and another bolt that detonates against the map in the same
+    /// frame: the blast must not hand the player its message 4 early. The players precede every
+    /// projectile in D_800A8F90, so gProcessDeferredEntityUpdates.c:54-60 retires a player hit in
+    /// this frame's pair sweep on the next frame only.
+    /// </summary>
+    [ConftFact]
+    public void LethalContact_WithBlastInTheSameFrame_StillDefersPlayerMessage4()
+    {
+        AssertBlastFrameDefersPlayerMessage4(blastFromLob: false);
+        AssertBlastFrameDefersPlayerMessage4(blastFromLob: true);
+    }
+
+    private static void AssertBlastFrameDefersPlayerMessage4(bool blastFromLob)
+    {
+        var scene = CreateSoloConft();
+        scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital);
+        var player = scene.PlayerUnit!;
+        var companion = Assert.IsType<PlayerCompanionEntity>(player.ChildDC);
+        var tank = SpawnConftTank(scene);
+        var (playerCoord, _, boltModelId, _) = RealCoords(scene);
+        player.Health = 20;
+        companion.Health = 20;
+
+        // The blast shot carries CONFT key 9 (+0x0E = 1638, radius word 102) and flies +X into the
+        // first base wall: a direct bolt queued first, or the shipped key-9 lob launched 0x10 short
+        // of the wall. The port steps either one after the lethal bolt.
+        var blast = new AttackDefinition { Key = 9, Type = 2, W0C = 50, W12 = 0x100, W16 = 0x1000, ResolvedW20 = boltModelId };
+        var from = new Vec3(playerCoord.X - BoltStep, playerCoord.Y, playerCoord.Z);
+        var wall = MechCollision.Ray(scene.Map, from, new Vec3(playerCoord.X, playerCoord.Y, playerCoord.Z),
+            floors: false, callerS1: 0);
+        Assert.NotEqual(0, wall.Result);
+        var bystander = new BlastListener(wall.Hit!.Value);
+        scene.Entities!.Spawn(bystander);
+        var army = scene.ArmyAttackWorld!;
+        if (blastFromLob)
+        {
+            var lob = army.Table!.Entries[EnemyAttackScheduler.FindEffectKeyIndex(army.Table, 9)];
+            Assert.Equal(4, lob.Type);
+            var muzzle = wall.Hit.Value;
+            int lift = LevelWeapons.LaunchLift(scene.ModelById(lob.ResolvedW20)!); // gSpawnLobShot.c:110
+            army.LobShotRequests.Add(new LobSpawnArgs(tank.AttackSlot!, lob, muzzle.X - 0x10, muzzle.Y - lift, muzzle.Z,
+                playerCoord.X, playerCoord.Y, playerCoord.Z, 0, (byte)lob.Type, 0,
+                new EnemyEntity { Id = 1, Vec5CX = muzzle.X, Vec5CY = muzzle.Y, Vec5CZ = muzzle.Z }, null)
+            {
+                ShooterRecordId = tank.RecordId,
+                Kind = (byte)tank.Team,
+            });
+        }
+        else
+        {
+            army.DirectShots.Add(new DirectSpawnArgs(tank.AttackSlot!, blast,
+                from.X, from.Y, from.Z, 0x10000, 0, 0, 0, 2, 0, 0, 0, 0, null)
+            {
+                ShooterRecordId = tank.RecordId,
+                Kind = (byte)tank.Team,
+            });
+        }
+        QueueBolt(scene, tank.AttackSlot!, boltModelId, playerCoord.X, playerCoord.Y, playerCoord.Z,
+            tank.RecordId, (byte)tank.Team);
+
+        scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital);
+        Assert.Equal(1, bystander.Blasts);
+        Assert.True(player.Health < 0);
+        Assert.False(player.Dead);
+        Assert.Equal(0, player.DeathCount);
+
+        scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital);
+        Assert.True(player.Dead);
+        Assert.Equal(1, player.DeathCount);
+    }
+
+    /// <summary>A body without a pair coordinate that counts the area hits (message 9) it receives.</summary>
+    private sealed class BlastListener : LiveEntity
+    {
+        private readonly Vec3 _at;
+        public int Blasts;
+        public BlastListener(Vec3 at)
+        {
+            _at = at;
+            Health = MaxHealth = 30000;
+            Flags = AlwaysActiveFlag;
+        }
+        public override int RecordId => 0x3FF4;
+        public override int DispatchType => 11;
+        public override (int X, int Z) GroundPosition => (_at.X, _at.Z);
+        public override int HandleMessage(int message, EntityWorld world, object? data)
+        {
+            if (message == 9) Blasts++;
+            return 0;
         }
     }
 
@@ -392,7 +517,8 @@ public sealed class PlayerCompanionShotContactTests
             var p2HullCoord = CollisionCoord.FromModel(p2Body.X, p2Body.Y, p2Body.Z,
                 scene.Parts[0].Model, p2Body.InstanceFrame, p2Body.Basis);
             var p2CompCoord = p2Comp.PairCoord!.Value;
-            int targetY = FindY(p2HullCoord, p2CompCoord, shot.Model, p2Body.X, p2Body.Z, mode.Player, mode.Comp);
+            int targetY = FindY(p2HullCoord, p2CompCoord, shot.Model, p2Body.X, p2Body.Z, mode.Player, mode.Comp,
+                new[] { 0x10000, 0, 0 });
 
             // Aim the fired shot horizontally into P2's unmodified ground pose, one frame away.
             shot.Direction[0] = 0x10000;
@@ -470,14 +596,8 @@ public sealed class PlayerCompanionShotContactTests
         Assert.Equal(0, scene.Walker!.Stats[11]);
         Assert.Equal(0, scene.Walker.Stats.Word32(0x10));
 
-        var def = new AttackDefinition { Type = 2, W0C = 50, W12 = 0x100, ResolvedW20 = boltModelId };
-        int step = 0x1000 * RetailClock.LocomotionTicks;
-        scene.ArmyAttackWorld!.DirectShots.Add(new DirectSpawnArgs(tank.AttackSlot!, def,
-            companionCoord.X - step, yCompOnly, companionCoord.Z, 0x10000, 0, 0, 0, 2, 0, 0, 0, 0, null)
-        {
-            ShooterRecordId = skyTarget.RecordId,
-            Kind = (byte)skyTarget.Team18,
-        });
+        QueueBolt(scene, tank.AttackSlot!, boltModelId, companionCoord.X, yCompOnly, companionCoord.Z,
+            skyTarget.RecordId, (byte)skyTarget.Team18);
 
         // Frame N (contact frame): health < 0, +0x8C set, message 4 NOT delivered yet!
         scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital);
@@ -508,12 +628,8 @@ public sealed class PlayerCompanionShotContactTests
         player.Health = 20;
         companion.Health = 20;
         (playerCoord, companionCoord, _, _) = RealCoords(scene);
-        scene.ArmyAttackWorld.DirectShots.Add(new DirectSpawnArgs(tank.AttackSlot!, def,
-            companionCoord.X - step, yCompOnly, companionCoord.Z, 0x10000, 0, 0, 0, 2, 0, 0, 0, 0, null)
-        {
-            ShooterRecordId = tank.RecordId,
-            Kind = (byte)tank.Team,
-        });
+        QueueBolt(scene, tank.AttackSlot!, boltModelId, companionCoord.X, yCompOnly, companionCoord.Z,
+            tank.RecordId, (byte)tank.Team);
         scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital);
         Assert.False(player.Dead);
         scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital);
@@ -556,7 +672,7 @@ public sealed class PlayerCompanionShotContactTests
             scene.Parts[0].Model, p2Body.InstanceFrame, p2Body.Basis);
         var p2CompCoord = p2Comp.PairCoord!.Value;
         int yCompOnly = FindY(p2HullCoord, p2CompCoord, shot.Model, p2Body.X, p2Body.Z,
-            wantPlayer: false, wantCompanion: true);
+            wantPlayer: false, wantCompanion: true, new[] { 0x10000, 0, 0 });
 
         shot.Direction[0] = 0x10000;
         shot.Direction[1] = 0;
@@ -620,14 +736,8 @@ public sealed class PlayerCompanionShotContactTests
         var shooter = SpawnConftTank(scene);
         var (playerCoord, _, boltModelId, _) = RealCoords(scene);
         short before = player.Health;
-        var def = new AttackDefinition { Type = 2, W0C = 50, W12 = 0x100, ResolvedW20 = boltModelId };
-        int step = 0x1000 * RetailClock.LocomotionTicks;
-        scene.ArmyAttackWorld!.DirectShots.Add(new DirectSpawnArgs(shooter.AttackSlot!, def,
-            playerCoord.X - step, playerCoord.Y, playerCoord.Z, 0x10000, 0, 0, 0, 2, 0, 0, 0, 0, null)
-        {
-            ShooterRecordId = shooter.RecordId,
-            Kind = (byte)shooter.Team,
-        });
+        QueueBolt(scene, shooter.AttackSlot!, boltModelId, playerCoord.X, playerCoord.Y, playerCoord.Z,
+            shooter.RecordId, (byte)shooter.Team);
         scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital);
         Assert.Equal(before - 50, player.Health);
         Assert.Equal(before - 50, companion.Health);
