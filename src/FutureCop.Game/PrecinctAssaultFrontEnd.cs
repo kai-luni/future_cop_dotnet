@@ -17,6 +17,7 @@ public static class PrecinctAssaultMenus
     public const uint Loadout2P = 0x800A3658;         // D_800A3658
     public const uint AudioOptions = 0x800A3778;       // D_800A3778 gAudioOptionsMenuDescriptor
     public const uint Password = 0x800A35F8;          // D_800A35F8 gPasswordMenuDescriptor
+    public const uint ProfileLoad = 0x800A36E8;       // D_800A36E8 gProfileDetailMenuDescriptor
     public const uint ProfileSave = 0x800A36B8;       // D_800A36B8 gProfileNameEntryMenuDescriptor
     public const uint MemoryCardPrompt = 0x800A3718;  // D_800A3718 gMenuActivationBlock
 }
@@ -96,7 +97,7 @@ public sealed class PrecinctAssaultFrontEnd
     /// D_8009F3C1 gPlayerWrapLimit. The executable image initializes it to 0, and the image stores to it
     /// at two places only: the password commit (0x8007EE44, gApplyPasswordUnlocks.c:233), ported as
     /// <see cref="ApplyPasswordUnlocks"/>, and applying a loaded profile (0x800819C0, gHandleProfileSlotWidget.c:300),
-    /// which stays unported with the Load page.
+    /// now in <see cref="ProfileSaveSystem"/> (load confirm is within func_8008125C).
     /// </summary>
     public byte PlayerWrapLimit;
     public byte UnlockFlag;              // D_8009F3C2

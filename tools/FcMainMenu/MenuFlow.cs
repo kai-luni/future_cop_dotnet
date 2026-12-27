@@ -71,7 +71,7 @@ public enum SceneKind
 /// with the same keycodes. Prototype UI code: only the <see cref="PrecinctAssaultFrontEnd"/> calls
 /// are ported; the screen sequence and key bindings are viewer conventions.
 /// </summary>
-public sealed class MenuFlow : IProfileOptionSource
+public sealed class MenuFlow : IProfileOptionTarget
 {
     // X11 keycodes (evdev + 8) as the window delivers them.
     private const uint KeyEscape = 9, KeyBackspace = 22, KeyTab = 23, KeyQ = 24, KeyEnter = 36, KeySpace = 65, KeyKpEnter = 104;
@@ -446,9 +446,22 @@ public sealed class MenuFlow : IProfileOptionSource
     int IProfileOptionSource.VagmVolume => VolumeWord(2);
     int IProfileOptionSource.VoiceVolume => VolumeWord(3);
     // gInitSoundState (func_80044F8C) boots stereo on; the option row that changes it is not ported.
-    int IProfileOptionSource.StereoSoundMode => FrontEndMixer?.StereoSoundMode == false ? 0 : 1;
-    // gInitPadActuators (func_8001E87C) enables both ports; no ported screen changes it.
-    int IProfileOptionSource.PadRumbleEnabled(int port) => 1;
+    int IProfileOptionSource.StereoSoundMode => FrontEndMixer?.StereoSoundMode == true || FrontEndMixer is null && _stereoSoundMode ? 1 : 0;
+    // gInitPadActuators (func_8001E87C) enables both ports; the load adapter retains those words here.
+    int IProfileOptionSource.PadRumbleEnabled(int port) => _padRumbleEnabled[port];
+    private readonly int[] _padRumbleEnabled = { 1, 1 };
+    private bool _stereoSoundMode = true;
+
+    void IProfileOptionTarget.SetSfxVolume(int volume) => SetVolumeWord(1, volume);
+    void IProfileOptionTarget.SetVagmVolume(int volume) => SetVolumeWord(2, volume);
+    void IProfileOptionTarget.SetVoiceVolume(int volume) => SetVolumeWord(3, volume);
+    void IProfileOptionTarget.SetStereoSoundMode(int mode)
+    {
+        _stereoSoundMode = mode != 0;
+        FrontEndMixer?.SetStereoSoundMode(mode);
+    }
+    void IProfileOptionTarget.ApplyControllerPreset(int port, int preset) => ApplyControllerPreset(port, preset);
+    void IProfileOptionTarget.SetPadRumbleEnabled(int port, int enabled) => _padRumbleEnabled[port] = enabled;
 
     /// <summary>D_8009B3D4 gMenuHighlightColorCycle: eight palette-entry-0x11 colours as blue, green,
     /// red (SLUS_007.39 file offset 0x8BBD4). Entry 4 is gMenuDepthHighlightRgb (D_8009B3E0).</summary>
@@ -490,7 +503,11 @@ public sealed class MenuFlow : IProfileOptionSource
         if (key == KeyEscape) Saves.Back();
         else if (action != 0) Saves.HandleInput(action);
         for (int i = before; i < FrontEnd.Sounds.Count; i++) MenuSoundTriggered?.Invoke((byte)FrontEnd.Sounds[i]);
-        if (!Saves.Active) Screen = MenuScreen.Hub;
+        if (!Saves.Active)
+        {
+            Screen = FrontEnd.ActiveMenu == PrecinctAssaultMenus.MainMenu ? MenuScreen.Main : MenuScreen.Hub;
+            Selected = _secondSelected = HubRow = 0;
+        }
     }
 
     /// <summary>
@@ -601,6 +618,13 @@ public sealed class MenuFlow : IProfileOptionSource
                         Screen = MenuScreen.Setup; Selected = _secondSelected = 0;
                         if (pa.Session.Players == 2) ResetSetupFocus();
                     }
+                }
+                else if (accept && Menu.SelectedIndex == 6)
+                {
+                    MenuSoundTriggered?.Invoke(MenuSoundConfirm);
+                    // Entry 6 links D_800A36E8; its init arms the card and selects load page 0.
+                    pa.Panels.Activate(PrecinctAssaultMenus.ProfileLoad, true);
+                    Screen = MenuScreen.Save;
                 }
                 else if (accept) _out.WriteLine($"Not implemented: {Menu.Entries[Menu.SelectedIndex].Text}");
                 else if (back) { MenuSoundTriggered?.Invoke(MenuSoundBack); Screen = MenuScreen.Quit; }
