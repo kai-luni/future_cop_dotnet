@@ -844,6 +844,117 @@ public sealed class BaseEntityShotQueryTests
         Assert.Equal((ushort)74, bystanderFar.LastAreaHit!.Amount);  // QEMU-MIPS func_800410BC(200, 9824, d=6144)
     }
 
+    /// <summary>
+    /// TODO 361/362, review F1 for kind-7 lobs: a lob whose swept step hits the map keeps its
+    /// pre-step position and marks unk1C = -1 (gStepBurstProjectileMotion.c:143-146), and the same
+    /// frame's deferred message 4 (gRunSoloSessionFrame.c:180-183 ->
+    /// gProcessDeferredEntityUpdates.c:59-60) retires and blasts it before the grid pass
+    /// (gBuildSingleViewObjectGrid.c:99) can offer it to any pair. A pair-capable receiver at the
+    /// death position therefore takes no message 11 while the radial blast still lands there.
+    /// Pass 1 flies the scheduler-fired M3A record-267 lob and discovers the fatal frame and the
+    /// pre-step position from production observations only; the exact QEMU-MIPS
+    /// func_800410BC(200, 9824, d=4096) falloff 116 at dx=0x1000 proves the blast centre is that
+    /// pre-step position (a contact death would blast one message-6 step later at a moved centre).
+    /// Pass 2 replays the deterministic script and places a receiver and a centre listener at that
+    /// position one frame ahead; the centre listener takes 199, the value the C fixed-point
+    /// falloff delivers for planar distances 0..49 (derivation below), which pins the blast centre
+    /// to a 49-unit box around the observed pre-step position rather than claiming exact coordinates.
+    /// </summary>
+    [MissionFact("CW/M3A.MIS")]
+    public void EnemyLob_MapDeathPrecedesPairSweep()
+    {
+        (int Frame, (int X, int Y, int Z) Pos, RadialListener Bystander) FlyLob(
+            Action<int, LevelScene, (int X, int Y, int Z)>? atFrameStart = null)
+        {
+            var scene = new LevelScene(RetailMissions.Find("CW/M3A.MIS")!) { EnableCsacSpawner = true };
+            scene.EnableMechMovement();
+            scene.EnableFiring();
+            var turret = scene.Entities!.Units.OfType<CactLinkedPropEntity>().Single(c => c.RecordId == 267);
+            var definition = turret.Placement.Slot.Definition!;
+            var fire = scene.EnemyFire!;
+            EnemyShotView? lob = null;
+            for (int f = 0; f < 120 && lob is null; f++)
+            {
+                PutWalker(scene, scene.Walker!, turret.X + 0x6000, turret.Y, turret.Z);
+                scene.PlayerUnit!.Health = 400;
+                scene.AdvanceSoloFrame(RetailClock.LocomotionTicks, 1, 0, AnalogPad.Digital);
+                lob = fire.LobShotViews.FirstOrDefault(v => v.ModelId == definition.ResolvedW20);
+            }
+            Assert.NotNull(lob);
+            // Park the walker clear of the solved target point so the lob cannot contact him.
+            PutWalker(scene, scene.Walker!, lob!.X + 0x10000, lob.Y, lob.Z + 0x10000);
+            var bystander = new RadialListener(0x3FF2);
+            for (int f = 0; f < 200; f++)
+            {
+                var current = fire.LobShotViews.FirstOrDefault(v => v.ModelId == definition.ResolvedW20);
+                if (current is null)
+                    throw new Xunit.Sdk.XunitException($"the record-267 lob left flight before frame {f} without a blast");
+                atFrameStart?.Invoke(f, scene, (current.X, current.Y, current.Z));
+                bystander.Place(current.X + 0x1000, current.Y, current.Z);
+                if (bystander.RuntimeId == 0) scene.Entities!.Spawn(bystander);
+                scene.PlayerUnit!.Health = 400;
+                scene.AdvanceSoloFrame(RetailClock.LocomotionTicks, 1, 0, AnalogPad.Digital);
+                if (!fire.LobShotViews.Any(v => v.ModelId == definition.ResolvedW20))
+                    return (f, (current.X, current.Y, current.Z), bystander);
+            }
+            throw new Xunit.Sdk.XunitException("the record-267 lob did not leave flight within 200 frames");
+        }
+
+        // Pass 1: observe the fatal frame and prove the death was a map hit at the pre-step position.
+        var first = FlyLob();
+        Assert.Equal(1, first.Bystander.RadialHits);
+        Assert.Equal(267u, first.Bystander.LastAreaHit!.SourceWord);
+        Assert.Equal((ushort)116, first.Bystander.LastAreaHit!.Amount);  // QEMU-MIPS func_800410BC(200, 9824, d=4096)
+
+        // Pass 2: replay the deterministic script; at the fatal frame's start the lob must still be
+        // at the observed pre-step position, where a pair-capable receiver and a centre listener wait.
+        Receiver? receiver = null;
+        RadialListener? centre = null;
+        var second = FlyLob((f, scene, pos) =>
+        {
+            if (f != first.Frame) return;
+            Assert.Equal(first.Pos, pos);
+            receiver = new Receiver();
+            receiver.Place(pos.X, pos.Y, pos.Z, 0x2000);
+            scene.Entities!.Spawn(receiver);
+            centre = new RadialListener(0x3FF3);
+            centre.Place(pos.X, pos.Y, pos.Z);
+            scene.Entities.Spawn(centre);
+        });
+        Assert.Equal(first.Frame, second.Frame);
+        Assert.Equal(first.Pos, second.Pos);
+        Assert.NotNull(receiver);
+        Assert.NotNull(centre);
+        // The map-dead lob is retired before the grid pass: no message 11 reaches the receiver...
+        Assert.DoesNotContain(receiver!.Hits, h => h.Record == 267);
+        // ...while the blast lands at the pre-step position and at dx=0x1000 with the QEMU-pinned
+        // falloff. The centre value 199 is C fixed-point arithmetic, not a QEMU run:
+        // gApplyRadialContactDamage.c:146-171 builds the field strength * (0x80000000 / (radius >> 1))
+        // and :194-205 delivers ((radius - d) * field) >> 32, so for this lob (strength = definition
+        // W0C = 200, radius = blast word << 4 = 9824) amount(d) = ((9824 - d) * 87438200) >> 32.
+        // That reproduces the QEMU-MIPS oracle points 116 at d=4096 and 74 at d=6144 and equals 199
+        // for planar d in [0, 49], pinning the centre to a 49-unit box around the pre-step position.
+        Assert.Equal(1, centre!.RadialHits);
+        Assert.Equal(267u, centre.LastAreaHit!.SourceWord);
+        Assert.Equal((ushort)199, centre.LastAreaHit!.Amount);
+        Assert.Equal(1, second.Bystander.RadialHits);
+        Assert.Equal((ushort)116, second.Bystander.LastAreaHit!.Amount);
+    }
+
+    /// <summary>
+    /// TODO 361/362, review F2: a lob that contacts a target in the pair sweep marks unk1C = -1 too
+    /// late for that frame's deferred message 4 (gRunSoloSessionFrame.c:180-183), so it takes one
+    /// more message-6 step and blasts at the post-step position in the next frame
+    /// (gProcessDeferredEntityUpdates.c:59-60 -> gUpdateLinkedDamageSource.c:62-64). The next-step
+    /// blast centre is pinned without port helpers: gStepBurstProjectileMotion.c:136-143 biases only
+    /// the velocity Y word between steps, so the next step repeats the previously observed planar
+    /// (X/Z) step; a listener at contact + that step takes 199, the value the C fixed-point falloff
+    /// (gApplyRadialContactDamage.c:146-171,194-205: amount(d) = ((9824 - d) * 87438200) >> 32 for
+    /// this lob, reproducing the QEMU-MIPS oracle points 116 at d=4096 and 74 at d=6144) delivers
+    /// for planar d in [0, 49], while a listener at the contact position takes strictly less.
+    /// The pin therefore localizes the centre to a 49-unit box around the predicted next-step point,
+    /// not to exact coordinates; an exact pin would need a QEMU run of the lob step itself.
+    /// </summary>
     [MissionFact("CW/M3A.MIS")]
     public void EnemyLob_ContactBlastIsDeferredUntilNextMotionStep()
     {
@@ -851,6 +962,7 @@ public sealed class BaseEntityShotQueryTests
         scene.EnableMechMovement();
         scene.EnableFiring();
         var turret = scene.Entities!.Units.OfType<CactLinkedPropEntity>().Single(c => c.RecordId == 267);
+        var definition = turret.Placement.Slot.Definition!;
         var fire = scene.EnemyFire!;
         EnemyShotView? lob = null;
         for (int f = 0; f < 120 && lob is null; f++)
@@ -858,11 +970,12 @@ public sealed class BaseEntityShotQueryTests
             PutWalker(scene, scene.Walker!, turret.X + 0x6000, turret.Y, turret.Z);
             scene.PlayerUnit!.Health = 400;
             scene.AdvanceSoloFrame(RetailClock.LocomotionTicks, 1, 0, AnalogPad.Digital);
-            lob = fire.LobShotViews.FirstOrDefault(v => v.ModelId == turret.Placement.Slot.Definition!.ResolvedW20);
+            lob = fire.LobShotViews.FirstOrDefault(v => v.ModelId == definition.ResolvedW20);
         }
         Assert.NotNull(lob);
+        var launch = (lob!.X, lob.Y, lob.Z);
         var receiver = new Receiver();
-        receiver.Place(lob!.X, lob.Y, lob.Z, 0x2000);
+        receiver.Place(lob.X, lob.Y, lob.Z, 0x2000);
         var bystander = new RadialListener(0x3FF2);
         bystander.Place(lob.X + 0x1000, lob.Y, lob.Z);
         scene.Entities.Spawn(receiver);
@@ -871,8 +984,26 @@ public sealed class BaseEntityShotQueryTests
         scene.AdvanceSoloFrame(RetailClock.LocomotionTicks, 1, 0, AnalogPad.Digital);
         Assert.Contains(receiver.Hits, h => h.Record == 267);
         Assert.Equal(0, bystander.RadialHits);
+        // The contact-dead lob is still in flight at its post-step position: the position the
+        // frame's pair sweep tested and the pre-step position of the following message-6 step.
+        var contact = Assert.Single(fire.LobShotViews, v => v.ModelId == definition.ResolvedW20);
+        // gStepBurstProjectileMotion.c:136-143 biases only the velocity Y word, so the next step
+        // repeats the observed planar step: the message-4 blast centre is contact + that step.
+        var atCentre = new RadialListener(0x3FF3);
+        atCentre.Place(unchecked(contact.X + (contact.X - launch.X)), contact.Y,
+            unchecked(contact.Z + (contact.Z - launch.Z)));
+        var atContact = new RadialListener(0x3FF4);
+        atContact.Place(contact.X, contact.Y, contact.Z);
+        scene.Entities.Spawn(atCentre);
+        scene.Entities.Spawn(atContact);
         scene.AdvanceSoloFrame(RetailClock.LocomotionTicks, 1, 0, AnalogPad.Digital);
         Assert.Equal(1, bystander.RadialHits);
+        Assert.Equal(1, atCentre.RadialHits);
+        Assert.Equal(267u, atCentre.LastAreaHit!.SourceWord);
+        Assert.Equal((ushort)199, atCentre.LastAreaHit!.Amount);   // planar d in [0, 49] from the centre
+        Assert.Equal(1, atContact.RadialHits);
+        Assert.True(atContact.LastAreaHit!.Amount < atCentre.LastAreaHit!.Amount,
+            $"blast remained at the contact position: {atContact.LastAreaHit!.Amount}");
     }
 
     /// <summary>
