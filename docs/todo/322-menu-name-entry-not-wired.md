@@ -277,7 +277,7 @@ Landed on `task/1224-322b` (one commit, not pushed):
 - Save screen: the two backdrop tiles, the separator and the map icons of `gDrawProfileDetailScreen` are not
   drawn.
 - The skill row of the setup screen steps through three values; `D_8009F3C1` never opens the fourth
-  (`gStepPlayersOptionPane.c:67-73`).
+  (`gStepPlayersOptionPane.c:65-71, :91-100`).
 - Names longer than the encoder's buffer still throw (pkg 1227).
 - Host conventions kept, not retail: P1 may type/backspace inside the open session (P2
   has no letter keys on the shared keyboard and edits by glyph stepping, as retail);
