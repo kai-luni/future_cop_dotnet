@@ -41,7 +41,7 @@ public sealed class BeamRadialSpreadTests
         Assert.Same(scene.PlayerUnit, weapons.BeamAttacker);
     }
 
-    [Theory]
+    [ConftTheory]
     [InlineData(false)]
     [InlineData(true)]
     public void SceneBeamSpreadExcludesItsOwnPlayer(bool second)
