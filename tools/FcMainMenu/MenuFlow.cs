@@ -216,6 +216,10 @@ public sealed class MenuFlow : IProfileOptionTarget
     /// <summary>The +5 a retail frame callback adds to D_8009FA2C (gFrameCallback.c:60).</summary>
     public const int FrameTickStep = 5;
 
+    /// <summary>Retail boot profile wait floor (gGameMain.c:227-228, asm/us/main.s:119048-119051):
+    /// <c>D_8009FA2C + 0x5DC</c> = 1500 ticks = 300 vblanks at <see cref="FrameTickStep"/>.</summary>
+    public const int BootProfileTransferMinTicks = 0x5DC;
+
     /// <summary>
     /// D_8009FA2C: retail's frame tick counter. The per-vblank frame callback adds 5 to it on every
     /// frame (gFrameCallback.c:60), whatever the screen state, including the vblanks a blocking movie
@@ -395,7 +399,8 @@ public sealed class MenuFlow : IProfileOptionTarget
         FrontEnd.Session.PlayerOption = FrontEnd.Session.PlayerOption2 = 1;
         FrontEnd.Panels.SetupDescriptors();
         FrontEnd.RegisterPasswordMenu();
-        _memoryCard = new MemoryCardManager(memoryCard ?? new MemoryCardImage(null));
+        _memoryCard = new MemoryCardManager(memoryCard ?? new MemoryCardImage(null),
+            savedVSyncCallback: () => FrameTickCounter = unchecked(FrameTickCounter + FrameTickStep));
         Saves = new ProfileSaveSystem(FrontEnd, _memoryCard, LookupTextBytes, this);
         try
         {
@@ -1953,7 +1958,9 @@ public sealed class MenuFlow : IProfileOptionTarget
             FrontEnd.Panels.UpdateTitleTimeout(0, FrameTickCounter);
         if (Screen == MenuScreen.Audio) HandleAudioPanelInput(0, 0);
         if (Screen == MenuScreen.Save) Saves.UpdateDetailScreen(FrameTickCounter);
-        _memoryCard.VBlank();
+        // This frame already ran gFrameCallback's +5 above before PrepareMenuFrame/UpdateDetailScreen,
+        // so pass invokeSavedVSyncCallback: false to avoid double-ticking when the card lock is held.
+        _memoryCard.VBlank(invokeSavedVSyncCallback: false);
         _frontEndTickRemainder += seconds * RetailClock.TicksPerSecond;
         int frameTicks = (int)_frontEndTickRemainder;
         _frontEndTickRemainder -= frameTicks;
@@ -1962,23 +1969,24 @@ public sealed class MenuFlow : IProfileOptionTarget
     }
 
     /// <summary>
-    /// Runs the retail boot profile transfer (gGameMain.c:222-235): arms the card transfer with no
-    /// front-end menu active (D_8009F468 == 0), pumps <see cref="MemoryCardManager.VBlank"/> and
-    /// <see cref="ProfileSaveSystem.StepBootProfileTransfer"/> until
-    /// <see cref="ProfileSaveSystem.IsBootProfileTransferDone"/> is true (bounded by
-    /// <paramref name="maxVBlanks"/>), releases the card operation (gReleaseProfileCardOperation),
-    /// and restores the front-end main menu descriptor as gSetupFrontEndMenus does after boot.
-    /// Any valid saved global options at +0x40C apply to this host's audio/stereo/rumble/preset
-    /// state and carry into <see cref="FrontEndMixer"/> once attached.
+    /// Runs the retail boot profile transfer (<c>gGameMain.c:222-235</c>, <c>asm/us/main.s:119044-119070</c>):
+    /// arms the card transfer with no front-end menu active (<c>D_8009F468 == 0</c>), captures the
+    /// <c>D_8009FA2C + 0x5DC</c> minimum tick deadline (1500 ticks = 300 vblanks), and pumps
+    /// <see cref="MemoryCardManager.VBlank"/> (whose locked <c>gMcWatchdogTick</c> chains to
+    /// <c>gFrameCallback</c> for +5 ticks/vblank) and <see cref="ProfileSaveSystem.StepBootProfileTransfer"/>
+    /// while <c>FrameTickCounter &lt; deadline || !Saves.IsBootProfileTransferDone</c>, then releases
+    /// the card operation (<c>gReleaseProfileCardOperation</c>, <c>func_8007FACC</c>) and restores
+    /// front-end menu/UI flags (<c>gSetupFrontEndMenus.c:268-277</c> host approximation).
     /// </summary>
     /// <returns>The number of vblank/transfer steps pumped.</returns>
-    public int RunBootProfileTransfer(int maxVBlanks = 600)
+    public int RunBootProfileTransfer()
     {
         uint savedMenu = FrontEnd.ActiveMenu;
         FrontEnd.ActiveMenu = 0;
         Saves.BeginBootProfileTransfer();
+        int deadline = unchecked(FrameTickCounter + BootProfileTransferMinTicks);
         int steps = 0;
-        while (!Saves.IsBootProfileTransferDone && steps < maxVBlanks)
+        while (FrameTickCounter < deadline || !Saves.IsBootProfileTransferDone)
         {
             _memoryCard.VBlank();
             Saves.StepBootProfileTransfer();

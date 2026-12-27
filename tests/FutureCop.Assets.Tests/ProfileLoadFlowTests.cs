@@ -672,11 +672,14 @@ public sealed class ProfileLoadFlowTests
             File.WriteAllBytes(richPath, richCard);
 
             // 1. Rich valid card: applies global +0x40C options (3F/3E/3D, stereo=0, presets 3/2, rumble 0/1)
-            // without touching names/session, completes cleanly, releases card, and syncs into attached SoundMixer.
+            // without touching names/session, waits out the retail 0x5DC-tick (300 vblank) minimum deadline
+            // (gGameMain.c:227-230, gMcWatchdogTick.c:60 -> gFrameCallback.c:60), releases card, and syncs
+            // into attached SoundMixer.
             var richFlow = new MenuFlow("/nonexistent/CW/FE.MIS", SceneKind.Level, TextWriter.Null, TextWriter.Null,
                 memoryCard: MemoryCardImage.Open(richPath, TextWriter.Null));
             int richSteps = richFlow.RunBootProfileTransfer();
-            Assert.InRange(richSteps, 1, 100);
+            Assert.Equal(300, richSteps);
+            Assert.Equal(0x5DC, richFlow.FrameTickCounter);
             Assert.True(richFlow.Saves.IsBootProfileTransferDone);
             Assert.Equal(3, richFlow.Saves.BootTransferState);
             Assert.False(richFlow.Saves.CardArmed);
@@ -760,15 +763,170 @@ public sealed class ProfileLoadFlowTests
             Assert.Equal(PrecinctAssaultMenus.MainMenu, unfmtFlow.FrontEnd.ActiveMenu);
             Assert.Equal(MenuScreen.Main, unfmtFlow.Screen);
 
-            // 6. No card inserted: completes cleanly, state 0, boot defaults preserved.
+            // 6. No card inserted: completes cleanly, state 0, boot defaults preserved, still waits 0x5DC ticks.
             var noCardFlow = new MenuFlow("/nonexistent/CW/FE.MIS", SceneKind.Level, TextWriter.Null, TextWriter.Null);
-            noCardFlow.RunBootProfileTransfer();
+            int noCardSteps = noCardFlow.RunBootProfileTransfer();
+            Assert.Equal(300, noCardSteps);
+            Assert.Equal(0x5DC, noCardFlow.FrameTickCounter);
             Assert.Equal(3, noCardFlow.Saves.BootTransferState);
             Assert.Equal(0, noCardFlow.Saves.Context[0x200]);
             Assert.False(noCardFlow.Saves.CardArmed);
             Assert.Equal(PrecinctAssaultMenus.MainMenu, noCardFlow.FrontEnd.ActiveMenu);
         }
         finally { Directory.Delete(directory, true); }
+    }
+
+    /// <summary>
+    /// Verifies retail gGameMain.c:227-230 (asm/us/main.s:119048-119065) deadline boundary behavior
+    /// (s0 = gFrameTickCounter + 0x5DC; while (gFrameTickCounter &lt; s0 || !done)) through the real
+    /// MenuFlow + MemoryCardManager + MemoryCardImage production path:
+    /// - completion 1 vblank below 0x5DC (299) still holds until 300 vblanks (0x5DC ticks);
+    /// - completion at exact 0x5DC (300) exits at 300 vblanks (0x5DC ticks);
+    /// - completion 1 vblank above 0x5DC (301) continues past 300 and exits at 301 vblanks (0x5DC + 5 ticks);
+    /// - nonzero starting FrameTickCounter captures start + 0x5DC relative to start, not literal 0x5DC.
+    /// Independently derived op count for rich valid card: 34 BIOS ops (new-card CardInfo, Write 0x3F,
+    /// CardInfo, CardLoad, 16 system-area ReadSectors, CardInfo dispatch, 13 file ReadSectors).
+    /// </summary>
+    [Fact]
+    public void BootProfileTransferDeadlineBoundaryAndNonzeroStartMatchRetailTicks()
+    {
+        string directory = Directory.CreateTempSubdirectory("fc-boot-deadline").FullName;
+        try
+        {
+            byte[] richCard = BuildRichValidCardBytes(directory);
+            string richPath = Path.Combine(directory, "rich.mcr");
+            File.WriteAllBytes(richPath, richCard);
+
+            // 33 ops * 8 vblanks + final op (34th) delay => total transfer completion vblank:
+            // 264 + 35 = 299 (below 300), 264 + 36 = 300 (equal), 264 + 37 = 301 (above). All < 0x3D watchdog.
+            foreach (var (finalOpDelay, expectedSteps, expectedTicks) in new[]
+            {
+                (35, 300, 0x5DC),
+                (36, 300, 0x5DC),
+                (37, 301, 0x5DC + MenuFlow.FrameTickStep),
+            })
+            {
+                var delayed = new DelayedCardBios(MemoryCardImage.Open(richPath, TextWriter.Null),
+                    opIndex => opIndex == 34 ? finalOpDelay : 8);
+                var flow = new MenuFlow("/nonexistent/CW/FE.MIS", SceneKind.Level, TextWriter.Null, TextWriter.Null,
+                    memoryCard: delayed);
+                int steps = flow.RunBootProfileTransfer();
+                Assert.Equal(expectedSteps, steps);
+                Assert.Equal(expectedTicks, flow.FrameTickCounter);
+                Assert.True(flow.Saves.IsBootProfileTransferDone);
+                Assert.Equal(3, flow.Saves.BootTransferState);
+                Assert.False(flow.Saves.CardArmed);
+                Assert.Equal(0x3F, flow.VolumeWord(1));
+                Assert.Equal(0x3E, flow.VolumeWord(2));
+                Assert.Equal(0x3D, flow.VolumeWord(3));
+            }
+
+            // Nonzero starting FrameTickCounter: 7 front-end frames advance FrameTickCounter to 35;
+            // deadline must be 35 + 0x5DC = 1535 (300 boot vblanks), not literal 0x5DC (1500).
+            var offsetFlow = new MenuFlow("/nonexistent/CW/FE.MIS", SceneKind.Level, TextWriter.Null, TextWriter.Null,
+                memoryCard: MemoryCardImage.Open(richPath, TextWriter.Null));
+            Frame(offsetFlow, 7);
+            Assert.Equal(35, offsetFlow.FrameTickCounter);
+            int offsetSteps = offsetFlow.RunBootProfileTransfer();
+            Assert.Equal(300, offsetSteps);
+            Assert.Equal(35 + 0x5DC, offsetFlow.FrameTickCounter);
+            Assert.True(offsetFlow.Saves.IsBootProfileTransferDone);
+            Assert.False(offsetFlow.Saves.CardArmed);
+            Assert.Equal(0x3F, offsetFlow.VolumeWord(1));
+        }
+        finally { Directory.Delete(directory, true); }
+    }
+
+    /// <summary>
+    /// Proves that an incomplete boot transfer past the former host-only 600-step cap is NOT released
+    /// early as though complete: 34 BIOS ops * 20 vblanks/op (&lt; 0x3D watchdog) = 680 vblanks &gt; 600.
+    /// Retail gGameMain.c:228 loops while (gFrameTickCounter &lt; s0 || gIsBootProfileTransferDone() == 0),
+    /// so the transfer must finish at step 680 (3400 ticks), apply global options, and only then release.
+    /// </summary>
+    [Fact]
+    public void BootProfileTransferDoesNotReleaseIncompleteTransferAtFormer600StepCap()
+    {
+        string directory = Directory.CreateTempSubdirectory("fc-boot-past-600").FullName;
+        try
+        {
+            byte[] richCard = BuildRichValidCardBytes(directory);
+            string richPath = Path.Combine(directory, "rich.mcr");
+            File.WriteAllBytes(richPath, richCard);
+
+            var slowBios = new DelayedCardBios(MemoryCardImage.Open(richPath, TextWriter.Null), _ => 20);
+            var flow = new MenuFlow("/nonexistent/CW/FE.MIS", SceneKind.Level, TextWriter.Null, TextWriter.Null,
+                memoryCard: slowBios);
+            int steps = flow.RunBootProfileTransfer();
+
+            Assert.Equal(680, steps);
+            Assert.Equal(680 * MenuFlow.FrameTickStep, flow.FrameTickCounter);
+            Assert.True(flow.Saves.IsBootProfileTransferDone);
+            Assert.Equal(3, flow.Saves.BootTransferState);
+            Assert.False(flow.Saves.CardArmed);
+            Assert.Equal(1, flow.Saves.Context[0x205]);
+            Assert.Equal(1, flow.Saves.Context[0x923]);
+            IProfileOptionTarget opts = flow;
+            Assert.Equal(0x3F, opts.SfxVolume);
+            Assert.Equal(0x3E, opts.VagmVolume);
+            Assert.Equal(0x3D, opts.VoiceVolume);
+            Assert.Equal(0, opts.StereoSoundMode);
+            Assert.Equal(3, flow.ControllerPresetIndex(0));
+            Assert.Equal(2, flow.ControllerPresetIndex(1));
+            Assert.Equal(0, opts.PadRumbleEnabled(0));
+            Assert.Equal(1, opts.PadRumbleEnabled(1));
+        }
+        finally { Directory.Delete(directory, true); }
+    }
+
+    /// <summary>
+    /// Demonstrates bounded termination without a fabricated host cap: an unresponsive card BIOS
+    /// triggers retail gMcWatchdogTick (func_80020024, threshold 0x3D = 61 pre-increment -&gt; fires on
+    /// vblank 62 with OperationResult = -3), finishing the transfer as no-card/failed while still
+    /// honoring the retail 0x5DC-tick (300 vblank) minimum wait.
+    /// </summary>
+    [Fact]
+    public void BootProfileTransferUnresponsiveCardTimesOutViaWatchdogAndSatisfiesDeadline()
+    {
+        var flow = new MenuFlow("/nonexistent/CW/FE.MIS", SceneKind.Level, TextWriter.Null, TextWriter.Null,
+            memoryCard: new SilentCardBios());
+        int steps = flow.RunBootProfileTransfer();
+
+        Assert.Equal(300, steps);
+        Assert.Equal(0x5DC, flow.FrameTickCounter);
+        Assert.True(flow.Saves.IsBootProfileTransferDone);
+        Assert.Equal(3, flow.Saves.BootTransferState);
+        Assert.Equal(0, flow.Saves.Context[0x200]);
+        Assert.False(flow.Saves.CardArmed);
+        Assert.Equal(0x40, flow.VolumeWord(1));
+    }
+
+    /// <summary>
+    /// Verifies that VSync slot-4 chaining (gMcWatchdogTick -&gt; savedCallback = gFrameCallback) does not
+    /// double-advance FrameTickCounter during AdvanceFrontEnd when the memory-card callback lock is held,
+    /// and that MemoryCardManager.VBlank directly invokes its chained VSync callback only while locked.
+    /// </summary>
+    [Fact]
+    public void VSyncCallbackChainingAdvancesFrameTickOncePerVBlankWhenLockedOrUnlocked()
+    {
+        int ticks = 0;
+        var card = new MemoryCardManager(new SilentCardBios(), savedVSyncCallback: () => ticks += MenuFlow.FrameTickStep);
+        card.VBlank();
+        Assert.Equal(0, ticks); // unlocked: gMcWatchdogTick not installed
+        card.Reset();
+        card.VBlank();
+        Assert.Equal(MenuFlow.FrameTickStep, ticks); // locked: gMcWatchdogTick chains to savedCallback
+        card.ReleaseServices();
+        card.VBlank();
+        Assert.Equal(MenuFlow.FrameTickStep, ticks); // released: savedCallback cleared
+
+        var flow = new MenuFlow("/nonexistent/CW/FE.MIS", SceneKind.Level, TextWriter.Null, TextWriter.Null);
+        Assert.Equal(0, flow.FrameTickCounter);
+        Frame(flow, 3);
+        Assert.Equal(3 * MenuFlow.FrameTickStep, flow.FrameTickCounter);
+        OpenLoadFromMain(flow);
+        Assert.True(flow.Saves.CardArmed);
+        Frame(flow, 4);
+        Assert.Equal(7 * MenuFlow.FrameTickStep, flow.FrameTickCounter); // +5/frame, never +10/frame
     }
 
     /// <summary>
@@ -844,5 +1002,44 @@ public sealed class ProfileLoadFlowTests
         public void SetVoiceVolume(int volume) => Calls.Add($"voice:{volume}");
         public void SetPadRumbleEnabled(int port, int enabled) => Calls.Add($"rumble:{port}:{enabled}");
         public void ApplyControllerPreset(int port, int preset) => Calls.Add($"preset:{port}:{preset}");
+    }
+
+    private sealed class DelayedCardBios : IMemoryCardBios
+    {
+        private readonly IMemoryCardBios _inner;
+        private readonly Func<int, int> _vblanksForOp;
+        private int _opCount;
+        private int _remaining;
+        public DelayedCardBios(IMemoryCardBios inner, Func<int, int> vblanksForOp) =>
+            (_inner, _vblanksForOp) = (inner, vblanksForOp);
+
+        private bool Begin(bool started)
+        {
+            if (started) _remaining = Math.Max(1, _vblanksForOp(++_opCount));
+            return started;
+        }
+
+        public bool CardInfo(int channel) => Begin(_inner.CardInfo(channel));
+        public bool CardLoad(int channel) => Begin(_inner.CardLoad(channel));
+        public bool ReadSector(int channel, int sector, Memory<byte> buffer) => Begin(_inner.ReadSector(channel, sector, buffer));
+        public bool WriteSector(int channel, int sector, ReadOnlyMemory<byte> buffer) => Begin(_inner.WriteSector(channel, sector, buffer));
+        public void AllowNewCard() => _inner.AllowNewCard();
+
+        public (int Software, int Hardware) CompleteOperation()
+        {
+            if (_remaining <= 0) return (0, 0);
+            if (--_remaining > 0) return (0, 0);
+            return _inner.CompleteOperation();
+        }
+    }
+
+    private sealed class SilentCardBios : IMemoryCardBios
+    {
+        public bool CardInfo(int channel) => true;
+        public bool CardLoad(int channel) => true;
+        public bool ReadSector(int channel, int sector, Memory<byte> buffer) => true;
+        public bool WriteSector(int channel, int sector, ReadOnlyMemory<byte> buffer) => true;
+        public void AllowNewCard() { }
+        public (int Software, int Hardware) CompleteOperation() => (0, 0);
     }
 }
