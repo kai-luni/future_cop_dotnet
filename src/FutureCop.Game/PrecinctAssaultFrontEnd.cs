@@ -64,8 +64,7 @@ public delegate void FlatQuadRectDraw(int x, int y, int width, int height, int l
 /// <summary>
 /// The state-0 draw callees of func_8007F1F8 that stay external to the front end: gDrawAlignedString
 /// and gEmitFlatQuadRect of the ten-letter row. The font metrics the row reads come from the
-/// registered banks (FrontEndPanelService.Fonts), so they need no adapter. The current
-/// tools/FcMainMenu/MenuFlow.cs host path passes null and draws everything except the letter row.
+/// registered banks (FrontEndPanelService.Fonts), so they need no adapter.
 /// </summary>
 public sealed class PasswordScreenDrawCallees
 {
@@ -354,9 +353,8 @@ public sealed class PrecinctAssaultFrontEnd
     /// D_800A35F8's item table D_8009B744 with action 0 and input_baseX = <see cref="PasswordScreenBaseX"/>.
     /// </summary>
     /// <param name="draw">The func_800788F0 adapter the heading, caption, status and code draws go through.</param>
-    /// <param name="callees">The gDrawAlignedString/gEmitFlatQuadRect adapters of the letter row. Null on
-    /// the current tools/FcMainMenu/MenuFlow.cs host path, which cannot emit those two callees yet; the
-    /// status text, prompts, heading, caption and code still draw without them.</param>
+    /// <param name="callees">The gDrawAlignedString/gEmitFlatQuadRect adapters of the letter row. When
+    /// null, only the status, prompts, heading, caption and code are emitted.</param>
     public void DrawPasswordScreen(CodeDisplayDecoder.AlignedMultilineTextDraw draw,
         PasswordScreenDrawCallees? callees = null)
     {

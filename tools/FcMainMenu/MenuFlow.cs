@@ -597,26 +597,36 @@ public sealed class MenuFlow : IProfileOptionTarget
     /// the prompt and text-palette events appended by this draw call so repeated host frames keep
     /// bounded per-frame output without clearing earlier unrelated FrontEnd event history.
     /// </summary>
-    private (IReadOnlyList<TextGlyphSprite> Sprites,
+    private (IReadOnlyList<TextGlyphSprite> Sprites, IReadOnlyList<FrontEndQuad> Quads,
         IReadOnlyList<(int Id, int Slot)> Prompts,
         IReadOnlyList<(int Index, int Blue, int Green, int Red)> PaletteEntrySets) PasswordScreenFrame()
     {
+        // gSetTextPaletteEntry.c:33-36 packs blue in bits 14..10, green 9..5, red 4..0.
+        // gEmitFontGlyphSprite reads the packed word in that order (InGameHud.TextColour).
         var text = new AlignedMultilineText(FrontEnd.Panels.Fonts, () => FrontEnd.Panels.PanelSyncValue,
-            LookupTextBytes, InGameHud.TextColour);
+            LookupTextBytes, index => index == 0x11 && FrontEnd.PasswordStatusTextId != 0
+                ? (0x1F << 2, 0x0A << 2, 0x0A << 2) : InGameHud.TextColour(index));
+        var quads = new List<FrontEndQuad>();
+        var callees = new PasswordScreenDrawCallees(
+            (value, x, y, colour) => text.DrawString(value[..value.IndexOf((byte)0)], x, y, colour),
+            (x, y, w, h, link, r, g, b) => quads.Add(new FrontEndQuad(link, x, y, w, h, r, g, b)));
         int promptStart = FrontEnd.QueuedPrompts.Count;
         int paletteStart = FrontEnd.TextPaletteEntrySets.Count;
         (int Id, int Slot)[] prompts;
         (int Index, int Blue, int Green, int Red)[] paletteEntries;
         try
         {
-            FrontEnd.DrawPasswordScreen(text.Draw);
+            FrontEnd.DrawPasswordScreen(text.Draw, callees);
         }
         finally
         {
             prompts = DrainAppended(FrontEnd.QueuedPrompts, promptStart);
             paletteEntries = DrainAppended(FrontEnd.TextPaletteEntrySets, paletteStart);
         }
-        return (text.Sprites, prompts, paletteEntries);
+        // gDrawSlotStatusLine.c:37-60 draws the queued primary pair after the panel.
+        foreach (var (id, slot) in prompts)
+            if (id != 0) text.Draw(default, 0xA0, 0xC7 + slot * 11, id == 0x521C ? 12 : 16, id, 4, 8, 2);
+        return (text.Sprites, quads, prompts, paletteEntries);
     }
 
     private static T[] DrainAppended<T>(List<T> list, int start)
@@ -922,15 +932,33 @@ public sealed class MenuFlow : IProfileOptionTarget
                 HandleSaveInput(key);
                 break;
             case MenuScreen.Password:
-                if (back)
+            {
+                // Mode 0 merges both pads into player 0 (gUpdateAndDrawFrontEndMenu.c:210-232).
+                if (pa.GetMenuByte(pa.ActiveMenu + 5) == 0)
+                    key = key switch { KeyW => KeyUp, KeyS => KeyDown, KeyA => KeyLeft, KeyD => KeyRight, KeyH => KeyEnter, _ => key };
+                int action = key switch
                 {
-                    // D_800A35F8 has no cancel callback, so back pops it (gUpdateAndDrawFrontEndMenu.c:267-274).
+                    KeyRight => 1, KeyLeft => 2, KeyEnter or KeyKpEnter or KeySpace => 3, KeyUp => 4, KeyDown => 5, _ => 0,
+                };
+                if (key == KeyEscape)
+                {
+                    // D_800A35F8 has no cancel callback (gUpdateAndDrawFrontEndMenu.c:267-274).
                     pa.Panels.Pop();
                     MenuSoundTriggered?.Invoke(MenuSoundBack);
                     Screen = MenuScreen.Hub;
                 }
-                else if (accept) _out.WriteLine("Not implemented: password entry");
+                else if (action != 0)
+                {
+                    // The dispatcher plays 0x48 before the item handler on accept (:236-242).
+                    if (action == 3) MenuSoundTriggered?.Invoke(MenuSoundConfirm);
+                    int before = pa.Sounds.Count;
+                    pa.ActivePlayer = 0;
+                    pa.HandlePasswordScreenInput(action);
+                    for (int i = before; i < pa.Sounds.Count; i++) MenuSoundTriggered?.Invoke((byte)pa.Sounds[i]);
+                    if (pa.ActiveMenu != PrecinctAssaultMenus.Password) Screen = MenuScreen.Hub;
+                }
                 break;
+            }
             case MenuScreen.Loadout:
                 if (pa.Session.Players == 2 && HandleCompetitiveLoadoutKey(key)) break;
                 if (back) { MenuSoundTriggered?.Invoke(MenuSoundBack); LastLoadErrorPath = null; pa.Panels.Pop(); Screen = MenuScreen.Hub; pa.ActivePlayer = 0; Selected = 0; HubRow = 0; }
@@ -1734,10 +1762,12 @@ public sealed class MenuFlow : IProfileOptionTarget
             }
             case MenuScreen.Password:
             {
-                var (sprites, prompts, paletteEntries) = PasswordScreenFrame();
-                return new MenuPanel("", Array.Empty<string>(), -1, "ENTRY NOT IMPLEMENTED   ESC: BACK")
+                var (sprites, quads, prompts, paletteEntries) = PasswordScreenFrame();
+                return new MenuPanel("", Array.Empty<string>(), -1, "")
                 {
+                    RetailFrame = true,
                     TextSprites = sprites,
+                    Quads = quads,
                     QueuedPrompts = prompts,
                     TextPaletteEntrySets = paletteEntries,
                 };

@@ -101,8 +101,7 @@ public sealed class CodeDisplayProductionCallerTests
     }
 
     // Source census across every .cs file of src and tools: both retail decoder callers, one packer caller, one
-    // screen caller and the two hosts that rasterise the sprites. The commit is ported in the front
-    /// end only; no host dispatches it yet (tools/FcMainMenu/MenuFlow.cs is owned by another assignment).
+    // screen caller, host dispatch and the two hosts that rasterise the sprites.
     [Fact]
     public void ProductionCodeCallsTheCodeDisplayDecoderThroughThePasswordScreen()
     {
@@ -115,6 +114,6 @@ public sealed class CodeDisplayProductionCallerTests
         Assert.Equal(new[] { "tools/FcMainMenu.Tizen/BitmapPanel.cs", "tools/FcMainMenu/X11PanelLayout.cs" },
             ProductionFilesContaining("TextGlyphRaster.Draw("));
         Assert.Equal(new[] { frontEnd }, ProductionFilesContaining("ApplyPasswordUnlocks("));
-        Assert.Equal(new[] { frontEnd }, ProductionFilesContaining("HandlePasswordScreenInput("));
+        Assert.Equal(new[] { frontEnd, "tools/FcMainMenu/MenuFlow.cs" }, ProductionFilesContaining("HandlePasswordScreenInput("));
     }
 }

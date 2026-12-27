@@ -64,6 +64,15 @@ public sealed class CodeDisplayScreenProductionTests
         return rgb;
     }
 
+    private static MenuPanel LegacyCodeLayer(MenuPanel panel) => panel with
+    {
+        // The original SLUS oracle pinned the heading, caption and code only, before the row and
+        // status pass were wired. Preserve that independent pin on those packets without inventing a
+        // new frame hash; PasswordHostTests covers the newly emitted packets separately.
+        TextSprites = panel.TextSprites.Take(40).ToArray(),
+        Quads = Array.Empty<FrontEndQuad>(),
+    };
+
     private static string Hash(byte[] rgb) => Convert.ToHexString(SHA256.HashData(rgb)).ToLowerInvariant();
 
     [RetailFact]
@@ -81,10 +90,10 @@ public sealed class CodeDisplayScreenProductionTests
         var panel = PasswordPanel(flow);
         var banks = pa.Panels.Fonts.Banks;
         Assert.Equal(3, banks.Count);
-        Assert.Equal(40, panel.TextSprites.Count);
+        Assert.True(panel.TextSprites.Count > 40);
         // Draw order: "ENTER PASSWORD" in bank 1 and "Current Password" and the code in bank 2.
         Assert.All(panel.TextSprites.Take(14), s => Assert.Same(banks[1], s.Bank));
-        Assert.All(panel.TextSprites.Skip(14), s => Assert.Same(banks[2], s.Bank));
+        Assert.All(panel.TextSprites.Skip(14).Take(26), s => Assert.Same(banks[2], s.Bank));
         Assert.Equal((83, 61), (panel.TextSprites[0].X, panel.TextSprites[0].Y));
         Assert.Equal((105, 163), (panel.TextSprites[14].X, panel.TextSprites[14].Y));
         Assert.All(panel.TextSprites.Take(30), s => Assert.Equal((48, 96, 124), (s.R, s.G, s.B)));
@@ -93,11 +102,11 @@ public sealed class CodeDisplayScreenProductionTests
         {
             (123, 173, 44, 27), (132, 174, 248, 1), (134, 174, 226, 1), (144, 173, 34, 27), (153, 173, 204, 18),
             (161, 173, 244, 9), (170, 173, 158, 18), (179, 174, 10, 9), (186, 173, 34, 27), (195, 174, 248, 1),
-        }, panel.TextSprites.Skip(30).Select(s => (s.X, s.Y, s.U, s.V)));
-        Assert.All(panel.TextSprites.Skip(30), s => Assert.Equal((52, 68, 96), (s.R, s.G, s.B)));
+        }, panel.TextSprites.Skip(30).Take(10).Select(s => (s.X, s.Y, s.U, s.V)));
+        Assert.All(panel.TextSprites.Skip(30).Take(10), s => Assert.Equal((52, 68, 96), (s.R, s.G, s.B)));
         Assert.Equal(1, pa.Panels.Fonts.CurrentIndex); // bank 2 was switched back
 
-        Assert.Equal(BootFrame, Hash(DesktopFrame(panel)));
+        Assert.Equal(BootFrame, Hash(DesktopFrame(LegacyCodeLayer(panel))));
     }
 
     /// <summary>
@@ -124,7 +133,7 @@ public sealed class CodeDisplayScreenProductionTests
             Assert.Equal(packed, Convert.ToHexString(flow.FrontEnd.PackedPasswordBytes).ToLowerInvariant());
             Assert.Equal(8, flow.FrontEnd.Panels.BackdropIndex);
             Assert.Equal(0, flow.FrontEnd.GetMenuByte(PrecinctAssaultMenus.Password + 5));
-            Assert.Equal(frame, Hash(DesktopFrame(PasswordPanel(flow))));
+            Assert.Equal(frame, Hash(DesktopFrame(LegacyCodeLayer(PasswordPanel(flow)))));
             if (frame == Progress2Frame) break;
 
             flow.HandleKey(Escape);
@@ -267,8 +276,7 @@ public sealed class CodeDisplayScreenProductionTests
     }
 
     /// <summary>
-    /// Both hosts present the sprites: the TV raster equals the desktop one everywhere except the
-    /// panel's own hint line.
+    /// Both hosts present the same complete password-panel raster.
     /// </summary>
     [RetailFact]
     public void TizenPanelPresentsTheSameTextPixels()
@@ -278,9 +286,7 @@ public sealed class CodeDisplayScreenProductionTests
         var tizen = new byte[BitmapPanel.Width * BitmapPanel.Height * 3];
         BitmapPanel.Render(tizen, panel);
 
-        const int hintRow = 420 * 640 * 3;
-        Assert.Equal(desktop.AsSpan(0, hintRow).ToArray(), tizen.AsSpan(0, hintRow).ToArray());
-        Assert.False(desktop.AsSpan(hintRow).SequenceEqual(tizen.AsSpan(hintRow)));
+        Assert.Equal(desktop, tizen);
     }
 
     /// <summary>
@@ -303,28 +309,16 @@ public sealed class CodeDisplayScreenProductionTests
     }
 
     /// <summary>
-    /// Host residual of TODO 360: the FrontEnd entry is ported (PasswordEntryScreenTests), but
-    /// tools/FcMainMenu/MenuFlow.cs - owned by another assignment - still prints
-    /// "Not implemented: password entry" instead of dispatching the input states, so accept and the
-    /// direction keys change nothing on this host path and back returns to the Password row.
+    /// The password panel back action pops the panel and returns to the same hub row
+    /// (gUpdateAndDrawFrontEndMenu.c:253-274).
     /// </summary>
     [RetailFact]
-    public void EntryKeysNeitherCommitNorEditAndBackReturnsToThePasswordRow()
+    public void BackReturnsToThePasswordRow()
     {
         using var output = new StringWriter();
         var flow = PrecinctPassword(output);
         var sounds = new List<byte>();
         flow.MenuSoundTriggered += sounds.Add;
-        string before = Hash(DesktopFrame(PasswordPanel(flow)));
-
-        foreach (uint key in new uint[] { 111, 113, Right, Down, Enter }) flow.HandleKey(key);
-
-        Assert.Equal(before, Hash(DesktopFrame(PasswordPanel(flow))));
-        Assert.Empty(sounds);
-        Assert.Contains("Not implemented: password entry", output.ToString());
-        Assert.Equal((0, 0, 0, 0), (flow.FrontEnd.FrontEndListFlag, flow.FrontEnd.PlayerWrapLimit,
-            flow.FrontEnd.PausedMenuFlag, flow.FrontEnd.LockedMenuFlag));
-
         flow.HandleKey(Escape);
         Assert.Equal((MenuScreen.Hub, 4), (flow.Screen, flow.HubRow));
         Assert.Equal(PrecinctAssaultMenus.Hub1P, flow.FrontEnd.ActiveMenu);
@@ -387,8 +381,8 @@ public sealed class CodeDisplayScreenProductionTests
             pa.GameClock = 0;
             pa.PasswordStatusTextId = 0;
             var panel = PasswordPanel(flow);
-            Assert.Equal(40, panel.TextSprites.Count);
-            Assert.Equal(BootFrame, Hash(DesktopFrame(panel)));
+            Assert.True(panel.TextSprites.Count > 40);
+            Assert.Equal(BootFrame, Hash(DesktopFrame(LegacyCodeLayer(panel))));
             Assert.Equal(new[] { (0x3AA2, 0), (0x10CC, 1) }, panel.QueuedPrompts.ToArray());
             Assert.Empty(panel.TextPaletteEntrySets);
             Assert.Equal(priorPrompts, pa.QueuedPrompts.ToArray());
