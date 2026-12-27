@@ -1,5 +1,9 @@
 Status: PARTIAL — the name editor (pkg 1224), `ProfileNameGlyphEncoder` (pkg 1227) and the hub Save screen with its card write (pkg 1230, below) are delivered. The vehicle schematic, HUD/results and gouraud cursor consumers, the Load page and Kai's check stay open.
 
+## Scope decision (Kai, 2026-12-27)
+
+Physical controller rumble actuator integration is **deferred and not required** for TODO 322 or pkg/1230. It is not an acceptance or integration blocker, and no separate rumble-hardware TODO is required. Saved rumble setting bytes and the existing normalized per-port flag handling remain unchanged; this decision does not remove or deprecate profile compatibility. Do not implement, remove, or expand rumble code under this scope decision.
+
 ## Status (pkg 1230): hub Save to card file
 
 Retail route, executed from `SLUS_007.39` by `tests/host/profile-save/profile_save_oracle.py`: hub item 3
