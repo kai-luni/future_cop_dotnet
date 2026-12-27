@@ -112,6 +112,8 @@ public sealed class ProfileSaveSystem
     /// <summary>Whether the profile panel or its card prompt is the active menu.</summary>
     public bool Active => _frontEnd.ActiveMenu is PrecinctAssaultMenus.ProfileLoad
         or PrecinctAssaultMenus.ProfileSave or PrecinctAssaultMenus.MemoryCardPrompt;
+    /// <summary>D_8009F496: whether a profile card operation is currently armed.</summary>
+    public bool CardArmed => _cardArmed;
     /// <summary>The label grid of the selected slot is open.</summary>
     public bool EditingLabel => _frontEnd.ActiveMenu == PrecinctAssaultMenus.ProfileSave && _frontEnd.MenuDepth[0] != 0;
 
@@ -614,7 +616,8 @@ public sealed class ProfileSaveSystem
     {
         int result = _card.OperationResult;
         if (result == ReadInt32(LastResult)) return;
-        if (_frontEnd.ActiveMenu is not (PrecinctAssaultMenus.ProfileLoad or PrecinctAssaultMenus.ProfileSave))
+        if (_frontEnd.ActiveMenu != 0 &&
+            _frontEnd.ActiveMenu is not (PrecinctAssaultMenus.ProfileLoad or PrecinctAssaultMenus.ProfileSave))
             _frontEnd.Panels.Pop();
         byte previousState = _context[PreviousState] = _context[State];
         byte previousOperation = _context[PreviousOperation] = _context[Operation];
@@ -731,6 +734,7 @@ public sealed class ProfileSaveSystem
         {
             _context.AsSpan(ImageOffset, ImageBytes).Clear();
             Selection = 0;                                    // func_80080010
+            if (_context[Page] == 0) _frontEnd.UiHold = 0;    // gStepProfileTransfer.c:138-140
         }
     }
 
@@ -744,9 +748,14 @@ public sealed class ProfileSaveSystem
         StepProfileTransfer();
         StatusLine[0] = StatusLine[1] = 0;
         if (_frontEnd.ActiveMenu == PrecinctAssaultMenus.MemoryCardPrompt) SetStatusLine(0x44C, 0x10CC);
-        else if (_frontEnd.UiHold != 0)
+        else if (_frontEnd.UiHold != 0 && Selection < SlotCount)
         {
-            if (_frontEnd.MenuDepth[0] == 0) SetStatusLine(0x391C, 0x3908);
+            if (_context[Page] == 0)
+            {
+                int first = Record(Selection)[RecordLabel] != 0 && ((gameClock >> 9) & 1) != 0 ? 0x3912 : 0x44C;
+                SetStatusLine(first, 0x3908);
+            }
+            else if (_frontEnd.MenuDepth[0] == 0) SetStatusLine(0x391C, 0x3908);
             else if (((gameClock >> 9) & 1) == 0) SetStatusLine(0x3926, 0x10CC);
             else SetStatusLine(((gameClock >> 10) & 1) != 0 ? 0x6E5 : 0x6D6, 0x6E0);
         }
@@ -760,7 +769,7 @@ public sealed class ProfileSaveSystem
         StatusLine[1] = second;
     }
 
-    // gDrawProfileDetailScreen.c:156-250 for page 1. Most failures also offer "Cancel/Done".
+    // gDrawProfileDetailScreen.c:156-250 for page 0 (Load) and page 1 (Save). Most failures also offer "Cancel/Done".
     private int SelectMessage()
     {
         switch (_context[State])
@@ -773,6 +782,22 @@ public sealed class ProfileSaveSystem
             case 6:
                 return 0x3728;
             case 2:
+                if (_context[Page] == 0)
+                {
+                    if (_context[Operation] == 1) return 0x375A;
+                    switch (_context[FileStatus])
+                    {
+                        case 1:
+                        case 3:
+                            return 0;
+                        case 2:
+                            StatusLine[1] = 0x3908;
+                            return 0x376E;
+                        default:
+                            StatusLine[1] = 0x3908;
+                            return 0x3782;
+                    }
+                }
                 if (_context[Operation] == 1) return 0x375A;
                 if (_context[Operation] == 2) return 0x3796;
                 if (_context[PreviousOperation] == 2)

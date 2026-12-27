@@ -1,13 +1,19 @@
+using System.Buffers.Binary;
+using System.Security.Cryptography;
 using FcMainMenu;
 using FutureCop.Game;
 using Xunit;
 
 namespace FutureCop.Assets.Tests;
 
-/// <summary>Production-path coverage for the retail Load Game panel and profile application.</summary>
+/// <summary>Production-path coverage for the retail Load Game panel (D_800A36E8) and profile application (func_8008125C).</summary>
 public sealed class ProfileLoadFlowTests
 {
     private const uint Up = 111, Down = 116, Enter = 36, Escape = 9;
+    private const int CardPayloadBase = 0x2000 - ProfileSaveSystem.ImageOffset;
+    private const int GlobalOptionsOffset = CardPayloadBase + 0x40C;
+    private const int Slot2RecordOffset = CardPayloadBase + 0x424 + 2 * 0x70;
+    private const string RichValidCardSha256 = "9129e76064738f7b0527bb941a14bc5962b690adc7c0087974c3894e8d01d65c";
 
     private static void Frame(MenuFlow flow, int count = 1)
     {
@@ -89,9 +95,69 @@ public sealed class ProfileLoadFlowTests
         Assert.Equal(MenuScreen.Save, flow.Screen);
         Assert.Equal(scenario["names"], Convert.ToHexString(flow.FrontEnd.PlayerNameTable).ToLowerInvariant());
         Assert.Equal(scenario["record"], Convert.ToHexString(flow.Saves.Context.Slice(0x424 + flow.Saves.Context[0x924] * 0x70, 0x70)).ToLowerInvariant());
-        string digest = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(path))).ToLowerInvariant();
+        string digest = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path))).ToLowerInvariant();
         Assert.Equal(scenario["card"], digest);
         return path;
+    }
+
+    private static void WriteChecksums(byte[] cardImage)
+    {
+        WriteBlockChecksum(cardImage, GlobalOptionsOffset, 0x10);
+        WriteBlockChecksum(cardImage, Slot2RecordOffset, 0x68);
+    }
+
+    private static void WriteBlockChecksum(byte[] cardImage, int offset, int length)
+    {
+        var (sum, other) = ProfileSaveSystem.ComputeDualChecksum(cardImage.AsSpan(offset, length));
+        BinaryPrimitives.WriteUInt32LittleEndian(cardImage.AsSpan(offset + length, 4), sum);
+        BinaryPrimitives.WriteUInt32LittleEndian(cardImage.AsSpan(offset + length + 4, 4), other);
+    }
+
+    /// <summary>
+    /// Builds the MIPS-oracle-verified rich card image (SHA256 9129e760...) from the production
+    /// two-player-names card by writing distinct nonzero values into slot 2 and repairing checksums.
+    /// </summary>
+    private static byte[] BuildRichValidCardBytes(string directory)
+    {
+        string basePath = SaveRetailTwoPlayerProfile(directory);
+        byte[] image = File.ReadAllBytes(basePath);
+        new byte[] { 0x09, 0x02, 0x03, 0x04, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x02, 0x03, 0x01, 0x02, 0x03, 0x04 }
+            .CopyTo(image, Slot2RecordOffset + 0x34);
+        new byte[] { 0x00, 0x01, 0x01, 0x01, 0x05, 0x01, 0x07, 0x01, 0x02 }
+            .CopyTo(image, Slot2RecordOffset + 0x44);
+        byte[] options = { 0x3F, 0x3E, 0x3D, 0x00, 0x03, 0x02, 0x00, 0x01 };
+        options.CopyTo(image, Slot2RecordOffset + 0x54);
+        options.CopyTo(image, GlobalOptionsOffset + 4);
+        WriteChecksums(image);
+        Assert.Equal(RichValidCardSha256, Convert.ToHexString(SHA256.HashData(image)).ToLowerInvariant());
+        return image;
+    }
+
+    private static byte[] BuildFormattedCard(params (int Slot, string Name)[] files)
+    {
+        byte[] image = new byte[MemoryCardImage.SizeBytes];
+        void FrameWrite(int sector, byte[] body)
+        {
+            byte[] full = new byte[0x80];
+            Array.Copy(body, full, body.Length);
+            byte xor = 0;
+            for (int i = 0; i < 0x7F; i++) xor ^= full[i];
+            full[0x7F] = xor;
+            Array.Copy(full, 0, image, sector * 0x80, 0x80);
+        }
+        FrameWrite(0, System.Text.Encoding.ASCII.GetBytes("MC"));
+        for (int s = 1; s < 16; s++)
+            FrameWrite(s, new byte[] { 0xA0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0xFF });
+        foreach (var (slot, name) in files)
+        {
+            byte[] entry = new byte[0x80];
+            entry[0] = 0x51;
+            BinaryPrimitives.WriteUInt32LittleEndian(entry.AsSpan(4), 0x2000);
+            BinaryPrimitives.WriteUInt16LittleEndian(entry.AsSpan(8), 0xFFFF);
+            System.Text.Encoding.ASCII.GetBytes(name).CopyTo(entry, 10);
+            FrameWrite(slot, entry);
+        }
+        return image;
     }
 
     private static void OpenLoadFromMain(MenuFlow flow)
@@ -121,6 +187,8 @@ public sealed class ProfileLoadFlowTests
 
         Assert.Equal(0x800A36E8u, flow.FrontEnd.ActiveMenu);
         Assert.Equal(0, flow.Saves.Context[0x921]); // gResetProfileTransferFlags: load page
+        Assert.True(flow.Saves.CardArmed);
+        Assert.Equal(0, flow.FrontEnd.GetMenuByte(flow.FrontEnd.ActiveMenu));
         Assert.Equal(MenuScreen.Save, flow.Screen);
     }
 
@@ -137,6 +205,7 @@ public sealed class ProfileLoadFlowTests
             Assert.Equal(0x800A36E8u, flow.FrontEnd.ActiveMenu);
             Assert.Equal(0, flow.Saves.Context[0x921]);
             Assert.NotEqual(0, flow.Saves.Context[0x424 + 4]);
+            Assert.True(flow.Saves.CardArmed);
             string before = flow.FrontEnd.PlayerName(0);
             flow.HandleKey(Enter);
 
@@ -146,6 +215,7 @@ public sealed class ProfileLoadFlowTests
             Assert.Equal(1, flow.FrontEnd.Session.Players);
             Assert.Equal(1, flow.FrontEnd.Session.Split);
             Assert.Equal(0, flow.FrontEnd.RowClear);
+            Assert.False(flow.Saves.CardArmed);
         }
         finally { Directory.Delete(directory, true); }
     }
@@ -203,7 +273,7 @@ public sealed class ProfileLoadFlowTests
             Assert.Equal(1, flow.FrontEnd.Session.PlayerOption);
             Assert.Equal(1, flow.FrontEnd.Session.PlayerOption2);
             Assert.Equal(new[] { 0, 0x10, 0x20, 0, 0x10, 0x20 }, flow.FrontEnd.Session.Loadout);
-            // func_8008125C writes each unlock byte only when nonzero (0x80081994/0x800819C0/0x800819EC).
+            // func_8008125C writes each unlock byte only when nonzero (0x80081718/0x80081758/0x80081798).
             // The retail record has 00/00/00, so all three live words retain their pre-load value.
             Assert.Equal(new[] { 9, 9, 9 }, flow.FrontEnd.Session.LoadoutColumnUnlocked);
             Assert.Equal(0x40, mixer.MusicVolume);
@@ -216,8 +286,369 @@ public sealed class ProfileLoadFlowTests
             // Adapter words only: this host has no pad actuator consumer for func_8001EC04.
             Assert.Equal(1, options.PadRumbleEnabled(0));
             Assert.Equal(1, options.PadRumbleEnabled(1));
-            Assert.Equal(0, flow.Saves.Context[0x200 + 1]); // released, no card operation remains
+            Assert.False(flow.Saves.CardArmed);
             Assert.Equal(0, flow.FrontEnd.RowClear);
+        }
+        finally { Directory.Delete(directory, true); }
+    }
+
+    /// <summary>
+    /// Verifies every restored field of func_8008125C against the MIPS-oracle rich valid card
+    /// (SHA256 9129e760...) with distinct nonzero values across all session words, interleaved loadout,
+    /// zero-gated unlocks/flags, five PA maps, progress clamp, audio/stereo/presets/rumble, and mode routing.
+    /// </summary>
+    [Fact]
+    public void LoadRestoresRichValidCardWithDistinctNonzeroValues()
+    {
+        string directory = Directory.CreateTempSubdirectory("fc-load-rich").FullName;
+        try
+        {
+            byte[] richBytes = BuildRichValidCardBytes(directory);
+            string cardPath = Path.Combine(directory, "rich.mcr");
+            File.WriteAllBytes(cardPath, richBytes);
+
+            var flow = new MenuFlow("/nonexistent/CW/FE.MIS", SceneKind.Level,
+                TextWriter.Null, TextWriter.Null, memoryCard: MemoryCardImage.Open(cardPath, TextWriter.Null));
+            var mixer = new SoundMixer();
+            flow.FrontEndMixer = mixer;
+            // Distinct pre-load state so no assertion can pass from boot defaults.
+            flow.FrontEnd.Session.PlayerOption = 0;
+            flow.FrontEnd.Session.PlayerOption2 = 1;
+            flow.FrontEnd.Session.Players = 1;
+            flow.FrontEnd.Session.Split = 1;
+            flow.FrontEnd.RowClear = 1;
+            for (int i = 0; i < 6; i++) flow.FrontEnd.Session.Loadout[i] = 0x50 + i;
+            flow.FrontEnd.Session.LoadoutColumnUnlocked[0] = 0;
+            flow.FrontEnd.Session.LoadoutColumnUnlocked[1] = 0;
+            flow.FrontEnd.Session.LoadoutColumnUnlocked[2] = 0;
+            Assert.False(flow.Menu.Entries[2].Enabled);
+            Assert.False(flow.Menu.Entries[5].Enabled);
+
+            OpenLoadFromMain(flow);
+            Frame(flow, 90);
+            Assert.Equal(PrecinctAssaultMenus.ProfileLoad, flow.FrontEnd.ActiveMenu);
+            Assert.Equal(1, flow.FrontEnd.UiHold);
+            flow.HandleKey(Down); flow.HandleKey(Down);
+            flow.HandleKey(Enter);
+
+            var fe = flow.FrontEnd;
+            var s = fe.Session;
+            Assert.Equal(MenuScreen.Hub, flow.Screen);
+            Assert.Equal(PrecinctAssaultMenus.SetupNoSplit, fe.ActiveMenu);
+            Assert.Equal(0, fe.GetMenuByte(PrecinctAssaultMenus.SetupNoSplit + 5)); // visible = 0 (2P Crime War)
+            Assert.Equal(0, fe.GetMenuByte(0x800A377D)); // gAudioOptionsMenuMode = 0 (2P)
+            Assert.Equal("Qlay 1", fe.PlayerName(0));
+            Assert.Equal("Omay 2", fe.PlayerName(1));
+            // Verified 0x3E/0x3F/0x4C/0x44 session mappings (asm/us/main.s:131421-131450)
+            Assert.Equal(2, s.PlayerOption);   // record[0x3E] -> session+0x08
+            Assert.Equal(3, s.PlayerOption2);  // record[0x3F] -> session+0x98
+            Assert.Equal(2, s.Players);        // record[0x4C] -> session+0x0C
+            Assert.Equal(0, s.Split);          // record[0x44] -> session+0x5C
+            // Interleaved loadout: record[0x38..0x3D] = 1,2,3,4,5,6 -> physical +28..+3C = 1,3,5,2,4,6
+            Assert.Equal(new[] { 1, 3, 5, 2, 4, 6 }, s.Loadout);
+            // Nonzero unlocks replace live words
+            Assert.Equal(new[] { 2, 3, 4 }, s.LoadoutColumnUnlocked);
+            // Crime War progress 9 clamps SelectedMission/ListMax to 7, ListMin = 0, ListCount = 8, ListMode = 0
+            Assert.Equal(9, fe.CrimeWarProgress);
+            Assert.Equal(9, fe.SavedCrimeWarProgress);
+            Assert.Equal(7, fe.SelectedMission);
+            Assert.Equal(0, fe.ListMin);
+            Assert.Equal(7, fe.ListMax);
+            Assert.Equal(8, fe.ListCount);
+            Assert.Equal(0, fe.ListMode);
+            // Unconditional + zero-gated flags
+            Assert.Equal(1, fe.FrontEndListFlag);
+            Assert.Equal(5, fe.PlayerWrapLimit);
+            Assert.Equal(1, fe.PausedMenuFlag);
+            Assert.Equal(1, fe.LockedMenuFlag);
+            Assert.Equal(1, fe.BriefingShown);
+            Assert.Equal(1, fe.CrimeWarRulesShown);
+            Assert.Equal(0, fe.RowClear);
+            Assert.Equal(0, fe.UnlockFlag);
+            // RouteMode refreshed MainMenu unlocks (entries 2 and 5 enabled)
+            Assert.True(flow.Menu.Entries[2].Enabled);
+            Assert.True(flow.Menu.Entries[5].Enabled);
+            // Five PA maps: 0..3 from record[0x40..0x43] = 1,2,3,4; map 4 from record[0x4A] = 7
+            var maps = PrecinctAssaultData.PrecinctAssaultMissionList;
+            Assert.Equal(new byte[] { 1, 2, 3, 4, 7 }, maps.Select(m => fe.RecordState[m]).ToArray());
+            Assert.Equal(new byte[] { 1, 2, 3, 4, 7 }, maps.Select(m => fe.RecordState2[m]).ToArray());
+            // Audio / stereo / presets / rumble (real SoundMixer + MenuFlow adapter)
+            IProfileOptionTarget options = flow;
+            Assert.False(mixer.StereoSoundMode);
+            Assert.Equal(0, options.StereoSoundMode);
+            Assert.Equal(0x3F, mixer.MusicVolume);
+            Assert.Equal(0x3E, mixer.VagmVolumeSetting);
+            Assert.Equal(0x3D, mixer.VoiceVolumeBase);
+            Assert.Equal(3, flow.ControllerPresetIndex(0));
+            Assert.Equal(2, flow.ControllerPresetIndex(1));
+            Assert.Equal(0, options.PadRumbleEnabled(0));
+            Assert.Equal(1, options.PadRumbleEnabled(1));
+            Assert.False(flow.Saves.CardArmed);
+        }
+        finally { Directory.Delete(directory, true); }
+    }
+
+    /// <summary>
+    /// Zero control: zero bytes in 0x35..0x37 (unlocks) and 0x45/0x48/0x49/0x4B (list/wrap/paused/locked)
+    /// must leave existing live values unchanged, while unconditional 0x46/0x47 (briefing/rules) overwrite to 0.
+    /// </summary>
+    [Fact]
+    public void LoadPreservesLiveWordsWhenZeroGatedRecordBytesAreZero()
+    {
+        string directory = Directory.CreateTempSubdirectory("fc-load-zero-gate").FullName;
+        try
+        {
+            byte[] card = BuildRichValidCardBytes(directory);
+            // Clear all 7 zero-gated bytes AND unconditional briefing/rules (0x46, 0x47).
+            card[Slot2RecordOffset + 0x35] = 0;
+            card[Slot2RecordOffset + 0x36] = 0;
+            card[Slot2RecordOffset + 0x37] = 0;
+            card[Slot2RecordOffset + 0x45] = 0;
+            card[Slot2RecordOffset + 0x46] = 0;
+            card[Slot2RecordOffset + 0x47] = 0;
+            card[Slot2RecordOffset + 0x48] = 0;
+            card[Slot2RecordOffset + 0x49] = 0;
+            card[Slot2RecordOffset + 0x4B] = 0;
+            WriteChecksums(card);
+
+            string cardPath = Path.Combine(directory, "zero-gate.mcr");
+            File.WriteAllBytes(cardPath, card);
+            var flow = new MenuFlow("/nonexistent/CW/FE.MIS", SceneKind.Level,
+                TextWriter.Null, TextWriter.Null, memoryCard: MemoryCardImage.Open(cardPath, TextWriter.Null));
+            var fe = flow.FrontEnd;
+            fe.Session.LoadoutColumnUnlocked[0] = 7;
+            fe.Session.LoadoutColumnUnlocked[1] = 8;
+            fe.Session.LoadoutColumnUnlocked[2] = 9;
+            fe.FrontEndListFlag = 1;
+            fe.PlayerWrapLimit = 4;
+            fe.PausedMenuFlag = 1;
+            fe.LockedMenuFlag = 1;
+            fe.BriefingShown = 1;
+            fe.CrimeWarRulesShown = 1;
+
+            OpenLoadFromMain(flow);
+            Frame(flow, 90);
+            flow.HandleKey(Down); flow.HandleKey(Down);
+            flow.HandleKey(Enter);
+
+            Assert.Equal(new[] { 7, 8, 9 }, fe.Session.LoadoutColumnUnlocked);
+            Assert.Equal(1, fe.FrontEndListFlag);
+            Assert.Equal(4, fe.PlayerWrapLimit);
+            Assert.Equal(1, fe.PausedMenuFlag);
+            Assert.Equal(1, fe.LockedMenuFlag);
+            // Unconditional loads overwrite to 0:
+            Assert.Equal(0, fe.BriefingShown);
+            Assert.Equal(0, fe.CrimeWarRulesShown);
+        }
+        finally { Directory.Delete(directory, true); }
+    }
+
+    /// <summary>
+    /// Verifies signed negative Crime War progress clamp (0xFE -> selected/max 0), signed negative preset
+    /// (0xFF = -1 -> clamped 0, distinguishing lb from lbu), volume clamping to 0x7F, 1P Crime War routing
+    /// (visible = 1, audio mode = 1), and 2P Precinct Assault routing with fifth-map unlock (UnlockFlag = 1).
+    /// </summary>
+    [Fact]
+    public void LoadHandlesNegativeProgressSignedPresetsClampsAndPrecinctAssaultRouting()
+    {
+        string directory = Directory.CreateTempSubdirectory("fc-load-edge").FullName;
+        try
+        {
+            // Part A: negative progress 0xFE (-2), signed preset 0xFF (-1) & 5, volume > 0x7F, 1P Crime War.
+            byte[] cardA = BuildRichValidCardBytes(directory);
+            cardA[Slot2RecordOffset + 0x34] = 0xFE; // (sbyte)-2
+            cardA[Slot2RecordOffset + 0x45] = 0;    // FrontEndListFlag = 0
+            cardA[Slot2RecordOffset + 0x4C] = 1;    // 1P
+            new byte[] { 0x90, 0x00, 0xA0, 1, 0xFF, 0x05, 0x02, 0x00 }.CopyTo(cardA, Slot2RecordOffset + 0x54);
+            WriteChecksums(cardA);
+            string pathA = Path.Combine(directory, "edge-a.mcr");
+            File.WriteAllBytes(pathA, cardA);
+
+            var flowA = new MenuFlow("/nonexistent/CW/FE.MIS", SceneKind.Level,
+                TextWriter.Null, TextWriter.Null, memoryCard: MemoryCardImage.Open(pathA, TextWriter.Null));
+            var mixerA = new SoundMixer();
+            flowA.FrontEndMixer = mixerA;
+            flowA.ApplyControllerPreset(0, 2); // distinct non-zero pre-load preset
+            OpenLoadFromMain(flowA);
+            Frame(flowA, 90);
+            flowA.HandleKey(Down); flowA.HandleKey(Down);
+            flowA.HandleKey(Enter);
+
+            Assert.Equal(PrecinctAssaultMenus.SetupNoSplit, flowA.FrontEnd.ActiveMenu);
+            Assert.Equal(1, flowA.FrontEnd.GetMenuByte(PrecinctAssaultMenus.SetupNoSplit + 5)); // visible = 1 (1P)
+            Assert.Equal(1, flowA.FrontEnd.GetMenuByte(0x800A377D)); // gAudioOptionsMenuMode = 1
+            Assert.Equal(0xFE, flowA.FrontEnd.CrimeWarProgress);
+            Assert.Equal(0xFE, flowA.FrontEnd.SavedCrimeWarProgress);
+            Assert.Equal(0, flowA.FrontEnd.SelectedMission);
+            Assert.Equal(0, flowA.FrontEnd.ListMin);
+            Assert.Equal(0, flowA.FrontEnd.ListMax);
+            Assert.Equal(0, flowA.ControllerPresetIndex(0)); // (sbyte)0xFF == -1 -> clamped 0, NOT 3!
+            Assert.Equal(3, flowA.ControllerPresetIndex(1)); // (sbyte)5 -> clamped 3
+            Assert.Equal(0x7F, mixerA.MusicVolume);
+            Assert.Equal(0x00, mixerA.VagmVolumeSetting);
+            Assert.Equal(0x7F, mixerA.VoiceVolumeBase);
+            Assert.True(mixerA.StereoSoundMode);
+            IProfileOptionTarget optA = flowA;
+            Assert.Equal(1, optA.PadRumbleEnabled(0)); // 0x02 normalized to 1
+            Assert.Equal(0, optA.PadRumbleEnabled(1));
+
+            // Part B: 2P Precinct Assault with first 4 maps at 10 (unlocks 5th map), map 5 at 7, FrontEndListFlag = 0.
+            byte[] cardB = BuildRichValidCardBytes(directory);
+            new byte[] { 10, 10, 10, 10 }.CopyTo(cardB, Slot2RecordOffset + 0x40);
+            cardB[Slot2RecordOffset + 0x44] = 1; // Split = 1 (PA)
+            cardB[Slot2RecordOffset + 0x45] = 0; // FrontEndListFlag = 0 so map 5 keeps 7
+            cardB[Slot2RecordOffset + 0x4A] = 7; // 5th map = 7
+            cardB[Slot2RecordOffset + 0x4C] = 2; // 2P
+            WriteChecksums(cardB);
+            string pathB = Path.Combine(directory, "edge-b.mcr");
+            File.WriteAllBytes(pathB, cardB);
+
+            var flowB = new MenuFlow("/nonexistent/CW/FE.MIS", SceneKind.Level,
+                TextWriter.Null, TextWriter.Null, memoryCard: MemoryCardImage.Open(pathB, TextWriter.Null));
+            flowB.FrontEnd.PrecinctProgress = 4;
+            flowB.FrontEnd.Ready[0] = 1;
+            flowB.FrontEnd.Ready[1] = 1;
+            OpenLoadFromMain(flowB);
+            Frame(flowB, 90);
+            flowB.HandleKey(Down); flowB.HandleKey(Down);
+            flowB.HandleKey(Enter);
+
+            Assert.Equal(MenuScreen.Hub, flowB.Screen);
+            Assert.Equal(PrecinctAssaultMenus.Hub2PSplit, flowB.FrontEnd.ActiveMenu);
+            Assert.Equal(0, flowB.FrontEnd.PrecinctProgress);
+            Assert.Equal(1, flowB.FrontEnd.UnlockFlag);
+            Assert.Equal(4, flowB.FrontEnd.ListMax);
+            Assert.Equal(5, flowB.FrontEnd.ListCount);
+            Assert.Equal(1, flowB.FrontEnd.ListMode);
+            Assert.Equal(new[] { 0, 0 }, flowB.FrontEnd.Ready);
+            Assert.Equal(0, flowB.FrontEnd.GetMenuByte(0x800A377D));
+            var maps = PrecinctAssaultData.PrecinctAssaultMissionList;
+            Assert.Equal(new byte[] { 10, 10, 10, 10, 7 }, maps.Select(m => flowB.FrontEnd.RecordState[m]).ToArray());
+            Assert.Equal(new byte[] { 10, 10, 10, 10, 7 }, maps.Select(m => flowB.FrontEnd.RecordState2[m]).ToArray());
+        }
+        finally { Directory.Delete(directory, true); }
+    }
+
+    /// <summary>
+    /// Verifies Load-page (page 0) transfer messages, UiHold gating, status-line blink, and Escape back
+    /// against MIPS-oracle observations for empty formatted, full, corrupt, missing, and valid cards.
+    /// </summary>
+    [Fact]
+    public void LoadPageMessagesStatusLineAndUiHoldMatchRetailOracle()
+    {
+        string directory = Directory.CreateTempSubdirectory("fc-load-ui").FullName;
+        try
+        {
+            // 1. Empty formatted card: UiHold = 0, Message = 0x3782, Info = 0, StatusLine = (0, 0x3908).
+            string emptyPath = Path.Combine(directory, "empty.mcr");
+            File.WriteAllBytes(emptyPath, BuildFormattedCard());
+            var emptyFlow = new MenuFlow("/nonexistent/CW/FE.MIS", SceneKind.Level,
+                TextWriter.Null, TextWriter.Null, memoryCard: MemoryCardImage.Open(emptyPath, TextWriter.Null));
+            OpenLoadFromMain(emptyFlow);
+            Frame(emptyFlow, 90);
+            Assert.Equal(0, emptyFlow.FrontEnd.UiHold);
+            Assert.Equal(1, emptyFlow.FrontEnd.UiInteractionEnabled);
+            Assert.Equal(0x3782, emptyFlow.Saves.Message);
+            Assert.Equal(0, emptyFlow.Saves.Info);
+            Assert.Equal(new[] { 0, 0x3908 }, emptyFlow.Saves.StatusLine);
+
+            // 2. Full formatted card with no save file: UiHold = 0, Message = 0x3782 (NOT Save's 0x37B4).
+            var fullFiles = Enumerable.Range(1, 15).Select(i => (i, $"BASLUS-{i:D5}")).ToArray();
+            string fullPath = Path.Combine(directory, "full.mcr");
+            File.WriteAllBytes(fullPath, BuildFormattedCard(fullFiles));
+            var fullFlow = new MenuFlow("/nonexistent/CW/FE.MIS", SceneKind.Level,
+                TextWriter.Null, TextWriter.Null, memoryCard: MemoryCardImage.Open(fullPath, TextWriter.Null));
+            OpenLoadFromMain(fullFlow);
+            Frame(fullFlow, 90);
+            Assert.Equal(0, fullFlow.FrontEnd.UiHold);
+            Assert.Equal(0x3782, fullFlow.Saves.Message);
+            Assert.Equal(new[] { 0, 0x3908 }, fullFlow.Saves.StatusLine);
+
+            // 3. Corrupt save file: UiHold = 0, Message = 0x376E (NOT Save's 0x37C8), StatusLine = (0, 0x3908).
+            byte[] corruptBytes = BuildRichValidCardBytes(directory);
+            corruptBytes[Slot2RecordOffset + 10] ^= 0xFF; // corrupt slot 2 without updating checksum
+            string corruptPath = Path.Combine(directory, "corrupt.mcr");
+            File.WriteAllBytes(corruptPath, corruptBytes);
+            var corruptFlow = new MenuFlow("/nonexistent/CW/FE.MIS", SceneKind.Level,
+                TextWriter.Null, TextWriter.Null, memoryCard: MemoryCardImage.Open(corruptPath, TextWriter.Null));
+            OpenLoadFromMain(corruptFlow);
+            Frame(corruptFlow, 90);
+            Assert.Equal(0, corruptFlow.FrontEnd.UiHold);
+            Assert.Equal(0x376E, corruptFlow.Saves.Message);
+            Assert.Equal(new[] { 0, 0x3908 }, corruptFlow.Saves.StatusLine);
+
+            // 4. Valid card: status line on empty slot 0 stays (0x44C, 0x3908); occupied slot 2 blinks 0x44C <-> 0x3912 on clock bit 9.
+            byte[] validBytes = BuildRichValidCardBytes(directory);
+            string validPath = Path.Combine(directory, "valid.mcr");
+            File.WriteAllBytes(validPath, validBytes);
+            var validFlow = new MenuFlow("/nonexistent/CW/FE.MIS", SceneKind.Level,
+                TextWriter.Null, TextWriter.Null, memoryCard: MemoryCardImage.Open(validPath, TextWriter.Null));
+            OpenLoadFromMain(validFlow);
+            Frame(validFlow, 90);
+            Assert.Equal(1, validFlow.FrontEnd.UiHold);
+            Assert.Equal(0, validFlow.Saves.Message);
+            validFlow.Saves.UpdateDetailScreen(0);
+            Assert.Equal(new[] { 0x44C, 0x3908 }, validFlow.Saves.StatusLine);
+            validFlow.Saves.UpdateDetailScreen(0x200);
+            Assert.Equal(new[] { 0x44C, 0x3908 }, validFlow.Saves.StatusLine); // slot 0 empty: never blinks 0x3912
+
+            validFlow.HandleKey(Down); validFlow.HandleKey(Down); // slot 2 occupied
+            validFlow.Saves.UpdateDetailScreen(0);
+            Assert.Equal(new[] { 0x44C, 0x3908 }, validFlow.Saves.StatusLine);
+            validFlow.Saves.UpdateDetailScreen(0x200);
+            Assert.Equal(new[] { 0x3912, 0x3908 }, validFlow.Saves.StatusLine);
+
+            // Escape from Load returns to Main menu and releases the armed card transfer.
+            validFlow.HandleKey(Escape);
+            Assert.Equal(MenuScreen.Main, validFlow.Screen);
+            Assert.Equal(PrecinctAssaultMenus.MainMenu, validFlow.FrontEnd.ActiveMenu);
+            Assert.False(validFlow.Saves.CardArmed);
+        }
+        finally { Directory.Delete(directory, true); }
+    }
+
+    /// <summary>
+    /// Verifies func_80080984 setter call order (asm/us/main.s:130385-130442) through the real
+    /// ProfileSaveSystem Load confirm path: stereo, SFX, VAGM, voice, rumble(0), rumble(1), preset(0), preset(1).
+    /// </summary>
+    [Fact]
+    public void ApplySelectedProfileCallsOptionSettersInRetailOrder()
+    {
+        string directory = Directory.CreateTempSubdirectory("fc-load-order").FullName;
+        try
+        {
+            byte[] richBytes = BuildRichValidCardBytes(directory);
+            string cardPath = Path.Combine(directory, "order.mcr");
+            File.WriteAllBytes(cardPath, richBytes);
+
+            var fe = new PrecinctAssaultFrontEnd();
+            fe.Panels.SetupDescriptors();
+            var card = new MemoryCardManager(MemoryCardImage.Open(cardPath, TextWriter.Null));
+            var recorder = new RecordingOptionTarget();
+            var saves = new ProfileSaveSystem(fe, card, _ => null, recorder);
+
+            fe.Panels.Activate(PrecinctAssaultMenus.MainMenu, false);
+            fe.Panels.Activate(PrecinctAssaultMenus.ProfileLoad, true);
+            for (int i = 0; i < 90; i++)
+            {
+                saves.UpdateDetailScreen(i * 5);
+                card.VBlank();
+            }
+            saves.HandleInput(5); // slot 1
+            saves.HandleInput(5); // slot 2
+            saves.HandleInput(3); // accept -> ApplySelectedProfile
+
+            Assert.Equal(new[]
+            {
+                "stereo:0",
+                "sfx:63",
+                "vagm:62",
+                "voice:61",
+                "rumble:0:0",
+                "rumble:1:1",
+                "preset:0:3",
+                "preset:1:2",
+            }, recorder.Calls);
         }
         finally { Directory.Delete(directory, true); }
     }
@@ -237,7 +668,25 @@ public sealed class ProfileLoadFlowTests
             Assert.Equal(MenuScreen.Save, flow.Screen);
             Assert.Equal(0x800A36E8u, flow.FrontEnd.ActiveMenu);
             Assert.Equal(before, flow.FrontEnd.PlayerName(0));
+            Assert.True(flow.Saves.CardArmed);
         }
         finally { Directory.Delete(directory, true); }
+    }
+
+    private sealed class RecordingOptionTarget : IProfileOptionTarget
+    {
+        public List<string> Calls { get; } = new();
+        public int SfxVolume => 0x40;
+        public int VagmVolume => 0x40;
+        public int VoiceVolume => 0x40;
+        public int StereoSoundMode => 1;
+        public int PadRumbleEnabled(int port) => 1;
+        public int ControllerPresetIndex(int port) => 0;
+        public void SetStereoSoundMode(int mode) => Calls.Add($"stereo:{mode}");
+        public void SetSfxVolume(int volume) => Calls.Add($"sfx:{volume}");
+        public void SetVagmVolume(int volume) => Calls.Add($"vagm:{volume}");
+        public void SetVoiceVolume(int volume) => Calls.Add($"voice:{volume}");
+        public void SetPadRumbleEnabled(int port, int enabled) => Calls.Add($"rumble:{port}:{enabled}");
+        public void ApplyControllerPreset(int port, int preset) => Calls.Add($"preset:{port}:{preset}");
     }
 }

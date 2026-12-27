@@ -447,8 +447,9 @@ public sealed class MenuFlow : IProfileOptionTarget
     int IProfileOptionSource.VoiceVolume => VolumeWord(3);
     // gInitSoundState (func_80044F8C) boots stereo on; the option row that changes it is not ported.
     int IProfileOptionSource.StereoSoundMode => FrontEndMixer?.StereoSoundMode == true || FrontEndMixer is null && _stereoSoundMode ? 1 : 0;
-    // gInitPadActuators (func_8001E87C) enables both ports; the load adapter retains those words here.
-    int IProfileOptionSource.PadRumbleEnabled(int port) => _padRumbleEnabled[port];
+    // gInitPadActuators (func_8001E87C) enables both ports; no pad actuator consumer exists in this host,
+    // so the adapter retains only the normalized enabled flags (func_8001EB2C / func_8001EC04).
+    int IProfileOptionSource.PadRumbleEnabled(int port) => _padRumbleEnabled[port < 0 ? 0 : port > 1 ? 1 : port];
     private readonly int[] _padRumbleEnabled = { 1, 1 };
     private bool _stereoSoundMode = true;
 
@@ -461,7 +462,8 @@ public sealed class MenuFlow : IProfileOptionTarget
         FrontEndMixer?.SetStereoSoundMode(mode);
     }
     void IProfileOptionTarget.ApplyControllerPreset(int port, int preset) => ApplyControllerPreset(port, preset);
-    void IProfileOptionTarget.SetPadRumbleEnabled(int port, int enabled) => _padRumbleEnabled[port] = enabled;
+    void IProfileOptionTarget.SetPadRumbleEnabled(int port, int enabled) =>
+        _padRumbleEnabled[port < 0 ? 0 : port > 1 ? 1 : port] = enabled != 0 ? 1 : 0;
 
     /// <summary>D_8009B3D4 gMenuHighlightColorCycle: eight palette-entry-0x11 colours as blue, green,
     /// red (SLUS_007.39 file offset 0x8BBD4). Entry 4 is gMenuDepthHighlightRgb (D_8009B3E0).</summary>
@@ -492,8 +494,8 @@ public sealed class MenuFlow : IProfileOptionTarget
     /// </summary>
     private void HandleSaveInput(uint key)
     {
-        // D_800A36B8 +0x05 is 0 for two players, which merges both pads (gUpdateAndDrawFrontEndMenu.c:203).
-        if (FrontEnd.Session.Players == 2)
+        // D_800A36E8 and D_800A3718 keep mode 0; D_800A36B8 +0x05 is 0 for two players, which merges both pads (gUpdateAndDrawFrontEndMenu.c:203).
+        if (FrontEnd.GetMenuByte(FrontEnd.ActiveMenu + 5) == 0)
             key = key switch { KeyW => KeyUp, KeyS => KeyDown, KeyA => KeyLeft, KeyD => KeyRight, KeyH => KeyEnter, _ => key };
         int action = key switch
         {
