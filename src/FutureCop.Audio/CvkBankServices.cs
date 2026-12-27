@@ -20,9 +20,9 @@ namespace FutureCop.Assets;
 ///   leaf_queue_r8_harness.c:474).
 ///
 /// Retail builds these nodes in the loader outside this band (gLoadQueuedAssets func_80024EC8
-/// dispatches the tagged nodes to gRegisterCvkChunk at gLoadQueuedAssets.c:203-206); the port's
-/// whole-file load has no runtime node queue yet, so a host constructs the node from the chunk
-/// record it delivers.
+/// dispatches the tagged nodes to gRegisterCvkChunk at gLoadQueuedAssets.c:203-206). The port has
+/// no runtime node queue: <see cref="SoundBank.CvkChunks"/> builds the nodes from the archive it
+/// reads whole and the <see cref="SoundMixer"/> constructor submits them in file order.
 /// </summary>
 public sealed class CvkChunkNode
 {
@@ -99,7 +99,10 @@ public sealed class CvkBankSlot
 ///
 /// Modeled globals: D_800A07A8 gSoundSystem (count + items), D_8009F270/D_8009F274 the pending
 /// Cvkh/Cvkb nodes, D_800A0A00 gObjectSlots[8], D_8009F640 gCshdNodeSlots[2], the D_800A0968
-/// gMixerState words +0x04/+0x0C/+0x88 and D_8009FA2C gFrameTickCounter. D_8009F26C
+/// gMixerState words +0x00/+0x04/+0x08/+0x0C/+0x88/+0x8C with the software half of their writers
+/// (gConfigureAudioStreaming func_80022484, gPrimeAudioStream func_80022710,
+/// gStartAudioStreamChannels func_800228F4, gStopAudioStreamPlayback func_80022A64) and D_8009FA2C
+/// gFrameTickCounter. D_8009F26C
 /// gCvkSystemActive is shared with the bound <see cref="SoundMixer"/> through
 /// <see cref="SoundMixer.CvkSystemActive"/> - one global, one model.
 ///
@@ -108,8 +111,10 @@ public sealed class CvkBankSlot
 /// gUploadSoundBankToSpu (the SPU bank upload - its 64-byte rounding stays in
 /// <see cref="SoundMixer.UploadCvkSpuData"/> and is not re-ported here), func_800181D4
 /// gFreeBlock, func_800235D4 gInstallCvkGroupSamples (its sample-append reach func_800241D0 is
-/// voice acquisition, outside this band), func_80023478 gShutdownCvkSystem, func_800226D8
-/// gStopAudioStreamAndClearChannels and func_8002A23C gRestartVagmStreamOnTimeout. An unbound
+/// voice acquisition, outside this band) and func_80023478 gShutdownCvkSystem. The two stream
+/// callees func_800226D8 gStopAudioStreamAndClearChannels and func_8002A23C
+/// gRestartVagmStreamOnTimeout are replaceable the same way, but the first defaults to this band's
+/// <see cref="StopAudioStreamPlayback"/> and <see cref="SoundMixer"/> binds the second. An unbound
 /// adapter is the absent callee: the upload reads as a failed allocation (amount 0, the
 /// gRegisterSoundBank.c:59 arm) and the void callees simply do not run. No native PS1 hardware
 /// parity is claimed from these stand-ins.
@@ -125,9 +130,9 @@ public sealed class CvkBankServices
 
     // gRegisterCvkChunk.c:61,65,69 - the same values ChunkReader.TagValue("Cvkh"/"Cvkb"/"Cshd")
     // produces; consts so the dispatch can switch on them like the C.
-    private const uint CvkhTag = 0x43766B68;
-    private const uint CvkbTag = 0x43766B62;
-    private const uint CshdTag = 0x43736864;
+    internal const uint CvkhTag = 0x43766B68;
+    internal const uint CvkbTag = 0x43766B62;
+    internal const uint CshdTag = 0x43736864;
 
     private readonly SoundMixer _mixer;
 
@@ -140,6 +145,7 @@ public sealed class CvkBankServices
             Slots[i] = new CvkBankSlot();
         CshdSlots = new CvkChunkNode?[2];
         BankItems = new byte[]?[BankSlotCount + 1];
+        StopAudioStreamAndClearChannels = StopAudioStreamPlayback;
     }
 
     /// <summary>D_8009F26C gCvkSystemActive, shared with the bound mixer: read by the chunk
@@ -176,17 +182,30 @@ public sealed class CvkBankServices
 
     /// <summary>D_8009FA2C gFrameTickCounter, read by the pair deadline
     /// (gRegisterPendingCvkPair.c:62), the slot poll (gPollCvkBankSlots.c:68) and the stream
-    /// deadline (gPollAudioStreamStop.c:49).</summary>
+    /// deadline (gPollAudioStreamStop.c:49). The owning <see cref="SoundMixer"/> advances it on every
+    /// sound update, before the stream poll reads it.</summary>
     public int FrameTickCounter { get; set; }
+
+    /// <summary>D_800A0968 gMixerState +0x00: the configured byte gIsAudioStreamConfigured
+    /// (func_800226C8) returns.</summary>
+    public bool StreamConfigured { get; private set; }
 
     /// <summary>D_800A0968 gMixerState +0x04: the active-stream gate of gPollAudioStreamStop.c:46.</summary>
     public int StreamActive { get; set; }
+
+    /// <summary>D_800A0968 gMixerState +0x08: the availability word gPrimeAudioStream.c:72 sets and
+    /// gStartAudioStreamChannels.c:87 requires.</summary>
+    public int StreamAvailable { get; private set; }
 
     /// <summary>D_800A0968 gMixerState +0x0C: the stop request of gPollAudioStreamStop.c:47.</summary>
     public int StreamStopRequest { get; set; }
 
     /// <summary>D_800A0968 gMixerState +0x88: the stream deadline of gPollAudioStreamStop.c:49-50.</summary>
     public int StreamDeadline { get; set; }
+
+    /// <summary>D_800A0968 gMixerState +0x8C: the stream timeout in ticks
+    /// (gConfigureAudioStreaming.c:104,117).</summary>
+    public uint StreamTimeoutInterval { get; private set; }
 
     /// <summary>func_80021898 gUploadSoundBankToSpu (gUploadSoundBankToSpu.c:46-72), called by
     /// func_80021CB0 as (entry, arg1, arg3, arg4) (gRegisterSoundBank.c:58): the bank upload
@@ -207,7 +226,9 @@ public sealed class CvkBankServices
     public Action? ShutdownCvkSystem { get; set; }
 
     /// <summary>func_800226D8 gStopAudioStreamAndClearChannels, dispatched on a stop request
-    /// (gPollAudioStreamStop.c:48).</summary>
+    /// (gPollAudioStreamStop.c:48) and by the VAGM initialize and shutdown. Defaults to
+    /// <see cref="StopAudioStreamPlayback"/>; the second callee, gClearAudioStreamSpuBuffers
+    /// (func_80022C68), only clears SPU buffer addresses the port does not model.</summary>
     public Action? StopAudioStreamAndClearChannels { get; set; }
 
     /// <summary>func_8002A23C gRestartVagmStreamOnTimeout, run after the expired deadline is
@@ -392,6 +413,76 @@ public sealed class CvkBankServices
     /// wrapper func_800462D0 calls at gUpdateSoundVoiceAssignments.c:213; it adds no decisions
     /// of its own. <see cref="SoundMixer"/> dispatches through this when a band is bound.</summary>
     public void ServiceAudioStreamStop() => PollAudioStreamStop();
+
+    /// <summary>
+    /// func_80022484 gConfigureAudioStreaming (gConfigureAudioStreaming.c:66-130): clears the 0x98
+    /// bytes of gMixerState (:91), derives the timeout interval from the block size and the rate in
+    /// unsigned arithmetic (:104,117) and sets the configured byte (:128). The C returns the result
+    /// of gAssignAudioStreamSpuBuffers, which is negative only without the SPU base D_8009F27C. That
+    /// word is set together with gCvkSystemActive (gInitCvkStreamSubsystem.c:101-105) and cleared
+    /// before it (gShutdownCvkSystem.c:59-73), and the only caller checks gCvkSystemActive first
+    /// (gInitializeVagmAudioStream.c:56), so the failure has no counterpart here.
+    /// </summary>
+    internal void ConfigureAudioStreaming(uint rate, uint blockBytes)
+    {
+        ResetAudioStreamController();
+        StreamTimeoutInterval = unchecked(((blockBytes * 3 + (blockBytes >> 1)) * 300 / rate + 10) * 3);
+        StreamConfigured = true;                                            // :128
+    }
+
+    /// <summary>func_80022CA8 gResetAudioStreamController (gResetAudioStreamController.c:65-88), the
+    /// modeled words; the timeout interval +0x8C survives it.</summary>
+    private void ResetAudioStreamController()
+    {
+        StreamConfigured = false;                                           // :71
+        StreamActive = 0;                                                   // :72
+        StreamDeadline = 0;                                                 // :73
+        StreamAvailable = 0;                                                // :74
+        StreamStopRequest = 0;                                              // :75
+    }
+
+    /// <summary>
+    /// func_80022710 gPrimeAudioStream (gPrimeAudioStream.c:45-75): resets the controller, sets the
+    /// configured byte again, submits the first SPU transfer and polls for its completion with a
+    /// 0xFFFF budget. The availability word is set whenever the counter is nonzero afterwards
+    /// (:71-73), and the poll's post-decrement leaves -1 on a timeout (:67-69; retail
+    /// 80022774-80022798, with the decrement in the branch delay slot). The word is therefore set
+    /// both when the transfer completes and when it never does; only a completion on the very last
+    /// poll misses it. No transfer completion is assumed here.
+    /// </summary>
+    internal void PrimeAudioStream()
+    {
+        ResetAudioStreamController();                                       // :53
+        StreamConfigured = true;                                            // :55
+        StreamAvailable = 1;                                                // :71-73
+    }
+
+    /// <summary>
+    /// func_800228F4 gStartAudioStreamChannels (gStartAudioStreamChannels.c:79-116): only with the
+    /// availability word set (:87) does the stream become active (:88) and take the deadline
+    /// tick + interval (:111); otherwise the result is -1 (:113). The SPU interrupt (:90-91) and the
+    /// two channel voices (:94-110) are hardware the port does not have.
+    /// </summary>
+    internal int StartAudioStreamChannels()
+    {
+        if (StreamAvailable == 0) return -1;                                // :87,113
+        StreamActive = 1;                                                   // :88
+        StreamDeadline = unchecked(FrameTickCounter + (int)StreamTimeoutInterval); // :111
+        return 0;
+    }
+
+    /// <summary>
+    /// func_80022A64 gStopAudioStreamPlayback (gStopAudioStreamPlayback.c:57-78): does nothing
+    /// without an active stream (:61-63); otherwise clears the configured byte, the active word and
+    /// the availability word (:67-69). The stop request and the deadline keep their values.
+    /// </summary>
+    private void StopAudioStreamPlayback()
+    {
+        if (StreamActive == 0) return;                                      // :61
+        StreamConfigured = false;                                           // :67
+        StreamActive = 0;                                                   // :68
+        StreamAvailable = 0;                                                // :69
+    }
 
     /// <summary>
     /// func_80023930 gRegisterCvkChunk (gRegisterCvkChunk.c:54-96), the chunk producer entry:

@@ -408,7 +408,14 @@ public sealed class SoundMixer
         if (outputSampleRate <= 0) throw new ArgumentOutOfRangeException(nameof(outputSampleRate));
         _bank = bank;
         OutputSampleRate = outputSampleRate;
+        CvkServices = new CvkBankServices(this) { RestartVagmStreamOnTimeout = RestartVagmStreamOnTimeout };
         InitSoundState();
+        // gLoadQueuedAssets.c:203-206: every Cshd/Cvkh/Cvkb node of the archive goes to
+        // gRegisterCvkChunk. No SPU transfer is ported, so the upload adapter is unbound and each
+        // pair ends in the failed-upload arm of gRegisterSoundBank.c:59; playback keeps using the
+        // statically decoded tables of the bank.
+        foreach (var node in bank.CvkChunks)
+            CvkServices.RegisterCvkChunk(node);
     }
 
     public int ActiveVoiceCount
@@ -1313,6 +1320,10 @@ public sealed class SoundMixer
         int delta = deltaTicks < 0                                  // :160-173: clamp [0, 0x12C]
             ? 0
             : (deltaTicks < 0x12D ? deltaTicks : MaxVoiceUpdateDeltaTicks);
+        // :150-154: the raw delta is gFrameTickCounter - gLastSoundUpdateTick, and the update then
+        // stores the counter as the new last tick. The hosts pass that delta, so the counter the
+        // stream poll of :213 reads is the last tick plus the unclamped delta.
+        _lastSoundUpdateTick = CvkServices.FrameTickCounter = unchecked(_lastSoundUpdateTick + deltaTicks);
 
         // :180-211: D_800A10E0[0..5] weapon-loop grace and 30-tick expiry -> gReleaseSoundVoice.
         for (int i = _voices.Count - 1; i >= 0; i--)
@@ -1335,8 +1346,8 @@ public sealed class SoundMixer
 
         // :213 func_8002441C (gServiceAudioStreamStop -> gPollAudioStreamStop): the deferred
         // stream stop and deadline dispatch runs after the weapon-loop timers and before the
-        // D_8009F744 decay, through the bound CVK band when the host wired one.
-        CvkServices?.ServiceAudioStreamStop();
+        // D_8009F744 decay.
+        CvkServices.ServiceAudioStreamStop();
 
         // :216-225 (asm 800463FC-8004642C): D_8009F744 priority decay without re-linking.
         if (delta > 0)
@@ -1355,12 +1366,16 @@ public sealed class SoundMixer
     /// voices and clears positional channels. The class-2 list D_8009F754 is never walked
     /// (gSoundHaltAllVoices.c:89-99), so the reserved D_800A1810 handles survive the halt - keyed off,
     /// because the halt's 0x27 request to each player entity (gSoundHaltAllVoices.c:76-83) reaches
-    /// func_80047088 :79 and queues their channel key-off through func_800243F8.</summary>
+    /// func_80047088 :79 and queues their channel key-off through func_800243F8. The tracked voice
+    /// (:69-71) and the VAGM stream (:72) stop first.</summary>
     public void StopAll()
     {
         lock (_gate)
         {
-            StreamAudioFlag = false;
+            StreamAudioFlag = false;                                  // :68
+            // :70 func_80023E84, whose tail marks the portrait voice stopped through TrackedVoiceStopped.
+            StopTrackedSoundVoiceLocked(mark: true);
+            ShutdownVagmAudioStream(0);                               // :72 func_80024630(0)
             for (int i = _voices.Count - 1; i >= 0; i--)
             {
                 var voice = _voices[i];
@@ -1394,9 +1409,6 @@ public sealed class SoundMixer
                 _movie.Stopped = true;
                 Monitor.PulseAll(_gate);
             }
-            // gSoundHaltAllVoices calls func_80023E84 (gStopTrackedSoundVoice.c callers), whose tail
-            // marks the portrait voice stopped through TrackedVoiceStopped.
-            StopTrackedSoundVoiceLocked(mark: true);
         }
     }
 
@@ -1417,15 +1429,30 @@ public sealed class SoundMixer
     public bool CvkSystemActive { get; set; } = true;
 
     /// <summary>
-    /// The bound CVK bank band (<see cref="CvkBankServices"/>). <c>func_800462D0</c> calls
-    /// <c>func_8002441C</c> (<c>gServiceAudioStreamStop</c>) at
-    /// <c>gUpdateSoundVoiceAssignments.c:213</c> - after the weapon-loop timer block (:180-211)
-    /// and before the D_8009F744 priority decay (:216-225) - and this property is what that call
-    /// dispatches through. Null leaves the retail call a no-op: the band's gMixerState words
-    /// read as zero, so <c>gPollAudioStreamStop</c> (<c>gPollAudioStreamStop.c:46</c>) finds no
-    /// active stream, exactly like an unconfigured <c>D_800A0968</c>.
+    /// The CVK bank band and the <c>D_800A0968</c> stream words of this mixer. The constructor builds
+    /// it and submits the bank's CVK chunks to it. <c>func_800462D0</c> calls <c>func_8002441C</c>
+    /// (<c>gServiceAudioStreamStop</c>) at <c>gUpdateSoundVoiceAssignments.c:213</c> - after the
+    /// weapon-loop timer block (:180-211) and before the D_8009F744 priority decay (:216-225).
     /// </summary>
-    public CvkBankServices? CvkServices { get; set; }
+    public CvkBankServices CvkServices { get; }
+
+    /// <summary><c>D_8009F344</c> <c>gLastSoundUpdateTick</c>.</summary>
+    private int _lastSoundUpdateTick;
+
+    /// <summary>
+    /// The <c>gStartVagmAudioStream(1)</c> call of <c>gRestartVagmStreamOnTimeout.c:30</c>. The start
+    /// needs the module reader's words, which the reader's owner holds
+    /// (<see cref="StartVagmAudioStream"/>). No host binds it yet, so an expired stream is shut down
+    /// but not restarted (todo 338).
+    /// </summary>
+    public Action<int>? RequestVagmStreamStart { get; set; }
+
+    /// <summary>
+    /// The <c>gStreamStartPending[0] = 1</c> write of <c>gResetVagmStreamState.c:37-39</c>, the module
+    /// reader's stop byte (<c>D_800A0B70 + 0x20</c>), which the owner makes unless its load bit
+    /// <c>0x40</c> is set. No host binds it yet (todo 338).
+    /// </summary>
+    public Action? MarkVagmReaderStopped { get; set; }
 
     /// <summary>
     /// <c>gCvkSpuUploadCursor</c> (<c>D_8009F9BC</c>) as a byte count. The absolute SPU address is not
@@ -1470,10 +1497,10 @@ public sealed class SoundMixer
     public int VagmDeficitScale { get; private set; }
 
     /// <summary>Whether <c>gConfigureAudioStreaming</c> accepted the VAGM stream configuration.</summary>
-    public bool VagmStreamConfigured { get; private set; }
+    public bool VagmStreamConfigured => CvkServices.StreamConfigured;
 
     /// <summary>Whether the VAGM channel pair was started (<c>gStartAudioStreamChannels</c>).</summary>
-    public bool VagmStreamStarted { get; private set; }
+    public bool VagmStreamStarted => CvkServices.StreamActive != 0;
 
     /// <summary>The configured VAGM stream rate (<c>0x37B4</c>, <c>gInitializeVagmAudioStream.c:67</c>).</summary>
     public int VagmStreamRate { get; private set; }
@@ -1489,6 +1516,7 @@ public sealed class SoundMixer
 
     private readonly bool[] _vagmRing = new bool[4];   // D_800A0C50 gVagmRing, occupancy only
     private int _vagmWriteIndex;                        // D_8009F6D4 gVagmWriteIndex
+    private int _vagmReadIndex;                         // D_8009F6CC gVagmReadIndex
 
     /// <summary>
     /// The <c>unk0C</c> write of <c>gStartVagmAudioStream</c> (<c>gStartVagmAudioStream.c:67</c>):
@@ -1509,9 +1537,9 @@ public sealed class SoundMixer
     /// <summary>
     /// The <c>unk08</c> write of <c>gStartVagmAudioStream</c> (<c>gStartVagmAudioStream.c:69</c>):
     /// <c>p-&gt;unk08 = p-&gt;unk4C + p-&gt;unk48 + gVagmNextChunkIndex * 0x6000</c>, the repositioned module
-    /// read position. <see cref="VagmNextChunkIndex"/> never leaves 0 in the port -
-    /// <c>gDequeueVagmChunk</c> (<c>func_8002A398</c>), which advances it per dequeued ring block, is not
-    /// ported - so the index term currently contributes 0.
+    /// read position. <see cref="VagmNextChunkIndex"/> never leaves 0 in the port:
+    /// <c>gDequeueVagmChunk</c> (<c>func_8002A398</c>) derives it from the index and total words of the
+    /// dequeued block, which <see cref="QueueVagmBlock"/> does not receive. The index term contributes 0.
     /// </summary>
     public int VagmStartReadPosition { get; private set; }
 
@@ -1564,26 +1592,27 @@ public sealed class SoundMixer
     /// <c>func_800244A4</c> <c>gInitializeVagmAudioStream</c> (<c>gInitializeVagmAudioStream.c:51-89</c>):
     /// requires the CVK enable, stops a configured stream, sets the command state and the deficit
     /// scale, configures the two-channel stream (rate <c>0x37B4</c>, block <c>0x2FC0</c>, 3 blocks),
-    /// primes it and starts the channels with the volume-setting mix - pans 0 and <c>0x7F</c> in stereo
-    /// mode (:77-79), <c>0x40</c> and <c>0x40</c> otherwise (:81-82). The port has no streaming hardware, so the
-    /// configure/replace/prime chain cannot fail here; the failure arms of the C
-    /// (<c>gShutdownVagmAudioStream</c>) are not modeled.
+    /// takes the first queued block, primes the stream and starts the channels with the volume-setting
+    /// mix - pans 0 and <c>0x7F</c> in stereo mode (:77-79), <c>0x40</c> and <c>0x40</c> otherwise
+    /// (:81-82). An empty ring returns 0 with the stream configured but not active (:71-72). The two
+    /// <c>gShutdownVagmAudioStream(0)</c> failure arms (:69, :74) have no counterpart: see
+    /// <see cref="CvkBankServices.ConfigureAudioStreaming"/> and
+    /// <see cref="CvkBankServices.PrimeAudioStream"/>.
     /// </summary>
     public int InitializeVagmAudioStream()
     {
         lock (_gate)
         {
             if (!CvkSystemActive) return 0;                           // :56
-            if (VagmStreamConfigured)                                 // :57-63 stop + release
-            {
-                VagmStreamConfigured = false;
-                VagmStreamStarted = false;
-            }
+            if (VagmStreamConfigured)                                 // :57-58 func_800226D8
+                CvkServices.StopAudioStreamAndClearChannels?.Invoke();
             VagmCommandState = 1;                                     // :64
             VagmDeficitScale = 0x1C2;                                 // :65
             VagmStreamRate = 0x37B4;                                  // :67 gConfigureAudioStreaming(1, 0x37B4, 2, 0x2FC0, 3, ...)
             VagmStreamBlockBytes = 0x2FC0;
-            VagmStreamConfigured = true;
+            CvkServices.ConfigureAudioStreaming((uint)VagmStreamRate, (uint)VagmStreamBlockBytes);
+            if (!DequeueVagmBlock()) return 0;                        // :71-72 gReplaceVagmAudioStreamBuffer(4)
+            CvkServices.PrimeAudioStream();                           // :73
             int volume = VagmVolumeSetting;                           // func_80045288
             if (StereoSoundMode)                                      // :77-79 func_800451E0 != 0
             {
@@ -1595,9 +1624,64 @@ public sealed class SoundMixer
                 VagmChannelMix0 = (volume, 0x40);
                 VagmChannelMix1 = (volume, 0x40);
             }
-            VagmStreamStarted = true;                                 // :84 gStartAudioStreamChannels
-            return 1;                                                 // gReplaceVagmAudioStreamBuffer(4) result
+            CvkServices.StartAudioStreamChannels();                   // :84, result not read
+            return 1;                                                 // the nonzero dequeued block
         }
+    }
+
+    /// <summary><c>func_8002A398</c> <c>gDequeueVagmChunk</c> (<c>gDequeueVagmChunk.c:35-55</c>), ring
+    /// occupancy only: frees the read slot and advances the read index, or returns false when the slot
+    /// is empty.</summary>
+    private bool DequeueVagmBlock()
+    {
+        if (!_vagmRing[_vagmReadIndex]) return false;                 // :41-42
+        _vagmRing[_vagmReadIndex] = false;                            // :47
+        _vagmReadIndex = (_vagmReadIndex + 1) & 3;                    // :48-51
+        return true;
+    }
+
+    /// <summary>
+    /// <c>func_80024630</c> <c>gShutdownVagmAudioStream</c> (<c>gShutdownVagmAudioStream.c:41-58</c>):
+    /// requires the CVK enable (:43); in command state 1 (:44) a nonzero argument only requests the stop
+    /// for the next stream poll (:45-46) and zero stops at once (:48), then the state clears (:50); the
+    /// stream state reset runs either way (:56). All six retail call sites pass 0 (80024558, 8002458C,
+    /// 8002A24C, 80047580, 8007CAB4, 80080A1C), so shipped code never makes the deferred request.
+    /// </summary>
+    public void ShutdownVagmAudioStream(int defer)
+    {
+        lock (_gate)
+        {
+            if (!CvkSystemActive) return;                             // :43
+            if (VagmCommandState == 1)                                // :44
+            {
+                if (defer != 0)
+                    CvkServices.StreamStopRequest = 1;                // :46 gMarkAudioStreamStopPending
+                else
+                    CvkServices.StopAudioStreamAndClearChannels?.Invoke(); // :48
+                VagmCommandState = 0;                                 // :50
+            }
+            ResetVagmStreamState();                                   // :56 func_8002A544
+        }
+    }
+
+    /// <summary><c>func_8002A544</c> <c>gResetVagmStreamState</c> (<c>gResetVagmStreamState.c:34-43</c>):
+    /// with the call gate set, marks the reader stopped, drains the ring (<c>gDrainVagmRing</c>,
+    /// <c>func_8002A49C</c>) and clears the gate.</summary>
+    private void ResetVagmStreamState()
+    {
+        if (VagmCallGate == 0) return;                                // :36
+        MarkVagmReaderStopped?.Invoke();                              // :37-39
+        while (DequeueVagmBlock()) { }                                // :40, the same slot and index steps
+        VagmCallGate = 0;                                             // :41
+    }
+
+    /// <summary><c>func_8002A23C</c> <c>gRestartVagmStreamOnTimeout</c>
+    /// (<c>gRestartVagmStreamOnTimeout.c:26-32</c>), the expiry callee of the stream poll.</summary>
+    private void RestartVagmStreamOnTimeout()
+    {
+        if (VagmCallGate == 0) return;                                // :28
+        ShutdownVagmAudioStream(0);                                   // :29
+        RequestVagmStreamStart?.Invoke(1);                            // :30
     }
 
     /// <summary>
@@ -1621,9 +1705,8 @@ public sealed class SoundMixer
                 VagmPrimeBlockCount++;
                 if (VagmPrimeBlockCount >= 2)
                 {
-                    // The C runs gResetVagmStreamState when the initialize fails; the ported
-                    // initialize cannot fail (no streaming hardware), so that arm is unreachable.
-                    VagmCallGate = InitializeVagmAudioStream() != 0 ? 1 : 0;
+                    if (InitializeVagmAudioStream() == 0) ResetVagmStreamState(); // :148
+                    else VagmCallGate = 1;                            // :149
                 }
             }
             else
@@ -1748,6 +1831,7 @@ public sealed class SoundMixer
     {
         lock (_gate)
         {
+            CvkServices.FrameTickCounter = frameTick;
             if (!SpuBasePresent) StopTrackedSoundVoiceLocked(mark: true); // :52
             if (ValidateTrackedHandleLocked())                             // :53 func_800474C4 == 1
             {
@@ -1802,6 +1886,9 @@ public sealed class SoundMixer
     {
         lock (_gate)
         {
+            // This call is part of func_800462D0, so the caller's absolute counter is also the last
+            // update tick (gUpdateSoundVoiceAssignments.c:150-154): it corrects the accumulated value.
+            _lastSoundUpdateTick = CvkServices.FrameTickCounter = frameTick;
             if (_trackedDeadline != 0)
             {
                 if (_trackedDeadline > frameTick + 0xBB8 || _trackedDeadline < frameTick) // :70-71
