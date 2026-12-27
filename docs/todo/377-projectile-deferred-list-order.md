@@ -1,4 +1,4 @@
-Status: OPEN — projectile blast semantics are assigned to message 4, but their shared deferred scheduling and list order are not faithfully represented.
+Status: OPEN — projectile blast semantics are assigned to message 4, but their shared deferred scheduling, kind-0xF contact step and list order are not faithfully represented.
 
 ## Problem and evidence
 
@@ -20,6 +20,12 @@ frame-relative pair timing, not global message order or exact interleaving with 
 The direct and lob helpers call radial from that tick rather than an actual message-4 dispatch.
 This was present before round 2; no visible impact has yet been demonstrated. TODO 375 separately
 tracks radial recipient-table admission and order.
+
+Kind-0xF shots also skip one motion step on contact (base defect, found in review round 3):
+`gStepProjectileMotion.c` still advances the shot once before the message-4 blast, whereas
+`LevelWeapons.RetireKind15` marks it stopped immediately; in the probe weapons 0x22 and 0x24
+blasted at the contact point. Fix: route kind 0xF through the same pending-contact path as kind 7
+(`Kind15Motion.ContactPending`).
 
 ## Acceptance
 
