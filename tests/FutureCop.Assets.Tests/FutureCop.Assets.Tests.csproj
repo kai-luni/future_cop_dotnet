@@ -32,6 +32,7 @@
   </ItemGroup>
   <ItemGroup>
     <None Include="../golden/profile-save.vectors" CopyToOutputDirectory="PreserveNewest" Link="golden/profile-save.vectors" />
+    <None Include="../golden/menu-draw.vectors" CopyToOutputDirectory="PreserveNewest" Link="golden/menu-draw.vectors" />
     <None Include="../golden/profile-save-disc.vectors" CopyToOutputDirectory="PreserveNewest" Link="golden/profile-save-disc.vectors" />
     <None Include="../golden/drone-position.vectors" CopyToOutputDirectory="PreserveNewest" Link="golden/drone-position.vectors" />
     <None Include="../golden/mech-input.vectors" CopyToOutputDirectory="PreserveNewest" Link="golden/mech-input.vectors" />

@@ -60,6 +60,10 @@ public sealed class PadMapping
         9, 10, 0, 2, 1, 3, 12, 8, 11, 5, 4, 7, 6, 13,
     };
 
+    /// <summary>D_8009BFD4[preset * 14 + button]: the action slot a preset gives one of the 14 buttons of
+    /// D_8009BEF4, as gDrawVehicleSchematic.c:145 reads it for the labels.</summary>
+    public static int PresetSlot(int preset, int button) => PresetSlots[preset * 14 + button];
+
     /// <summary>
     /// func_8007BFCC gApplyControllerPreset(port, value): value clamped to 0..3, slot
     /// D_8009BFD4[value * 14 + i] receives D_8009BEF4[i].value. Preset 0 (the boot default,

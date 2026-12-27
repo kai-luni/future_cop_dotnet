@@ -763,10 +763,12 @@ sealed class MenuWindow : IDisposable
         // Retail panel backdrop (todo 275): the composed descriptor picture over the flat fill;
         // RenderMenuFrame keeps the 0x10182e flat fill when no backdrop is available.
         DrawMenuBackground(backdrop, panel);
-        Text(panel.Heading, 50, 0x73c5ff);
-        if (panel.Round is { } round) Text(round, 68, 0xffffff);
-        foreach (var row in X11PanelLayout.Rows(panel.Entries, panel.Selected, width, MeasureText))
-            TextAt(row.Text, row.X, row.Y, row.Color);
+        if (!panel.RetailFrame) {
+            Text(panel.Heading, 50, 0x73c5ff);
+            if (panel.Round is { } round) Text(round, 68, 0xffffff);
+            foreach (var row in X11PanelLayout.Rows(panel.Entries, panel.Selected, width, MeasureText))
+                TextAt(row.Text, row.X, row.Y, row.Color);
+        }
         Text(panel.Hint, 218, 0xc0c0c0);
         DrawFileNotice(unavailableArchive, 4);
         DrawFileNotice(failedMission, 155);
