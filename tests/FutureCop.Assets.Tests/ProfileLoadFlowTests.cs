@@ -657,9 +657,8 @@ public sealed class ProfileLoadFlowTests
     /// Verifies boot profile transfer (gGameMain.c:222-235, gStepBootProfileTransfer.c:25-44,
     /// gApplySavedOptionsIfValid.c:32-39) across all six MIPS-oracle card states: rich valid card
     /// (applies global +0x40C options without modifying session/names, and carries into FrontEndMixer),
-    /// muted global VAGM (keeps FrontEndMixer VAGM stopped on attach), corrupt options block,
-    /// corrupt slot-2 record only (whole-image checksum failure skips ApplySavedOptionsIfValid),
-    /// empty formatted card, unformatted card, and no card.
+    /// corrupt options block, corrupt slot-2 record only (whole-image checksum failure skips
+    /// ApplySavedOptionsIfValid), empty formatted card, unformatted card, and no card.
     /// </summary>
     [Fact]
     public void BootProfileTransferMatchesRetailOracleAcrossValidCorruptEmptyUnformattedAndMissingCards()
@@ -702,7 +701,7 @@ public sealed class ProfileLoadFlowTests
             Assert.Equal(2, richFlow.ControllerPresetIndex(1));
             Assert.Equal(0, richOpts.PadRumbleEnabled(0));
             Assert.Equal(1, richOpts.PadRumbleEnabled(1));
-            // Attaching SoundMixer after boot (Program.cs:78) inherits boot-loaded audio/stereo words:
+            // A SoundMixer attached after boot (Program.cs order) inherits the boot-loaded audio/stereo words:
             var bootMixer = new SoundMixer();
             richFlow.FrontEndMixer = bootMixer;
             Assert.Equal(0x3F, bootMixer.MusicVolume);
@@ -930,11 +929,13 @@ public sealed class ProfileLoadFlowTests
     }
 
     /// <summary>
-    /// Retail FE.MIS boot transfer with muted global VAGM (0x00) carries into FrontEndMixer and
-    /// MenuAudio playback enable on attach (matching Program.cs startup sequence).
+    /// Boot transfer of a card with a muted global VAGM word (0x00), with the retail FE.MIS and its sound
+    /// bank: the word reaches the mixer the host attaches after boot (Program.cs startup order).
+    /// Covers the audio words only. The VAGM start/stop arms of gApplySavedAudioSettings
+    /// (func_8002A16C/func_80024630) are not bound in this host and stay open in todo 322.
     /// </summary>
     [RetailFact]
-    public void BootProfileTransferWithMutedGlobalVagmKeepsFrontEndStreamStoppedOnMixerAttach()
+    public void BootProfileTransferCarriesMutedGlobalVagmWordIntoMixerAttachedAfterBoot()
     {
         string? disc = LevelTerrainTests.FindDisc();
         string? fePath = disc == null ? null : Path.Combine(disc, "CW", "FE.MIS");
@@ -960,12 +961,54 @@ public sealed class ProfileLoadFlowTests
             var mixer = new SoundMixer(SoundBank.FromMisFile(fePath), MenuMusic.SampleRate);
             flow.FrontEndMixer = mixer;
             Assert.Equal(0, mixer.VagmVolumeSetting);
-            // gIsVagmAudioStreamActive (func_8002A58C) is D_8009F6DC != 0; the base SoundMixer exposes
-            // that word as VagmCallGate, so the next assertion is the same check.
+            Assert.Equal(0x3F, mixer.MusicVolume);
+            Assert.Equal(0x3D, mixer.VoiceVolumeBase);
+            Assert.False(mixer.StereoSoundMode);
+            // Attaching starts no stream: the call gate D_8009F6DC keeps its initial 0. This does not
+            // show the mute deciding it, because no start arm exists here for any volume.
             Assert.Equal(0, mixer.VagmCallGate);
-            Assert.False(flow.AudioPlaybackEnabled);
+            // gApplySavedAudioSettings never calls gSetAudioPlaybackEnabled (func_80047690), so the
+            // movie-guard flag keeps its boot value.
+            Assert.True(flow.AudioPlaybackEnabled);
         }
         finally { Directory.Delete(directory, true); }
+    }
+
+    /// <summary>
+    /// Retail initialises the audio words once at boot (gInitSoundState), so they outlive a level. The
+    /// host detaches the menu mixer on SceneEntered and attaches a new one on SceneLeft (Program.cs):
+    /// the words, including changes made on the old mixer itself, must reach the new mixer.
+    /// </summary>
+    [Fact]
+    public void AudioWordsSurviveReplacingTheFrontEndMixer()
+    {
+        var flow = new MenuFlow("/nonexistent/CW/FE.MIS", SceneKind.Level, TextWriter.Null, TextWriter.Null);
+        IProfileOptionTarget options = flow;
+        var first = new SoundMixer();
+        flow.FrontEndMixer = first;
+        Assert.Equal((0x40, 0x40, 0x40, true),
+            (first.MusicVolume, first.VagmVolumeSetting, first.VoiceVolumeBase, first.StereoSoundMode));
+        options.SetSfxVolume(0x11);
+        options.SetVagmVolume(0x22);
+        options.SetVoiceVolume(0x33);
+        options.SetStereoSoundMode(0);
+        Assert.Equal((0x11, 0x22, 0x33, false),
+            (first.MusicVolume, first.VagmVolumeSetting, first.VoiceVolumeBase, first.StereoSoundMode));
+        first.SetSfxVolume(0x12);
+        first.SetVagmVolumeSetting(0x23);
+        first.SetVoiceVolume(0x34);
+        first.SetStereoSoundMode(1);
+
+        flow.FrontEndMixer = null;
+        Assert.Equal((0x12, 0x23, 0x34, 1),
+            (options.SfxVolume, options.VagmVolume, options.VoiceVolume, options.StereoSoundMode));
+        options.SetVagmVolume(0);
+        options.SetStereoSoundMode(0);
+
+        var second = new SoundMixer();
+        flow.FrontEndMixer = second;
+        Assert.Equal((0x12, 0, 0x34, false),
+            (second.MusicVolume, second.VagmVolumeSetting, second.VoiceVolumeBase, second.StereoSoundMode));
     }
 
     [Fact]

@@ -1,5 +1,18 @@
 Status: PARTIAL — the name editor (pkg 1224), `ProfileNameGlyphEncoder` (pkg 1227) and the hub Save screen with its card write (pkg 1230, below) are delivered. The vehicle schematic, HUD/results and gouraud cursor consumers, the Load page and Kai's check stay open.
 
+## Status (2026-12-27): boot profile transfer and loaded audio words
+
+This supersedes the "Boot profile transfer: not ported" row of the pkg 1230 table below. The desktop
+host runs `gStepBootProfileTransfer` with the retail `0x5DC`-tick floor before the boot movies
+(`MenuFlow.RunBootProfileTransfer`); the TV host does not call it. The stereo flag and the three volume words that
+`gApplySavedAudioSettings` loads reach the front-end mixer, also when the host attaches it after the
+transfer or replaces it after a level (`MenuFlow.FrontEndMixer`).
+
+Open: the last branch of `gApplySavedAudioSettings` is not bound. It stops an
+active VAGM stream when the loaded VAGM volume is 0 (`func_80024630`) and starts an inactive one
+otherwise (`func_8002A16C`). Here a muted VAGM word is stored and shown, but it does not stop the menu
+music. The level mixer does not receive the words.
+
 ## Status (pkg 1230): hub Save to card file
 
 Retail route, executed from `SLUS_007.39` by `tests/host/profile-save/profile_save_oracle.py`: hub item 3

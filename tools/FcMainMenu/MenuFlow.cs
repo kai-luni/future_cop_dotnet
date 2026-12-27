@@ -176,10 +176,37 @@ public sealed class MenuFlow : IProfileOptionTarget
     /// <summary>
     /// The front-end sound system of the menu path: the three volume words D_8009F330/D_8009F334/
     /// D_8009F338 and the preview voice D_8009F91C that gHandleMusicPreviewMenu drives
-    /// (gHandleMusicPreviewMenu.c:95-152). The host attaches its live front-end mixer; without one the
-    /// panel keeps the boot words of gInitSoundState (0x40, 80044F8C.c:57-60) and starts no preview.
+    /// (gHandleMusicPreviewMenu.c:95-152). Retail has one set of audio words, initialised once at boot
+    /// (gInitSoundState, 80044F8C.c:57-60) and then written by gApplySavedAudioSettings (func_80080984)
+    /// and the panel. This host attaches a mixer after the boot profile transfer and replaces it around
+    /// a level, so attaching writes the stereo flag D_8009F730 and the three volume words into the new
+    /// mixer, and detaching takes them back from the old one. Without a mixer no preview starts.
+    /// Deviation: the VAGM start/stop arms of func_80080984 (func_8002A16C/func_80024630) are not bound;
+    /// attaching never starts or stops a stream (todo 322).
     /// </summary>
-    public SoundMixer? FrontEndMixer { get; set; }
+    public SoundMixer? FrontEndMixer
+    {
+        get => _frontEndMixer;
+        set
+        {
+            if (ReferenceEquals(_frontEndMixer, value)) return;
+            if (_frontEndMixer is { } previous)
+            {
+                _stereoSoundMode = previous.StereoSoundMode;
+                _sfxVolumeWord = previous.MusicVolume;
+                _vagmVolumeWord = previous.VagmVolumeSetting;
+                _voiceVolumeWord = previous.VoiceVolumeBase;
+            }
+            _frontEndMixer = value;
+            if (value is null) return;
+            // Setter order of gApplySavedAudioSettings.c:42-45.
+            value.SetStereoSoundMode(_stereoSoundMode ? 1 : 0);
+            value.SetSfxVolume(_sfxVolumeWord);
+            value.SetVagmVolumeSetting(_vagmVolumeWord);
+            value.SetVoiceVolume(_voiceVolumeWord);
+        }
+    }
+    private SoundMixer? _frontEndMixer;
 
     /// <summary>D_8009F468 +0x00 of the audio panel D_800A3778: the selected item index the volume
     /// switches of gHandleMusicPreviewMenu read (gHandleMusicPreviewMenu.c:87-115). Items 0 (accept),
@@ -311,7 +338,8 @@ public sealed class MenuFlow : IProfileOptionTarget
     /// <summary>D_8009F91C: the preview voice handle, null while no voice is allocated.</summary>
     private SoundMixer.SoundVoiceHandle? _previewVoice;
 
-    // Boot words of gInitSoundState (80044F8C.c:57-60), used while no mixer is attached.
+    // Boot words of gInitSoundState (80044F8C.c:57-60). An attached mixer holds the live words; these
+    // carry them while none is attached and into the next one (see FrontEndMixer).
     private int _sfxVolumeWord = 0x40, _vagmVolumeWord = 0x40, _voiceVolumeWord = 0x40;
 
     /// <summary>
@@ -329,19 +357,21 @@ public sealed class MenuFlow : IProfileOptionTarget
 
     private void SetVolumeWord(int row, int volume)
     {
-        // func_800451F8/func_80045238/func_80045294 clamp to 0..0x7F; a host without a mixer keeps the
-        // same clamp in its own three words.
+        // func_800451F8/func_80045238/func_80045294 clamp to 0..0x7F; the host words keep the same clamp.
         int clamped = volume < 0 ? 0 : volume > 0x7f ? 0x7f : volume;
         switch (row)
         {
             case 2:
-                if (FrontEndMixer is null) _vagmVolumeWord = clamped; else FrontEndMixer.SetVagmVolumeSetting(clamped);
+                _vagmVolumeWord = clamped;
+                FrontEndMixer?.SetVagmVolumeSetting(clamped);
                 break;
             case 3:
-                if (FrontEndMixer is null) _voiceVolumeWord = clamped; else FrontEndMixer.SetVoiceVolume(clamped);
+                _voiceVolumeWord = clamped;
+                FrontEndMixer?.SetVoiceVolume(clamped);
                 break;
             default:
-                if (FrontEndMixer is null) _sfxVolumeWord = clamped; else FrontEndMixer.SetSfxVolume(clamped);
+                _sfxVolumeWord = clamped;
+                FrontEndMixer?.SetSfxVolume(clamped);
                 break;
         }
     }
