@@ -4,7 +4,13 @@ The enemy weapon dispatcher can reach a lob-attack action whose spawn callback i
 
 ## Evidence
 
-Status: partial — lob spawner bound, retirement ordering corrected and regression-pinned; Kai playtest, full mission census, the burst-child effect call and map-death impact effects remain open.
+Status: partial — pkg 1230 rework on `task/1230-rework-1` makes enemy lob blasts damage players; full radial recipient ordering (TODO 375), Kai playtest, mission census, burst-child call and map-death effects remain open.
+
+The scheduler-fired `CW/M3A.MIS` record-267 lob now reaches the player; the regression checks
+116 damage at distance 4096 against the existing QEMU-MIPS oracle. Suppressing the separate player
+walk or the player's message-9 base countdown each makes it RED; byte-identical restoration and
+forced rebuilds are GREEN. This one case does not establish the full culled-list parity tracked in
+TODO 375.
 
 ### Delivered at this head
 

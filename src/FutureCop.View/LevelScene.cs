@@ -1062,6 +1062,7 @@ public sealed partial class LevelScene
             // gQueryBaseEntityField selector 5 (func_8002AB8C) reads both D_8009FA58 entries; the
             // scene answers from its real player slots and their live model-derived pair coords.
             PlayerEntitySlot = QueryPlayerEntitySlot,
+            RadialPlayerSlots = _playerEntitySlots,
             HasSlotDescriptor = slot => ObjectRegistry.GetSlotDescriptor(slot) is not null,
             OnRetireFootprint = (entity, record, mask) =>
             {
@@ -2663,8 +2664,7 @@ public sealed partial class LevelScene
     /// <summary>
     /// gProcessDeferredEntityUpdates (:182, 8004CE04.c:49-66). D_800A8F90 holds the players and their
     /// companions (flag 8, gInitPlayerUnit.c:207-208) ahead of runtime-spawned projectiles, and the
-    /// registry objects outside <see cref="EntityWorld.Active"/>. Retiring lethal players from the
-    /// scene's contact passes (enemy fire, player weapons, and pair sweep) before
+    /// registry objects outside <see cref="EntityWorld.Active"/>. Walking every player slot before
     /// <see cref="EntityWorld.ProcessDeferredUpdates"/> ensures gRetirePlayerUnit.c:118's
     /// <c>gFindUnitById(SourceUnitWord &amp; 0x3FFFFFFF)</c> still resolves the lethal
     /// <see cref="ProjectileContact"/> before that projectile's own message 4 clears its runtime id.
@@ -2672,14 +2672,14 @@ public sealed partial class LevelScene
     private void RunDeferredUpdates()
     {
         if (_entities is not { } world) return;
-        foreach (var player in _deferredPlayerDeaths)
+        foreach (var player in _playerEntitySlots)
         {
+            if (player is null) continue;
             if (player.ChildDC is PlayerCompanionEntity { RuntimeId: > 0, Health: < 0 } companion)
                 companion.HandleMessage(4, world, null);
             if (player.RuntimeId > 0 && player.Health < 0)
                 player.HandleMessage(4, world, null);
         }
-        _deferredPlayerDeaths.Clear();
         world.ProcessDeferredUpdates();
         foreach (var proxy in _collisionProxies.Values)
         {
@@ -2692,29 +2692,8 @@ public sealed partial class LevelScene
         }
     }
 
-    private readonly List<PlayerUnit> _deferredPlayerDeaths = new();
-
-    private (bool FirstAlive, bool SecondAlive) SnapshotPlayerHealthNonNegative() =>
-        (_playerUnit is { Health: >= 0 }, _secondPlayerUnit is { Health: >= 0 });
-
-    private void QueueLethalPlayerTransitions((bool FirstAlive, bool SecondAlive) before)
-    {
-        if (before.FirstAlive && _playerUnit is { Health: < 0 } p1 && !_deferredPlayerDeaths.Contains(p1))
-            _deferredPlayerDeaths.Add(p1);
-        if (before.SecondAlive && _secondPlayerUnit is { Health: < 0 } p2 && !_deferredPlayerDeaths.Contains(p2))
-            _deferredPlayerDeaths.Add(p2);
-    }
-
-    /// <summary>
-    /// func_80026D5C (:192) with any players taken below 0 queued for the next frame's
-    /// <see cref="RunDeferredUpdates"/>.
-    /// </summary>
-    private void RunPairSweep()
-    {
-        var before = SnapshotPlayerHealthNonNegative();
-        UpdatePlayerCollisionCandidates();
-        QueueLethalPlayerTransitions(before);
-    }
+    /// <summary>func_80026D5C (:192): update the player collision candidates.</summary>
+    private void RunPairSweep() => UpdatePlayerCollisionCandidates();
 
     /// <summary>func_80026D1C (:209): message 13 to the entities the pair sweep gave a closest partner.</summary>
     private void DispatchClosestMessages()
@@ -4032,9 +4011,9 @@ public sealed partial class LevelScene
     /// <summary>
     /// gSignalFirstTeamRetirement (func_80025CFC.c:40-46), called from the non-session retire path of
     /// gRetirePlayerUnit.c:134-135 (gGameSession->active != 1 and gScreenState != 5). The team is the
-    /// signed slot byte at info+0xC1; the first retirement of a team raises gTeamFlag[slot] and, unless
-    /// info+0xDE is set, plays horn 0x18 with the retail argument pair (0, 0) and channel -1 - not a
-    /// world position, so (0, 0) reaches the mixer as "at the listener" (func_800458E8.c:88-101).
+    /// signed slot byte at info+0xC1; the first retirement of a team raises gTeamFlag[slot] and plays
+    /// positional horn 0x18 if info+0xDE is clear, with argument pair (0, 0) and channel -1.
+    /// gRetirePlayerUnit.c:94 clears that byte before this helper is invoked by its retire caller.
     /// </summary>
     private void OnFirstTeamRetirement(PlayerUnit unit)
     {
@@ -4383,9 +4362,7 @@ public sealed partial class LevelScene
                 if (secondFlags.HasValue && _secondPlayerUnit is { } secondTarget && _secondPlayer is { } fireSecondBody)
                     additionalPlayers = new[] { (secondTarget, PlayerPairCoord(secondTarget.RecordId,
                         fireSecondBody.X, fireSecondBody.Y, fireSecondBody.Z)) };
-                var beforeFire = SnapshotPlayerHealthNonNegative();
                 _enemyFire.Tick(ticks, playerUnit, fireTarget, _entities, additionalPlayers);
-                QueueLethalPlayerTransitions(beforeFire);
                 fireTicks = ticks;
             }
             _weapons?.AdvanceShots(frames);
@@ -4706,12 +4683,9 @@ public sealed partial class LevelScene
     {
         // Both players' projectiles are entries of the one list D_800A8F90 retail walks, player 1's
         // blocks first because they were spawned earlier in the frame (gRunEntityWorldTick steps
-        // D_8009FA58 in list order). Any rival taken below 0 is queued for the next frame's
-        // RunDeferredUpdates (gProcessDeferredEntityUpdates.c:54-60).
-        var before = SnapshotPlayerHealthNonNegative();
+        // D_8009FA58 in list order). Negative health is processed by the next deferred pass.
         DeliverShotContacts(world, _weapons, _walkerWorld?.Players >= 2 ? _secondPlayerUnit : null);
         DeliverShotContacts(world, _secondWeapons, _walkerWorld?.Players >= 2 ? _playerUnit : null);
-        QueueLethalPlayerTransitions(before);
     }
 
     private readonly List<Kind59GlowActor> _glowActors = new();

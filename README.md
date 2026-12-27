@@ -59,8 +59,8 @@ earlier mech-only preview with weapon test fire instead. The hub's Save row writ
 profile to a raw 128 KiB memory card image, `card1.mcr` in the user's local
 application data under `future_cop_dotnet`; the game asks before it formats a new
 card. `FC_MEMORY_CARD=<file>` selects another image and an empty value removes the
-card. Loading a saved profile, other main menu actions and briefing movies are not
-implemented. The menu's key handling lives in
+card. The hub's Load row restores a saved profile from the selected card image.
+Other main menu actions and briefing movies are not implemented. The menu's key handling lives in
 `tools/FcMainMenu/MenuFlow.cs` and is tested in `tests/FutureCop.Assets.Tests/MenuFlowTests.cs`.
 
 The Linux level uses the limited single-player WALK port on static terrain and

@@ -116,7 +116,7 @@ public class ChaseCameraShakeUnitTests
     }
 
     [Fact]
-    public void RetireEmitsTheDeathCue041OnTheFirstDeathOnly()
+    public void RetireEmitsTheDeathCue041OnEachOrdinaryDeath()
     {
         int? sound = null;
         var unit = new PlayerUnit(12, 0, 0, 0, 1000,
@@ -127,7 +127,7 @@ public class ChaseCameraShakeUnitTests
 
         sound = null;
         unit.Respawn();
-        Assert.Equal(1, unit.Retire());             // repeat death: retail's `if (first)` gate
-        Assert.Null(sound);
+        Assert.Equal(1, unit.Retire());             // gRetirePlayerUnit.c:93-105: byte DE is still clear
+        Assert.Equal(PlayerUnit.DeathSound, sound);
     }
 }

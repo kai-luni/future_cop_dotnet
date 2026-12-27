@@ -33,8 +33,9 @@ public readonly record struct RadialBlastField(int StrengthScale, int Radius);
 
 /// <summary>
 /// func_800410BC gApplyRadialContactDamage: walks the active entity list D_800A8F98 (plus the world's
-/// <see cref="EntityWorld.ExtraRadialRecipients"/>, the D_800A8F98 members the port keeps outside the
-/// entity list) and sends message 9 with a strength that falls off linearly with the planar distance.
+/// <see cref="EntityWorld.ExtraRadialRecipients"/>, and the separately held player slots; the latter
+/// walks do not yet reproduce the single retail cull order or capacity (TODO 375). It sends message 9
+/// with a strength that falls off linearly with the planar distance.
 /// The band and cone filters and the inner dead zone are only active when
 /// <see cref="RadialBlastParameters"/> carries them, i.e. under the wrappers
 /// <see cref="ApplyBandedRadialDamage"/> (func_800413EC) and <see cref="ApplyConeContactDamage"/>
@@ -50,9 +51,9 @@ public static class RadialContactDamage
     private const uint LinkedProjectileFlag = 0x200000;
 
     /// <summary>
-    /// func_800410BC over the last culled active list (<see cref="EntityWorld.Active"/>) plus the
-    /// world's <see cref="EntityWorld.ExtraRadialRecipients"/>; the way the projectile and beam call
-    /// sites reach it.
+    /// func_800410BC over the last culled active list (<see cref="EntityWorld.Active"/>), player slots,
+    /// and <see cref="EntityWorld.ExtraRadialRecipients"/>; the projectile and beam call sites reach it.
+    /// The separate walks do not yet reproduce retail's single table (TODO 375).
     /// </summary>
     /// <param name="world">The world whose recipients are walked and whose handler receives message 9.</param>
     /// <param name="pos">Blast centre, three s32 world coordinates (the C's <c>struct Vec3s32</c>).</param>
@@ -84,6 +85,8 @@ public static class RadialContactDamage
         ArgumentNullException.ThrowIfNull(pos);
         var field = ComputeField(strength, radius);
         Walk(world.Active, world, pos, radius, field, sourceWord, source, parameters, gateRuntimeId: true);
+        if (world.RadialPlayerSlots is { } players)
+            Walk(players.OfType<PlayerUnit>(), world, pos, radius, field, sourceWord, source, parameters, gateRuntimeId: true);
         Walk(world.ExtraRadialRecipients, world, pos, radius, field, sourceWord, source, parameters, gateRuntimeId: false);
         return field;
     }

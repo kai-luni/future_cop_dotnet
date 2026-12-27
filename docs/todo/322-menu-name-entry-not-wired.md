@@ -1,10 +1,10 @@
-Status: PARTIAL — the name editor (pkg 1224), `ProfileNameGlyphEncoder` (pkg 1227), and in pkg 1230 the hub Save screen, the Load page, the boot transfer on both hosts, the saved sound words, the retail player-setup and controller-setup drawing and the grid cursor bars are delivered. Open: the items listed under "Open" and Kai's check.
+Status: PARTIAL — the name editor (pkg 1224), `ProfileNameGlyphEncoder` (pkg 1227), and in pkg 1230 the hub Save screen, the Load page, the boot transfer on both hosts, the saved sound words, the retail player-setup and controller-setup drawing and the grid cursor bars are delivered. README now describes profile loading. Open: the items listed under "Open" and Kai's check.
 
 ## Scope decision (Kai, 2026-12-27, updated later the same day)
 
 Physical controller rumble actuator integration is **deferred and not required** for TODO 322 or pkg/1230; it is not an acceptance or integration blocker. The ported rumble-related plumbing (saved rumble setting bytes, the normalized per-port flag and its option setter) **stays as delivered** — do not cut it out of the Load/apply integration. Removing all rumble things later is tracked in TODO 374.
 
-## Status (2026-12-27): name screens, sound words and VAGM stream
+## Delivery (2026-12-27): name screens, sound words and VAGM stream
 
 This section supersedes the older ones below where they differ.
 
@@ -56,7 +56,7 @@ the cursor bar is compared. The two analog-pad scripts pass pad type 7 to the dr
 keyboard host always reports a digital pad. `SavedAudioSettingsTests` covers the sound words, the stream arms
 and the TV boot. No test ran on a TV or a console.
 
-## Status (2026-12-27): boot profile transfer and loaded audio words
+## Historical delivery (2026-12-27): boot profile transfer and loaded audio words
 
 This supersedes the "Boot profile transfer: not ported" row of the pkg 1230 table below. The desktop
 host runs `gStepBootProfileTransfer` with the retail `0x5DC`-tick floor before the boot movies
@@ -69,7 +69,7 @@ active VAGM stream when the loaded VAGM volume is 0 (`func_80024630`) and starts
 otherwise (`func_8002A16C`). Here a muted VAGM word is stored and shown, but it does not stop the menu
 music. The level mixer does not receive the words.
 
-## Status (pkg 1230): hub Save to card file
+## Historical delivery (pkg 1230): hub Save to card file
 
 Retail route, executed from `SLUS_007.39` by `tests/host/profile-save/profile_save_oracle.py`: hub item 3
 of `D_8009BE28`/`D_8009BD10` pushes the profile panel `D_800A36B8`; each of its ten items is
@@ -104,7 +104,7 @@ console. The stereo and rumble bytes hold their boot values because no ported sc
 archive and with the disc's `FE.MIS`: names, messages, state trace, text draws, the record, the
 `0x948`-byte context, every written sector and the final card.
 
-## Status (pkg 1227)
+## Historical delivery (pkg 1227)
 
 Delivered on `task/1227-322` (merge `5b03a83`): `ProfileNameGlyphEncoder.cs`. Names longer than 32
 bytes throw `InvalidOperationException` before any write (retail asm `0x80082318` overflows) —
@@ -214,7 +214,7 @@ Port (read at `33dd6fd`):
 - Filtered runs stay green: `MenuFlowTests` and `FrontEndTextTests`
   (FutureCop.Assets.Tests) and `TvMenuFocusTests` (FutureCop.Gpu.Tests).
 
-## Status (2026-12-21, base 08901699d26d921e6b7a754535eb52aca56e602c, task/1224-322b)
+## Historical delivery (2026-12-21, base 08901699d26d921e6b7a754535eb52aca56e602c, task/1224-322b)
 
 Landed on `task/1224-322b` (one commit, not pushed):
 

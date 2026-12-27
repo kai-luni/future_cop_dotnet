@@ -4,7 +4,12 @@ An accelerating enemy bolt updates its live speed word but continues to integrat
 
 ## Evidence
 
-Status: partial — live-speed integrator, message-4 radial blast and retirement ordering delivered and mutation-pinned; Kai playtest and map-dead impact effects remain open.
+Status: partial — pkg 1230 rework on `task/1230-rework-1` makes radial blasts reach players and preserves deferred retirement; radial recipient ordering (TODO 375), Kai playtest and map-dead impact effects remain open.
+
+The same-frame direct/lob blast deferred-retirement regression remains green after the slot walk was
+changed. `PlayerUnit` now runs the base countdown before restoring and applying the hit, per
+`gHandlePlayerEntityMsg.c:105-116`; the scheduler-fired lob player-damage case and mutation evidence
+are described in TODO 361. TODO 375 owns the remaining culled-table order and admission gap.
 
 ### Delivered at this head
 
