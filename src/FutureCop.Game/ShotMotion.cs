@@ -112,6 +112,28 @@ public static class ShotMotion
     }
 
     /// <summary>
+    /// Near-z basis variant <c>gBuildBasisFromAxisYZ</c> (func_8001937C, gBuildBasisFromAxisYZ.c:50-56),
+    /// selected by <c>gHandleProjectileMsg</c> (func_80036E6C, gHandleProjectileMsg.c:146-156) when
+    /// <c>|dir.x| + |dir.y| &lt; 0x10</c>: <c>row0 = normalize(0, -dz, dx)</c>,
+    /// <c>row1 = d x row0</c>, <c>row2 = d</c>.
+    /// </summary>
+    public static int[] FlightBasisYZ(int[] direction)
+    {
+        ArgumentNullException.ThrowIfNull(direction);
+        if (direction.Length < 3) throw new ArgumentException("direction needs three words", nameof(direction));
+        var row0 = new[] { 0, unchecked(-direction[2]), direction[0] };
+        MechMath.Normalize(row0);
+        var row1 = new int[3];
+        MechMath.GteCross(direction, row0, row1);
+        return new[]
+        {
+            row0[0], row0[1], row0[2],
+            row1[0], row1[1], row1[2],
+            direction[0], direction[1], direction[2],
+        };
+    }
+
+    /// <summary>
     /// The mover's acceleration block (func_80035B7C:435-448): the current 16.16 speed scale grows
     /// by <c>(accel * delta) / 16</c> - with <c>delta = 1</c> tick that is <c>accel / 16</c> - until it
     /// reaches the limit <c>unkD4 &lt;&lt; 4</c>, and never moves when the selector is cleared.

@@ -171,6 +171,25 @@ public sealed record DirectSpawnArgs(
     public byte Kind { get; init; }
 }
 
+/// <summary>Arguments recorded for one gSpawnLobShot call (func_8005E9E4, 8005F6E8.c:259-267).</summary>
+public sealed record LobSpawnArgs(
+    AttackSlot Slot,
+    AttackDefinition Def,
+    int MuzzleX, int MuzzleY, int MuzzleZ,
+    int TargetX, int TargetY, int TargetZ,
+    uint SpawnFlags,
+    byte ShotType,
+    byte Column,
+    EnemyEntity Shooter,
+    EnemyEntity? Target)
+{
+    /// <summary>The firing entity's +0x14 (gSpawnLobShot.c:78: args.flags = ent->unk14 | 0x8000).</summary>
+    public int? ShooterRecordId { get; init; }
+
+    /// <summary>The firing entity's +0x18 (gSpawnLobShot.c:83: args.unk1C = ent->unk18).</summary>
+    public byte Kind { get; init; }
+}
+
 /// <summary>Arguments recorded for the secondary gSpawnTypeAtOwner spawns (func_800402DC, 8005F6E8.c:441-448).</summary>
 public sealed record TypeAtOwnerSpawn(int Column, int Kind, int OwnerRet, int[] Position, int MarkerWord)
 {
@@ -411,6 +430,8 @@ public sealed class EnemyWorld
     public Func<int, int>? OnSpawnTargetedShot { get; set; }
     public List<(int Type, int Column)> LobShots { get; } = new();
     public Func<int, int, int>? OnSpawnLobShot { get; set; }
+    public List<LobSpawnArgs> LobShotRequests { get; } = new();
+    public Func<LobSpawnArgs, int>? OnSpawnLobShotArgs { get; set; }
     public List<(int SeedOrVec, int JitterFlag, uint SpawnFlags)> JitterProjectiles { get; } = new();
     public Func<int[]?, int, uint, int>? OnSpawnJitterProjectile { get; set; }
     public List<(int A0, int A1, int A2, uint Colour)> TracerBeams { get; } = new();
@@ -464,6 +485,20 @@ public sealed class EnemyWorld
         return OnSpawnDirectShot?.Invoke(args)
             ?? throw new NotImplementedException(
                 "EnemyWeaponFire.cs: func_8005E47C direct shot spawn (8005F6E8.c:414) is not part of this headless port");
+    }
+
+    internal int SpawnLobShot(LobSpawnArgs args)
+    {
+        if (OnSpawnLobShotArgs is not null)
+        {
+            LobShots.Add((args.ShotType, args.Column));
+            LobShotRequests.Add(args);
+            return OnSpawnLobShotArgs(args);
+        }
+        if (OnSpawnLobShot is not null)
+            return OnSpawnLobShot(args.ShotType, args.Column);
+        throw new NotImplementedException(
+            "EnemyWeaponFire.cs: func_8005E9E4 lob shot spawn (8005F6E8.c:264) is not part of this headless port");
     }
 
     internal void PlaySound(int id, int x, int z, int arg)

@@ -387,10 +387,94 @@ public sealed class TurretLifecycleTests
         return scene.SpawnedCsacUnitPrimitives;
     }
 
-    /// <summary>In front of the shell, below its centre: the stance the slot-1 muzzle needs (TurretDamageTests).</summary>
+    /// <summary>
+    /// TODO 361: at the close 0x4C00 (19,456-unit) standoff in front of StartTurret (Record 21),
+    /// the CONFT Sky Captain's real key-9/action-4 lob bombs (dmg = 200, w0e = 1638 -> blast radius
+    /// 26,208 &gt; 19,456) land near the parked walker and deliver retail distance-scaled message-9
+    /// radial splash to StartTurret (gUpdateLinkedDamageSource.c:62-64 -&gt;
+    /// gApplyRadialContactDamage.c:185-240 has no team filter), retiring it before 21 player hits.
+    /// Measures player hits (25 dmg, script 1585 arg2 = Actor.Id) and confirms positive Sky Captain
+    /// splash damage and its source; exact QEMU-MIPS radial falloff is pinned in BaseEntityShotQueryTests.
+    /// </summary>
+    [ConftFact]
+    public void CloseRangeEngagementMeasuresPlayerHitsAndSkyCaptainLobSplashIndependently()
+    {
+        var scene = FreshScene(out _);
+        var turret = WaitForUnit(scene, StartTurret);
+        var linked = turret.LinkedTurret!;
+        var world = scene.Entities!;
+        var sky = scene.SkyCaptain!;
+        int skyRecordId = sky.Record!.Id;
+        int playerRecordId = unchecked((int)((uint)scene.Actor.Id & 0x7FFF));
+        var lobDef = Assert.Single(sky.AttackEnv.Table!.Entries, d => d.Key == 9);
+        Assert.Equal(4, lobDef.Type);
+        Assert.Equal(200, lobDef.W0C);
+        int playerHits = 0, splashHits = 0, totalSplashDamage = 0;
+        short lastObservedHp = turret.Health;
+        var runScript = world.OnScript!;
+        world.OnScript = (entity, script, arg1, arg2) =>
+        {
+            if (ReferenceEquals(entity, turret) && script == 1585)
+            {
+                int delta = lastObservedHp - turret.Health;
+                lastObservedHp = turret.Health;
+                if (arg2 == playerRecordId)
+                {
+                    Assert.Equal(25, delta);
+                    playerHits++;
+                }
+                else
+                {
+                    Assert.Equal(skyRecordId, arg2);
+                    Assert.InRange(delta, 1, 200);
+                    splashHits++;
+                    totalSplashDamage += delta;
+                }
+            }
+            runScript(entity, script, arg1, arg2);
+        };
+
+        for (int i = 0; i < scene.Weapons!.Slots.Ammo.Length; i++) scene.Weapons.Slots.Ammo[i] = 100;
+        for (int frame = 0; turret.Health >= 0 && frame < 6000; frame++)
+        {
+            RestoreStance(scene.Walker!, turret, linked); // 0x4C00 = 19,456 < 26,208 blast radius
+            if (scene.PlayerUnit is { } player) player.Health = player.MaxHealth;
+            scene.HeldPadWord = Fire;
+            scene.AdvanceSoloFrame(FrameTicks, 0, 0, AnalogPad.Digital);
+            scene.HeldPadWord = 0;
+            if (scene.Weapons.Shots.Count == 0) continue;
+            int wait = 0;
+            while (scene.Weapons.Shots.Count > 0 && wait < 200)
+            {
+                scene.AdvanceSoloFrame(FrameTicks, 1, 0, AnalogPad.Digital);
+                wait++;
+                frame++;
+            }
+        }
+
+        Assert.True(turret.Health < 0);
+        Assert.True(splashHits > 0, "real Sky Captain key-9 lob blasts must reach StartTurret at 0x4C00 standoff");
+        Assert.True(totalSplashDamage > 0);
+        Assert.Equal(500 - turret.Health, playerHits * 25 + totalSplashDamage);
+        Assert.InRange(playerHits, 1, 20);
+    }
+
+    /// <summary>In front of the shell, below its centre: the stance the render camera uses.</summary>
     private static void RestoreStance(MechBody walker, SpawnedCsacUnit turret, LinkedTurretPlacement linked)
     {
         (walker.X, walker.Y, walker.Z) = (turret.X + 0x6C0, linked.BasePose.Ty - 0x11D0, turret.Z - 0x4C00);
+        walker.Angle = 0;
+    }
+
+    /// <summary>
+    /// Firing stance for player-weapon lifecycle isolation: 0xA000 (40,960) units in front of the
+    /// turret — well inside slot 1's 0x20000 (131,072) leash range and far enough outside the CONFT
+    /// Sky Captain's key-9 lob blast radius (1638 &lt;&lt; 4 = 26,208) that Sky Captain lob bombs aimed
+    /// at the walker cannot splash the turret even when they land short of the walker.
+    /// </summary>
+    private static void RestoreFiringStance(MechBody walker, SpawnedCsacUnit turret, LinkedTurretPlacement linked)
+    {
+        (walker.X, walker.Y, walker.Z) = (turret.X + 0x6C0, linked.BasePose.Ty - 0x11D0, turret.Z - 0xA000);
         walker.Angle = 0;
     }
 
@@ -409,13 +493,11 @@ public sealed class TurretLifecycleTests
         for (int frame = 0; turret.Health >= 0 && frame < 6000; frame++)
         {
             // Every locomotion step snaps the placed walker to the ground and turns it, so the
-            // stance is restored before each trigger frame. The walker also stands in the gun's own
-            // fire for the whole engagement: with the load-scaled speed pair (def + 0x12 = 27, see
-            // gScaleDefinitionSubrecordFields.c:33) one 19456-unit flight takes eleven frames
-            // instead of the two of the raw file word, so the 21 hits of this loop outlast the
-            // player's health bar. This helper covers the turret's retirement, not player survival,
-            // so the health bar is refilled.
-            RestoreStance(scene.Walker!, turret, linked);
+            // firing stance is restored before each trigger frame. Standing 0xA000 (40,960) units
+            // away keeps the turret outside the Sky Captain's 26,208-unit key-9 lob blast radius
+            // without disabling Sky Captain fire or adding a non-retail team filter. The walker
+            // still stands in enemy fire for the whole engagement, so its health bar is refilled.
+            RestoreFiringStance(scene.Walker!, turret, linked);
             if (scene.PlayerUnit is { } player) player.Health = player.MaxHealth;
             scene.HeldPadWord = Fire;
             scene.AdvanceSoloFrame(FrameTicks, 0, 0, AnalogPad.Digital);

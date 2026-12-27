@@ -81,7 +81,21 @@ public class EnemyFireSceneTests
         Assert.Equal(shooterBefore, shooter.Health);
         Assert.Equal(matchBefore, ownerRecordMatch.Health);
         Assert.Equal(playerBefore, scene.PlayerUnit.Health);
+        // Retail retires a contact-dead direct shot on the NEXT frame, not in the contact tick:
+        // the pair sweep that exchanges message 11 runs after this frame's deferred message-4
+        // pass (gRunSoloSessionFrame.c:180-183; gRunSessionFrame.c:228-231), so the unk1C = -1
+        // the contact writes (gHandleDirectShotProjectile.c:144-155) is only processed by the
+        // following frame's gProcessDeferredEntityUpdates (gProcessDeferredEntityUpdates.c:59-60,
+        // message 4 -> gRetireEntityBase.c:141), ahead of that frame's grid pass
+        // (gBuildSingleViewObjectGrid.c:99). The shot is still in flight after the contact tick...
+        Assert.Equal(1, scene.EnemyFire!.ShotCount);
+        // ...and retired by the following advance, which delivers no further contact.
+        TickDirectContacts(scene, playerTeam);
         Assert.Equal(0, scene.EnemyFire!.ShotCount);
+        Assert.Equal(targetBefore - 50, target.Health);
+        Assert.Equal(shooterBefore, shooter.Health);
+        Assert.Equal(matchBefore, ownerRecordMatch.Health);
+        Assert.Equal(playerBefore, scene.PlayerUnit.Health);
     }
 
     [ConftFact]

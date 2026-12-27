@@ -38,8 +38,7 @@ public sealed partial class LevelScene
     public IReadOnlyList<string> ArmyClassWarnings => _armyClassWarnings;
 
     /// <summary>
-    /// Direct shots the army units requested through func_8005E47C (8005F6E8.c:414). The port has
-    /// no enemy projectile entity yet, so the scene exposes the requests instead of dropping them.
+    /// Direct shot requests of the army units, drained by LevelEnemyFire each frame.
     /// </summary>
     public IReadOnlyList<DirectSpawnArgs> ArmyShots =>
         _armyWorld is null ? Array.Empty<DirectSpawnArgs>() : _armyWorld.DirectShots;
@@ -88,8 +87,7 @@ public sealed partial class LevelScene
                 new Vec3(target.Vec5CX, target.Vec5CY, target.Vec5CZ),
                 floors: false,
                 callerS1: 0).Result == 0;
-        // The port has no enemy projectile entity yet; LevelEnemyFire drains the shot requests
-        // from ArmyShots into its own shots every frame, while the func_80047284 sound requests
+        // LevelEnemyFire drains army direct and lob requests each frame. The func_80047284 sound requests
         // (8005F6E8.c:452) play positionally through the level mixer (positional world sfx). SoundsPlayed /
         // ArmySounds stay observable for tests. The id is the definition's +0x1C word of the key the
         // unit record names at source +0x24 (ArmyTypeHandler.ReadDescriptor): in CONFT.MIS the type-5
@@ -98,6 +96,7 @@ public sealed partial class LevelScene
         // bank. Only key 2 carries 0x00; no mobile record uses it, and retail stays silent for it too
         // (func_80047284 skips the 0xFF slot). ArmyFireSoundTests pins these.
         world.OnSpawnDirectShot = _ => 0;
+        world.OnSpawnLobShotArgs = _ => 0;
         world.OnPlaySound = PlayWorldSound;
         // todo 253 (type-20 child): the +0x9C script block the mounted child copies from its carrier
         // (gInitActorFromSpawn.c:225-230) offsets into this pool; the arm gates it on its first byte.
@@ -228,7 +227,9 @@ public sealed partial class LevelScene
             view.Id = id;       // re-attached: valid candidate again
         }
         // The unit behind the view, which a contacted type-26 actor takes as its target.
-        view.Source = _playerEntitySlots.FirstOrDefault(unit => unit is not null && unit.RecordId == id);
+        var playerUnit = _playerEntitySlots.FirstOrDefault(unit => unit is not null && unit.RecordId == id);
+        view.Source = playerUnit;
+        view.Timer324 = playerUnit?.DamageTimer324 ?? 0;
         view.PositionX = target.X;
         view.PositionY = target.Y;
         view.PositionZ = target.Z;
@@ -333,6 +334,8 @@ public sealed partial class LevelScene
         int team = ResolvePlayerTeam(id);
         view.Type18 = unchecked((byte)team);
         view.Team14 = unchecked((ushort)team);
+        var playerUnit = _playerEntitySlots.FirstOrDefault(unit => unit is not null && unit.RecordId == id);
+        view.Timer324 = playerUnit?.DamageTimer324 ?? 0;
         view.PositionX = target.X;
         view.PositionY = target.Y;
         view.PositionZ = target.Z;

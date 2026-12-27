@@ -1006,11 +1006,7 @@ public sealed partial class LevelScene
             return (x, y, z);
         };
         _skyCaptain.AttackEnv.OnSpawnDirectShot = _ => 0;
-        _skyCaptain.AttackEnv.OnSpawnLobShot = (type, column) =>
-        {
-            _skyCaptain.AttackEnv.LobShots.Add((type, column));
-            return 0;
-        };
+        _skyCaptain.AttackEnv.OnSpawnLobShotArgs = _ => 0;
         _skyCaptain.AttackEnv.OnSpawnTracerBeam = (_, _, _, _) => 1;
         _skyCaptain.AttackEnv.OnTargetMessage = _ => { };
         _skyCaptain.AttackEnv.OnPlaySound = PlayWorldSound;
@@ -2098,10 +2094,8 @@ public sealed partial class LevelScene
     public SkyCaptainSystem? SkyCaptain => _skyCaptain;
 
     /// <summary>
-    /// Direct shots the Sky Captain's attack slots requested through func_8005E47C
-    /// (8005F6E8.c:414-416), in fire order - <see cref="ArmyShots"/> for the army world. The port
-    /// has no enemy projectile entity for the boss yet, so the requests stay recorded on
-    /// <see cref="SkyCaptainSystem.AttackEnv"/> like the army's.
+    /// Direct shot requests of the Sky Captain, drained by LevelEnemyFire each frame;
+    /// <see cref="ArmyShots"/> exposes the army world's corresponding queue.
     /// </summary>
     public IReadOnlyList<DirectSpawnArgs> SkyCaptainShots =>
         _skyCaptain is null ? Array.Empty<DirectSpawnArgs>() : _skyCaptain.AttackEnv.DirectShots;
@@ -6067,10 +6061,9 @@ public sealed partial class LevelScene
         BeamQuadPrimitives = QueueBeamGeometry(_weapons, view, ref drawOrder)
             + QueueBeamGeometry(_secondWeapons, view, ref drawOrder);
 
-        // Enemy direct shots in flight (func_8005E47C, 8005F6E8.c:414): the bolt model the attack
-        // definition's +0x20 aRSL entry resolves to, flown by LevelEnemyFire.Tick, drawn with the
-        // same flight-basis matrix path as the player's shots above.
-        EnemyShotPrimitives = QueueEnemyShots(view, ref drawOrder);
+        // Enemy direct and kind-7 lob shots in flight (func_8005E47C / func_8005E9E4): the bolt
+        // models the attack definition's +0x20 aRSL entry resolves to, flown by LevelEnemyFire.Tick.
+        EnemyShotPrimitives = QueueEnemyShots(view, ref drawOrder) + QueueEnemyLobShots(view, ref drawOrder);
 
         // Weapon pickups lying on the map (func_8002FA20). Same pipeline as the shots: local offset
         // from the mech origin, no rotation, sorted into the shared list by depth.
@@ -6730,6 +6723,30 @@ public sealed partial class LevelScene
             rowW1 += dw1y;
             rowW2 += dw2y;
         }
+    }
+
+    /// <summary>Queues the live kind-7 lob models with their flight basis.</summary>
+    private int QueueEnemyLobShots(Gte.Mat view, ref int drawOrder)
+    {
+        if (_enemyFire is not { LobShotCount: > 0 } fire) return 0;
+        int prims = 0;
+        var origin = Pass.Origin;
+        foreach (var shot in fire.LobShotViews)
+        {
+            if (!_modelsById.TryGetValue(shot.ModelId, out var lobModel)
+                || !lobModel.Vertices.TryGetValue(1, out var lobVerts) || lobVerts.Count == 0) continue;
+            var dir = new[] { shot.DirX, shot.DirY, shot.DirZ };
+            // gHandleProjectileMsg.c:146-156: near-z basis choice for kind-7 projectiles.
+            var basis = Math.Abs(shot.DirX) + Math.Abs(shot.DirY) < 0x10
+                ? ShotMotion.FlightBasisYZ(dir)
+                : ShotMotion.FlightBasis(dir);
+            int lx = (shot.X - origin.X) >> 4;
+            int ly = (shot.Y - origin.Y) >> 4;
+            int lz = (shot.Z - origin.Z) >> 4;
+            var local = new Gte.Mat(basis, lx << 4, ly << 4, lz << 4);
+            prims += QueueModel(lobModel, lobVerts, 0, ScriptRender.Compose(local, view), 0xFF, ref drawOrder);
+        }
+        return prims;
     }
 
     /// <summary>
