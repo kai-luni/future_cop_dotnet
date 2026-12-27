@@ -86,16 +86,16 @@ public sealed class PlayerUnitHooks
 /// <para>
 /// Death is retail's own: the entity keeps its runtime id (gRetirePlayerUnit calls
 /// gRetireEntityBase with arg1 = 0, gRetireEntityBase.c:140-142), gains 0x01000010 plus 0xA5 and
-/// counts +0x318 down to the respawn - 1200 ticks on the first death, 150 on a repeat
-/// (func_80058D78:105-107).
+/// counts +0x318 down to the respawn - 1200 ticks if info+0xDE was clear, 150 if it was set
+/// (gRetirePlayerUnit.c:93-105).
 /// </para>
 /// </remarks>
 public sealed class PlayerUnit : LiveEntity
 {
-    /// <summary>func_80058D78:105: respawn countdown of the first death.</summary>
+    /// <summary>func_80058D78:105: respawn countdown when info+0xDE was clear.</summary>
     public const short RespawnTicks = 1200;
 
-    /// <summary>func_80058D78:105: respawn countdown of a repeat death.</summary>
+    /// <summary>func_80058D78:105: respawn countdown when info+0xDE was set.</summary>
     public const short QuickRespawnTicks = 150;
 
     /// <summary>func_800584BC:79: hit flash of a kind-0x10 hit written to info+0x31A.</summary>
@@ -351,15 +351,16 @@ public sealed class PlayerUnit : LiveEntity
     /// <inheritdoc cref="Retire()"/>
     public int Retire(EntityWorld? world)
     {
-        if ((Flags & RetiredFlag) != 0) return 0;                                                // :94 -> gRetireEntityBase:101-103
-        bool first = DeathCount == 0;
+        bool first = MotionBody?.Grab is null or 0;                                              // gRetirePlayerUnit.c:93
+        if (MotionBody is { } body) body.Grab = 0;                                               // :94
+        if ((Flags & RetiredFlag) != 0) return 0;                                                // :95 -> gRetireEntityBase:101-103
         DeathCount++;
         Flags |= RetireFlags;                                                                    // :94 -> gRetireEntityBase:105
         bool sessionActive = SessionActive;
         RuntimeId |= DeadIdBit;                                                                  // :102 o->flags8 |= 0x800000
         var companion = ChildDC as PlayerCompanionEntity;
         companion?.MarkRetiredIdBit();                                                           // :103 o->child->flags8 |= 0x800000
-        _hooks.Retired?.Invoke(this);                                                            // :96-99
+        if (first) _hooks.Retired?.Invoke(this);                                                 // :96-99
         if (sessionActive)
         {
             if (first) _hooks.Sound?.Invoke(this, DeathSound);                                   // :100 (active == 1 only)
@@ -451,14 +452,17 @@ public sealed class PlayerUnit : LiveEntity
     }
 
     /// <summary>
-    /// Message 9 of the player handler (func_8005908C:105-116): the base handler's countdown damage
-    /// is added to the health and then applied as a hit.
+    /// Message 9 (gHandlePlayerEntityMsg.c:105-115): base countdown first, then restore its
+    /// subtraction and apply the ordinary player hit, including invulnerability and shared damage.
     /// </summary>
-    public void ApplyCountdownDamage(int amount, uint source)
+    private void ApplyCountdownDamage(EntityWorld world, AreaHit area)
     {
+        if (ReferenceEquals(area.Source, this)) return;
+        int amount = BaseHandler(9, this, world, area);
         if (amount <= 0) return;
+        if (ChildDC is { } child) child.Flags |= DamagedFlag;
         Health = unchecked((short)(Health + amount));                                            // :114
-        ApplyHit(amount, source);                                                                // :115
+        ApplyHit(amount, unchecked((uint)(area.Source?.RuntimeId ?? 0)));                        // :115
     }
 
     /// <summary>obj+0xC4 == <paramref name="other"/>, resolved through the entry a registry object has in the list.</summary>
@@ -485,7 +489,7 @@ public sealed class PlayerUnit : LiveEntity
             case 5: return 0;                                                                     // :99-104
             case 6: return 0;                                                                     // the viewer calls Tick
             case 9:
-                if (data is AreaHit area) ApplyCountdownDamage(area.Amount, area.SourceWord);
+                if (data is AreaHit area) ApplyCountdownDamage(world, area);
                 return 0;                                                                          // :105-116
             case 10:
                 // gHandlePlayerEntityMsg.c:88-93: the pair gate answers 1 unless the other side is

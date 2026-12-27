@@ -859,8 +859,7 @@ public sealed class LevelEnemyFire
     /// <c>unkA6</c> when <c>unkE4 &amp; 1</c> is set, and calls
     /// <c>gApplyRadialContactDamage(pos, amount, unkD0 &lt;&lt; 8, unkC8)</c> for positive amount.
     /// A player below zero health gets no message 4 here: the players precede every projectile in
-    /// D_800A8F90, so gProcessDeferredEntityUpdates.c:54-60 reaches them on the next frame's walk
-    /// (<c>LevelScene.QueueLethalPlayerTransitions</c>).
+    /// D_800A8F90, so gProcessDeferredEntityUpdates.c:54-60 reaches them on the next frame's walk.
     /// </summary>
     private static void DetonateDirectShot(Shot shot, EntityWorld world)
     {

@@ -213,6 +213,9 @@ public sealed class WeaponRegistryScalingTests
     {
         var scene = NewScene(out var weapons);
         weapons.Equip(new byte[] { 0x20, 1, 0 });
+        // Isolate the reload clock from incidental enemy contact deaths. Retail's info+0x326
+        // invulnerability countdown blocks health loss but does not change weapon ammo spending.
+        scene.PlayerUnit!.Invulnerability326 = short.MaxValue;
         int ammo = weapons.Slots.CounterOf(0, out _);
 
         Frame(scene, PrimaryPad);
@@ -226,6 +229,7 @@ public sealed class WeaponRegistryScalingTests
         while (weapons.Slots.CounterOf(0, out _) == ammo - 1 && frames < 400)
         {
             Frame(scene, PrimaryPad);
+            Assert.False(scene.PlayerUnit!.Dead, $"unexpected death during cadence fixture: frame={frames} timer={weapons.Slots.Timers[0]}");
             frames++;
         }
         Assert.Equal(121, frames);

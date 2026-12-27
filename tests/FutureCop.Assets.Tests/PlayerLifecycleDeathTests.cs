@@ -40,7 +40,7 @@ public class PlayerLifecycleDeathTests
         Assert.Equal(1, retired);                                   // :97-100 fires the hook once
         Assert.Equal(1, unit.DeathCount);
         Assert.True(unit.Dead);                                     // :107 flags24 |= 0xA5
-        Assert.Equal(PlayerUnit.RespawnTicks, unit.RespawnTimer318); // :105 first death = 1200
+        Assert.Equal(PlayerUnit.RespawnTicks, unit.RespawnTimer318); // :105 byte DE clear = 1200
         Assert.Equal(0, unit.HandleMessage(4, world, null));        // :101-103 already retired
         Assert.Equal(1, retired);
 
@@ -58,10 +58,10 @@ public class PlayerLifecycleDeathTests
         Assert.Equal(200, unit.WorldY);
         Assert.Equal(300, unit.WorldZ);
 
-        // A repeat death takes the short 150-tick timer (:105-107).
+        // gRetirePlayerUnit.c:93-105 reads and clears info+0xDE, not the death count.
         Assert.Equal(1, unit.HandleMessage(4, world, null));
         Assert.Equal(2, retired);
-        Assert.Equal(PlayerUnit.QuickRespawnTicks, unit.RespawnTimer318);
+        Assert.Equal(PlayerUnit.RespawnTicks, unit.RespawnTimer318);
     }
 
     // ---- scene-level production path (needs PA/CONFT.MIS) --------------------------------------
@@ -72,6 +72,72 @@ public class PlayerLifecycleDeathTests
         scene.EnableMechMovement();
         scene.EnableFiring();
         return scene;
+    }
+
+    [ConftFact]
+    public void SinkingStateSelectsQuickTimerAndSuppressesSessionDeathEffects()
+    {
+        var scene = CreateScene();
+        var walker = scene.Walker!;
+        // This is a transferred unit-level C case, not evidence that CONFT produces the state.
+        // The actual shipped surface writer is separately exercised in RetirementHornTests.
+        MechWalker.ApplySurfaceAttribute(walker, scene.WalkerWorld!, 1);
+        Assert.Equal(1, walker.Grab);
+        var player = scene.PlayerUnit!;
+        Assert.Equal(1, player.HandleMessage(4, scene.Entities!, null));
+        Assert.Equal(PlayerUnit.QuickRespawnTicks, player.RespawnTimer318); // gRetirePlayerUnit.c:93-105
+        Assert.Equal(0, walker.Grab);
+        Assert.Empty(scene.DeathEffects);
+        Assert.Empty(scene.ArmyAttackWorld!.TypeAtOwnerSpawns);
+    }
+
+    [Fact]
+    public void RadialMessageFlagsCompanionBeforePlayerDamageGate()
+    {
+        var world = new EntityWorld();
+        PlayerCompanionEntity? companion = null;
+        bool flaggedAtDamageGate = false;
+        var player = new PlayerUnit(12, 100, 200, 300, 1000, new PlayerUnitHooks
+        {
+            Invulnerable = _ =>
+            {
+                flaggedAtDamageGate = (companion!.Flags & LiveEntity.DamagedFlag) != 0;
+                return true;
+            },
+        });
+        companion = player.SpawnCompanion(world);
+        // gHandlePlayerEntityMsg.c:113 flags the companion before gApplyPlayerHitDamage at :115.
+        player.HandleMessage(9, world, new AreaHit(0, null, 116));
+        Assert.True(flaggedAtDamageGate);
+    }
+
+    [ConftFact]
+    public void RadialMessage9RunsBaseCountdownButVetoesThePlayerAsItsOwnSource()
+    {
+        var scene = CreateScene();
+        var player = scene.PlayerUnit!;
+        var world = scene.Entities!;
+        var companion = Assert.IsType<PlayerCompanionEntity>(player.ChildDC);
+        var source = world.Units.First(e => e.RuntimeId > 0 && !ReferenceEquals(e, player));
+        short start = player.Health;
+        uint playerFlags = player.Flags, companionFlags = companion.Flags;
+        int scripts = 0;
+        player.DamageScript = 1;
+        world.OnScript = (entity, _, _, _) => { if (ReferenceEquals(entity, player)) scripts++; };
+
+        // Transfer gHandlePlayerEntityMsg.c:105-115 and gStepEntityBaseCountdown.c:80-103.
+        player.HandleMessage(9, world, new AreaHit(0, player, 116));
+        Assert.Equal(start, player.Health);
+        Assert.Equal(playerFlags, player.Flags);
+        Assert.Equal(companionFlags, companion.Flags);
+        Assert.Equal(0, scripts);
+
+        player.Invulnerability326 = 1;
+        player.HandleMessage(9, world, new AreaHit((uint)source.RecordId, source, 116));
+        Assert.Equal(start, player.Health); // ordinary hit is invulnerable, after base subtract/restore
+        Assert.Equal(1, scripts);           // but the base countdown still runs its script
+        Assert.NotEqual(0u, player.Flags & LiveEntity.DamagedFlag);
+        Assert.NotEqual(0u, companion.Flags & LiveEntity.DamagedFlag);
     }
 
     [ConftFact]

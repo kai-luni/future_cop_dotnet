@@ -21,7 +21,16 @@ Mirror player health to the companion on damage, after pinning healing and respa
 - Regression tests with mutation proof: omit the health mirror or reorder the tag lookup, require the corresponding RED, restore byte-identically, force a clean rebuild and require GREEN.
 - Kai's gameplay check when a visible gauge or script branch exposes the difference.
 
-## Status: implemented; gameplay gate open (base `a1b72cc931ccc2a55655686ee4ee24da3351ef02`)
+Status: partial — pkg 1230 rework on `task/1230-rework-1` preserves retirement refill and corrects the info+0xDE timer/effects rule; the listed receiver limits and gameplay gate remain open.
+
+`gRetirePlayerUnit.c:93-105` reads and clears `info+0xDE` before the base retirement guard:
+ordinary deaths use 1200 ticks and cue 0x41, while the sinking state selects 150 ticks and suppresses
+initial effects. Repeat ordinary retirement is pinned in `PlayerLifecycleDeathTests` and
+`ChaseCameraShakeUnitTests`; the sinking timer test transfers the surface writer explicitly and
+is not proof that its CONFT fixture enters that state organically. The shipped M2C frame surface
+path is exercised separately in `RetirementHornTests`. Restoring the death-count selector, removing
+the clear, or unconditionally running retirement effects makes their targeted tests RED; each source
+was restored byte-identically and force-rebuilt GREEN.
 
 - **Acceptance 1 (production tag query reaches companion first; co-op damage mirrors both players):** **COMPLETED**. `LevelScene.QueryMessageByTag` asks each unswept companion before its player (`gSpawnCompanionEntity.c:95`, `gSpawnQueuedEntity.c:54-59`, `gSendMessageByTag.c:44-49`), including pre-sweep retention of a `RuntimeId == 0` companion until `LevelScene.SweepRetiredEntities` unlinks it (`gSweepRetiredEntities.c:50`). `PlayerUnit.ApplyHealthDamage` mirrors `Health` to `ChildDC.Health` (`gApplyPlayerHealthDamage.c:101-102`). Verified via real RPNS VM op-47 bytecode (`RpnsScriptVm.Execute`) across all 14 missions (`BaseEntityReceiverQueryTests`) and a real 2P Crime War `CW/M2C.MIS` scene (`SelectCrimeWar2P`, `PlayerCompanionShotContactTests`).
 - **Acceptance 2 (healing, respawn, retirement health and dead flags consistent with C):** **COMPLETED**.

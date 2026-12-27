@@ -811,6 +811,9 @@ public sealed class EntityWorld
     /// </summary>
     public List<LiveEntity> ExtraRadialRecipients { get; } = new();
 
+    /// <summary>The scene's player slots, which retail's culled radial list also includes.</summary>
+    public IReadOnlyList<PlayerUnit?>? RadialPlayerSlots { get; set; }
+
     /// <summary>D_8009F7A0: the last runtime id handed out.</summary>
     public int IdCounter { get; private set; }
 

@@ -171,15 +171,20 @@ public sealed class GaugeEdgeCueTests
         Assert.Equal(GaugeEdgeState.DefaultSound, cues[1].Id);
         Assert.Same(p2, cues[1].Owner);
 
-        // Negative health clamps to 0 and does not replay.
+        // Once negative, the next deferred pass retires P2 and refills health before the player tick
+        // republishes the gauge (gProcessDeferredEntityUpdates.c:54-60; gRetirePlayerUnit.c:110-112).
         p2.Invulnerability326 = 0;
         p2.ApplyHit(5, 0);
         StepSplit(scene);
-        Assert.Equal(0, scene.SecondPlayerGaugeState);
+        Assert.True(p2.Dead);
+        Assert.Equal(p2.MaxHealth, p2.Health);
+        Assert.Equal(2, scene.SecondPlayerGaugeState);
         Assert.Equal(2, scene.PlayerGaugeState);
-        Assert.Equal(2, cues.Count);
+        Assert.Equal(3, cues.Count);
+        Assert.Equal(PlayerUnit.DeathSound, cues[2].Id);
+        Assert.Same(p2, cues[2].Owner);
 
-        // Mono playback through SoundMixer recorded both cues.
+        // Mono playback through SoundMixer recorded both gauge cues.
         Assert.Equal(2, mixer.RecentPlays.Count(p =>
             p.Kind == SoundMixer.SoundPlayKind.Effect && p.Id == GaugeEdgeState.DefaultSound));
     }

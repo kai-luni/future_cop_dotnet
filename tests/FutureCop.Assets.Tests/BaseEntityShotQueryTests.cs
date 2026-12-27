@@ -489,6 +489,11 @@ public sealed class BaseEntityShotQueryTests
             Assert.Empty(scene.Weapons.Shots);
         }
         else scene.EnableFiring();
+        // The long reserve-drain sequence can leave the player in the retail death countdown;
+        // let the real respawn complete before positioning for the flight-basis fixture.
+        for (int i = 0; i < 160 && scene.PlayerUnit!.Dead; i++)
+            scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital);
+        Assert.False(scene.PlayerUnit!.Dead);
         var walker = scene.Walker!;
         var outpost = scene.Objectives!.Objectives.Single(o => o.Id == 113);
         (walker.X, walker.Y, walker.Z, walker.Angle) = (outpost.X, outpost.Y, outpost.Z - 0xE000, 0x400);
@@ -496,9 +501,14 @@ public sealed class BaseEntityShotQueryTests
         scene.AdvanceWalker(1, 0, AnalogPad.Digital);
         scene.Weapons!.LockedTarget = () => null;
         if (!specialSlot) scene.Weapons.Equip(new byte[] { id, 1, 0 });
+        // The last reserve shot can leave its retail reload timer running across a death.
+        for (int i = 0; specialSlot && i < 200 && scene.Weapons.Slots.Timers[2] > 0; i++)
+            scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital);
         uint fireMask = specialSlot ? WeaponInput.WeaponMask : WeaponInput.PrimaryMask;
         for (int i = 0; i < 6 && scene.Weapons.Shots.Count == 0; i++)
             scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, fireMask, AnalogPad.Digital);
+        Assert.True(scene.Weapons.Shots.Count > 0,
+            $"player health={scene.PlayerUnit!.Health} dead={scene.PlayerUnit.Dead} retired={scene.PlayerUnit.RetiredHandlerActive} deaths={scene.PlayerUnit.DeathCount} timer={scene.PlayerUnit.RespawnTimer318} ammo={scene.Weapons.Slots.Ammo[2]} reserve={scene.Weapons.Slots.Reserve[2]} reload={scene.Weapons.Slots.Timers[2]} button={scene.Weapons.Slots.WeaponState}");
         var shot = scene.Weapons.Shots.First();
         var receiver = new Receiver();
         scene.Entities!.Spawn(receiver);
@@ -992,6 +1002,42 @@ public sealed class BaseEntityShotQueryTests
         Assert.Same(turret, bystanderNear.LastAreaHit.Source);
         Assert.Equal((ushort)116, bystanderNear.LastAreaHit.Amount); // QEMU-MIPS func_800410BC(200, 9824, d=4096)
         Assert.Equal((ushort)74, bystanderFar.LastAreaHit!.Amount);  // QEMU-MIPS func_800410BC(200, 9824, d=6144)
+    }
+
+    [MissionFact("CW/M3A.MIS")]
+    public void SchedulerFiredEnemyLobDamagesPlayerAtCOracleFalloff()
+    {
+        var scene = new LevelScene(RetailMissions.Find("CW/M3A.MIS")!) { EnableCsacSpawner = true };
+        scene.EnableMechMovement();
+        scene.EnableFiring();
+        var turret = scene.Entities!.Units.OfType<CactLinkedPropEntity>().Single(c => c.RecordId == 267);
+        var definition = turret.Placement.Slot.Definition!;
+        Assert.Equal(13, definition.Key);
+        Assert.Equal(4, definition.Type);
+        var fire = scene.EnemyFire!;
+        EnemyShotView? lob = null;
+        for (int f = 0; f < 120 && lob is null; f++)
+        {
+            PutWalker(scene, scene.Walker!, turret.X + 0x6000, turret.Y, turret.Z);
+            scene.PlayerUnit!.Health = 400;
+            scene.AdvanceSoloFrame(RetailClock.LocomotionTicks, 1, 0, AnalogPad.Digital);
+            lob = fire.LobShotViews.FirstOrDefault(v => v.ModelId == definition.ResolvedW20);
+        }
+        Assert.NotNull(lob);
+        var listener = new RadialListener(0x3FF2);
+        for (int f = 0; f < 180 && listener.RadialHits == 0; f++)
+        {
+            var current = fire.LobShotViews.FirstOrDefault(v => v.ModelId == definition.ResolvedW20);
+            Assert.NotNull(current);
+            PutWalker(scene, scene.Walker!, current!.X + 0x1000, current.Y, current.Z);
+            listener.Place(current.X + 0x1000, current.Y, current.Z);
+            if (listener.RuntimeId == 0) scene.Entities.Spawn(listener);
+            scene.PlayerUnit!.Health = 400;
+            scene.AdvanceSoloFrame(RetailClock.LocomotionTicks, 1, 0, AnalogPad.Digital);
+        }
+        Assert.Equal(1, listener.RadialHits);
+        Assert.Equal((ushort)116, listener.LastAreaHit!.Amount); // QEMU-MIPS strength 200, radius 9824, d=4096.
+        Assert.Equal(284, scene.PlayerUnit!.Health);
     }
 
     /// <summary>

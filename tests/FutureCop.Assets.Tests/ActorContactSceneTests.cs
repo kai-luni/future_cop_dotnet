@@ -95,6 +95,29 @@ public class ActorContactSceneTests
         Assert.Equal(0, body.Wall & MechContact.ContactMark);
     }
 
+    [RetailFact]
+    public void LethalShippedPropContactRetiresPlayerOnNextDeferredPass()
+    {
+        var scene = Start("CW/M1A1.MIS");
+        var player = scene.PlayerUnit!;
+        var prop = Prop(scene);
+        Place(scene.Walker!, player, prop.PairCoord!.Value);
+        Solo(scene); // The pair sweep populates the candidate for the next locomotion pass.
+        Assert.Contains(scene.WalkerWorld!.Candidates[0].Entries.Take(scene.WalkerWorld.Candidates[0].Count),
+            e => ReferenceEquals(e.Target, prop) && e.Id == prop.RuntimeId);
+        player.Health = 0;
+        player.ChildDC!.Health = 0;
+        var hits = RecordHits(scene.WalkerWorld);
+        Solo(scene);
+        Assert.Contains(hits, h => h.Source == prop.RuntimeId && h.Amount == 1);
+        Assert.True(player.Health < 0);
+        Assert.False(player.Dead);
+        Solo(scene); // gProcessDeferredEntityUpdates.c:54-60 walks negative-health players.
+        Assert.True(player.Dead || player.RetiredHandlerActive,
+            $"health={player.Health} id={player.RuntimeId} flags={player.Flags:X} deaths={player.DeathCount}");
+        Assert.Equal(1, player.DeathCount);
+    }
+
     /// <summary>gCheckPlayerContactHits.c:130: a candidate whose entity retired since the sweep is skipped.</summary>
     [RetailFact]
     public void RetiredCandidateFailsTheIdMatch()

@@ -70,7 +70,7 @@ public sealed class RetirementHornTests
     }
 
     [ConftFact]
-    public void RetirementHornIsSuppressedByTheSessionPathAndByByteDE()
+    public void RetirementHornIsSuppressedByTheSessionPathAndUsesTheClearedByteDE()
     {
         // gRetirePlayerUnit.c:105-133: an active session takes the gameplay arm, which plays the
         // 0x41 death cue (:100) but never the horn - func_80025CFC only runs in the else arm (:133).
@@ -82,19 +82,20 @@ public sealed class RetirementHornTests
         Assert.Contains(sessionMixer.RecentPlays,
             p => p.Kind == SoundMixer.SoundPlayKind.Effect && p.Id == 0x41); // the session arm ran
 
-        // func_80025CFC.c:44: a set info+0xDE still raises the team flag but plays nothing. The
-        // scene must be non-session, or the session arm would suppress the horn and the DE byte
-        // would never be the deciding gate. info+0xDE is the walker body's +0xDE (Grab).
+        // gRetirePlayerUnit.c:93-94 clears info+0xDE before the non-session arm calls
+        // gSignalFirstTeamRetirement.c:43, so this first retirement sounds even when it entered
+        // with Grab set. The team flag then suppresses a later retirement.
         var scene = NonSessionScene();
         var mixer = new SoundMixer(SoundBank.FromMisFile(Conft));
         scene.SfxMixer = mixer;
         var unit = scene.PlayerUnit!;
         scene.Walker!.Grab = 1;
         Assert.Equal(1, unit.Retire());
-        scene.Walker!.Grab = 0;
+        Assert.Equal(0, scene.Walker!.Grab);
+        Assert.Single(Horns(mixer));
         unit.Respawn();
-        Assert.Equal(1, unit.Retire()); // silent: the DE=1 retire already raised gTeamFlag[slot]
-        Assert.Empty(Horns(mixer));
+        Assert.Equal(1, unit.Retire()); // silent: the first retire already raised gTeamFlag[slot]
+        Assert.Single(Horns(mixer));
     }
 
     // ---- todo 161: the production writer of info+0xDE -------------------------------------------------
@@ -129,7 +130,7 @@ public sealed class RetirementHornTests
     }
 
     [RetailFact]
-    public void RetirementOnASinkingSurfaceSetsTheWalkerGrabByteAndPlaysNoHorn()
+    public void RetirementOnASinkingSurfaceClearsGrabAndPlaysHorn()
     {
         var (scene, mixer) = M2cScene();
         var walker = scene.Walker!;
@@ -146,7 +147,8 @@ public sealed class RetirementHornTests
         Assert.Equal(1, walker.Hazard);
 
         Assert.Equal(1, unit.Retire());
-        Assert.Empty(Horns(mixer));
+        Assert.Equal(0, walker.Grab); // gRetirePlayerUnit.c:94, before gSignalFirstTeamRetirement.
+        Assert.Single(Horns(mixer));
     }
 
     [RetailFact]
