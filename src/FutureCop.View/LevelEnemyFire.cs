@@ -375,7 +375,8 @@ public sealed class LevelEnemyFire
     /// Steps the armed units' attack slots that no mover drives, flies the direct shots the army
     /// world recorded, and delivers their contacts (800620D8.c:99-100).
     /// </summary>
-    public void Tick(int delta, PlayerUnit player, CollisionCoord playerCoord, EntityWorld world)
+    public void Tick(int delta, PlayerUnit player, CollisionCoord playerCoord, EntityWorld world,
+        IReadOnlyList<(PlayerUnit Player, CollisionCoord Coord)>? additionalPlayers = null)
     {
         ArgumentNullException.ThrowIfNull(player);
         _playerView.Timer324 = player.HitFlash31A;   // 8005F6E8.c:245-249: aim direct while it is set
@@ -405,7 +406,7 @@ public sealed class LevelEnemyFire
             effect.Age += delta;
             if (effect.Age > MuzzleEffectLifetime) _muzzleEffects.RemoveAt(i);
         }
-        AdvanceShots(delta, player, playerCoord, world);
+        AdvanceShots(delta, player, playerCoord, world, additionalPlayers);
     }
 
     private bool PlayerMatchesClass(AttackSlot slot) => slot.TargetClass06 switch
@@ -535,7 +536,8 @@ public sealed class LevelEnemyFire
         });
     }
 
-    private void AdvanceShots(int delta, PlayerUnit player, CollisionCoord playerCoord, EntityWorld world)
+    private void AdvanceShots(int delta, PlayerUnit player, CollisionCoord playerCoord, EntityWorld world,
+        IReadOnlyList<(PlayerUnit Player, CollisionCoord Coord)>? additionalPlayers)
     {
         if (_shots.Count == 0) return;
         var active = world.Active.ToArray();
@@ -556,7 +558,7 @@ public sealed class LevelEnemyFire
             CollisionCoord shotCoord = ResolveModel?.Invoke(shot.ModelId) is { } boltModel
                 ? CollisionCoord.FromModel(shot.X, shot.Y, shot.Z, boltModel, basis: ShotMotion.FlightBasis(new[] { shot.DirX, shot.DirY, shot.DirZ }))
                 : new CollisionCoord(shot.X, shot.Y, shot.Z, 0, 0, 0);
-            bool hit = DeliverContacts(shot, shotCoord, player, playerCoord, world, active);
+            bool hit = DeliverContacts(shot, shotCoord, player, playerCoord, world, active, additionalPlayers);
             int leashX = shot.X - shot.HomeX, leashY = shot.Y - shot.HomeY, leashZ = shot.Z - shot.HomeZ;
             int dist = Octagonal(leashX, leashY, leashZ);
             if (hit || dist > shot.Leash || shot.Age > 0x5DC) _shots.RemoveAt(i);
@@ -564,65 +566,94 @@ public sealed class LevelEnemyFire
     }
 
     private bool DeliverContacts(Shot shot, CollisionCoord shotCoord, PlayerUnit player,
-        CollisionCoord playerCoord, EntityWorld world, LiveEntity[] active)
+        CollisionCoord playerCoord, EntityWorld world, LiveEntity[] active,
+        IReadOnlyList<(PlayerUnit Player, CollisionCoord Coord)>? additionalPlayers)
     {
-        // The player supplies 0x200 (gInitPlayerUnit.c:204), so this pair can dispatch message 11
-        // (gTestEntityPairCollision.c:75,91-100). Scheduler-fired direct shots lack +0x24 bit 0x40
-        // (gFireEntityWeapon.c:193-199; gSpawnDirectShot.c:85-87): they neither enter the player
-        // contact bucket (:76) nor trigger the message-11 veto (gHandlePlayerHitMessage.c:83-85).
+        // Retail cell-grid producers (gBuildSingleViewObjectGrid.c:150-160 and
+        // gBuildDualViewObjectListsAndGrid.c:270-290) walk D_800A8F90 front-to-back and
+        // head-prepend (LIFO) each entry into its cell bucket. A newly spawned projectile sits at
+        // the bucket head (a = projectile) and tests older entries in reverse list order:
+        // runtime-spawned active entities first, then players in reverse slot order, with each
+        // player BEFORE its companion (since gSpawnQueuedEntity.c:54-59 appends companion before
+        // player in D_800A8F90). Both player and companion supply 0x200 (gInitPlayerUnit.c:204,
+        // gInitCompanionEntity.c:99), and scheduler-fired direct shots lack +0x24 bit 0x40
+        // (gFireEntityWeapon.c:193-199; gSpawnDirectShot.c:85-87), so message 11 reaches both.
         ProjectileContact? contact = null;
-        // The player pair takes the same two-sided test as every entity pair (todo 183): the coarse
-        // gate runs on the projectile's model box (the shot coordinate above) against the walker's
-        // instance box, then gTestPartPairHit tests both models' parts - the walker's model carries
-        // bit 27 (model 15 flags 0x8A010173, one part of 371 frame records) and so do the bolt
-        // models, so the pair takes the case-3 path (80061CAC.c:126-162) with the walker's frame
-        // record at its instance frame (obj+0x70) through its obj+0x2C basis.
-        bool playerHit = !player.Dead && PassesShotGate(shot, player) &&
-            EntityPairCollision.ReachesPartTest(playerCoord, shotCoord) &&
-            EntityPairCollision.PartHitMask(playerCoord, shotCoord) != 0;   // gTestEntityPairCollision.c:91-95
-        if (playerHit)
-        {
-            contact = CreateContact(shot, shotCoord);
-            DeliverPlayerHit(player, contact, world);
-        }
-
         bool spawned = false;
-        // The type-0x25 Sky Captain drone is a normal member of D_800A8F90, so the region pass
-        // offers it to every projectile pair (func_800623FC -> func_800620D8:99-100) and its
-        // message 11 reaches gEntityBaseHandler like any other entity's. The port keeps
-        // the drone's target block outside the active list in ExtraRadialRecipients, the same
-        // members the radial walk adds (RadialContactDamage.ApplyWorld); they carry no runtime id.
-        foreach (var entity in active.Concat(world.ExtraRadialRecipients))
+
+        bool OfferEntity(LiveEntity entity, CollisionCoord coord, bool requireRuntimeId)
         {
-            // The collision grid skips inactive entries and flag 4 (80062C3C.c / 80062874.c).
-            // obj+0x5C is the pair coordinate: a moving target answers with its transformed frame
-            // centre (gUpdateHoverEnemy.c:381-384, LiveEntity.PairCoord).
-            bool listed = entity.RuntimeId > 0 || world.ExtraRadialRecipients.Contains(entity);
-            if (ReferenceEquals(entity, player) || !listed || (entity.Flags & 4) != 0 ||
-                entity.PairCoord is not { } coord || !PassesShotGate(shot, entity)) continue;
-            // gTestEntityPairCollision.c:91-95: the coarse distance and height slab, then the
-            // two-sided gTestPartPairHit with both models' 3DBB boxes; only a non-zero mask
-            // exchanges message 11 (probe case F: a bolt that passes the coarse
-            // gate between the drone's parts leaves health untouched).
+            // gBuildSingleViewObjectGrid.c:99,136: skip entries with id <= 0 or flag 4.
+            if ((requireRuntimeId && entity.RuntimeId <= 0) || (entity.Flags & 4) != 0)
+                return false;
+            // gProcessCellCollisionPairs.c:48-49 -> gHandleDirectShotProjectile.c:127-143 (a = projectile).
+            if (!PassesShotGate(shot, entity)) return false;
+            // gProcessCellCollisionPairs.c:50-52: target message-10 veto skips the pair without
+            // spawning the contact or consuming the shot.
+            if ((entity.Flags & LiveEntity.PairGateFlag) != 0)
+            {
+                contact ??= CreateContact(shot, shotCoord);
+                if (entity.HandleMessage(10, world, contact) == 0) return false;
+            }
+            // gTestEntityPairCollision.c:91-95: coarse distance/height slab, then gTestPartPairHit.
             if (!EntityPairCollision.ReachesPartTest(coord, shotCoord) ||
-                EntityPairCollision.PartHitMask(coord, shotCoord) == 0) continue;
+                EntityPairCollision.PartHitMask(coord, shotCoord) == 0)
+                return false;
 
             contact ??= CreateContact(shot, shotCoord);
-            // gTestEntityPairCollision's candidate gate and message exchange (800623FC.c,
-            // 800620D8.c:99-100). Base damage reads the projectile id on lethal hits
-            // (gApplyEntityBaseDamage.c:114-121); give this contact that id before delivery.
-            if ((entity.Flags & LiveEntity.PairGateFlag) != 0 && entity.HandleMessage(10, world, contact) == 0)
-                continue;
+            // Spawn the contact once before message 11 so it carries a live RuntimeId (+0x08) for
+            // gApplyEntityBaseDamage.c:120 and gApplyPlayerHitDamage.c:84-86 (+0x8C kill-credit word).
             if (!spawned)
             {
                 world.Spawn(contact);
                 spawned = true;
             }
-            entity.HandleMessage(11, world, contact);
+            // gTestEntityPairCollision.c:98-100: a = projectile receives message 11 first (setting
+            // val1c = -1 without clearing id or setting flag 4, so the shot stays in the cell loop
+            // for any remaining overlap such as the companion), then b = entity receives message 11.
+            // Message 4 is NOT sent here: retail defers it to gProcessDeferredEntityUpdates
+            // (8004CE04.c:54-60) on the next frame.
             contact.HandleMessage(11, world, entity);
+            entity.HandleMessage(11, world, contact);
+            if (entity is PlayerUnit or PlayerCompanionEntity) HitsDelivered++;
+            return true;
         }
 
-        return playerHit || spawned;
+        // 1. Active entities and Sky Captain extra radial recipients in reverse (LIFO) order.
+        var extras = world.ExtraRadialRecipients;
+        for (int i = extras.Count - 1; i >= 0; i--)
+        {
+            var entity = extras[i];
+            if (entity is PlayerUnit or PlayerCompanionEntity || entity.PairCoord is not { } coord) continue;
+            OfferEntity(entity, coord, requireRuntimeId: false);
+        }
+        for (int i = active.Length - 1; i >= 0; i--)
+        {
+            var entity = active[i];
+            if (entity is PlayerUnit or PlayerCompanionEntity || entity.PairCoord is not { } coord) continue;
+            OfferEntity(entity, coord, requireRuntimeId: true);
+        }
+
+        // 2. Players in reverse slot order, each player BEFORE its companion (LIFO of companion -> player).
+        void OfferPlayerAndCompanion(PlayerUnit targetPlayer, CollisionCoord targetCoord)
+        {
+            OfferEntity(targetPlayer, targetCoord, requireRuntimeId: true);
+            if (targetPlayer.ChildDC is PlayerCompanionEntity companion && companion.PairCoord is { } companionCoord)
+                OfferEntity(companion, companionCoord, requireRuntimeId: true);
+        }
+
+        if (additionalPlayers is not null)
+        {
+            for (int i = additionalPlayers.Count - 1; i >= 0; i--)
+            {
+                var (extraPlayer, extraCoord) = additionalPlayers[i];
+                if (!ReferenceEquals(extraPlayer, player))
+                    OfferPlayerAndCompanion(extraPlayer, extraCoord);
+            }
+        }
+        OfferPlayerAndCompanion(player, playerCoord);
+
+        return spawned;
     }
 
     private static bool PassesShotGate(Shot shot, LiveEntity target)
@@ -644,18 +675,6 @@ public sealed class LevelEnemyFire
             Speed = shot.Speed,
             InstanceCoord = shotCoord,
         };
-
-    private void DeliverPlayerHit(PlayerUnit player, ProjectileContact contact, EntityWorld world)
-    {
-        // The pair processors run message 10 (gProcessCellCollisionPairs.c:48-52) before the
-        // detailed collision dispatches message 11 (gTestEntityPairCollision.c:91-100).
-        if (player.HandleMessage(10, world, contact) == 0) return;
-        player.HandleMessage(11, world, contact);
-        HitsDelivered++;
-        // gProcessDeferredEntityUpdates sends message 4 to an entity whose health went below 0
-        // (8004CE04.c:59-60); the player's handler retires it into the respawn countdown.
-        if (player.Health < 0 && !player.Dead) player.HandleMessage(4, world, null);
-    }
 
     private static (int X, int Z) DirectionTo(int fromX, int fromZ, int toX, int toZ)
     {

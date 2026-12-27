@@ -27,6 +27,34 @@ public sealed class PlayerUnitHooks
     /// <summary>gSignalFirstTeamRetirement (func_80025CFC) of the non-session retire path (gRetirePlayerUnit.c:134-135).</summary>
     public Action<PlayerUnit>? FirstTeamRetirement { get; init; }
 
+    /// <summary>
+    /// gGameSession-&gt;active == 1 (D_8009FA94 + 0x5C == 1): selects the respawnable session arm
+    /// of gRetirePlayerUnit.c:100,104 and the message-4 ignore arm of gHandleCompanionMessage.c:93.
+    /// </summary>
+    public Func<bool>? SessionActive { get; init; }
+
+    /// <summary>
+    /// D_8009F9EC (<c>gSinglePlayerEntity</c>): the type-37 Sky Captain strategic drone published by
+    /// gInitStrategicDrone.c:243 and compared by gRetirePlayerUnit.c:120 in solo (<c>gPlayerCount == 1</c>).
+    /// </summary>
+    public Func<LiveEntity?>? SinglePlayerOpponent { get; init; }
+
+    /// <summary>
+    /// gRetirePlayerUnit.c:117-130 inside the <c>gGameSession-&gt;active == 1</c> branch: invoked when
+    /// <c>gFindUnitById(SourceUnitWord &amp; 0x3FFFFFFF)</c> resolves a killer entity whose masked
+    /// <c>+0x14</c> tag (<c>&amp; 0x3FFF</c>) matches <c>D_8009F9EC</c> (Sky Captain in solo) or
+    /// <c>D_8009FA58[SlotC1 ^ 1]</c> (rival player in 2P). Parameters are
+    /// <c>(victim, killerEntity, creditedEntity)</c>.
+    /// </summary>
+    public Action<PlayerUnit, LiveEntity, LiveEntity>? KillCredit { get; init; }
+
+    /// <summary>
+    /// gFrameTime (D_8009FAA4): stamped into the victim's state block <c>+0x20</c>
+    /// (<c>PlayerStatWords.Word32(0x10)</c>, results id 15 "First Death") when still zero on an
+    /// active-session retirement (gRetirePlayerUnit.c:115).
+    /// </summary>
+    public Func<int>? FrameTime { get; init; }
+
     /// <summary>D_8009FA8C[slot] != 0: the player is invulnerable this frame (gApplyPlayerHealthDamage:89-95).</summary>
     public Func<PlayerUnit, bool>? Invulnerable { get; init; }
 
@@ -82,6 +110,9 @@ public sealed class PlayerUnit : LiveEntity
     /// <summary>gRetirePlayerUnit.c:100: gPlayNonpositionalSoundEffect(0x41, o) on the first retirement.</summary>
     public const int DeathSound = 0x41;
 
+    /// <summary>gRetirePlayerUnit.c:102-103 / gRespawnPlayerEntity.c:129-132: id bit +0x08 set on retire and cleared on respawn.</summary>
+    public const int DeadIdBit = 0x800000;
+
     private readonly int _recordId;
     private readonly PlayerUnitHooks _hooks;
     private int _checkpointX, _checkpointY, _checkpointZ;
@@ -125,8 +156,23 @@ public sealed class PlayerUnit : LiveEntity
         return companion;
     }
 
-    /// <summary>gGameSession-&gt;unk5C == 1, the word <see cref="PlayerUnitHooks.Sharing"/> carries.</summary>
-    internal bool SessionActive => _hooks.Sharing?.Invoke().SharedGaugesBlocked == true;
+    /// <summary>
+    /// gGameSession-&gt;active == 1 (D_8009FA94 + 0x5C == 1): prefers the explicit
+    /// <see cref="PlayerUnitHooks.SessionActive"/> gate when wired, falling back to
+    /// <see cref="PlayerUnitHooks.Sharing"/>'s <see cref="CoOpSharing.SharedGaugesBlocked"/>
+    /// (the same +0x5C word) or true for bare headless PlayerUnit fixtures that bind neither.
+    /// </summary>
+    internal bool SessionActive => _hooks.SessionActive?.Invoke()
+        ?? _hooks.Sharing?.Invoke().SharedGaugesBlocked
+        ?? true;
+
+    /// <summary>
+    /// True once a non-session retirement (<c>gGameSession-&gt;active != 1</c>) replaced the entity's
+    /// handler with <c>gHandleRetiredPlayerMsg</c> (func_800578B4, gRetirePlayerUnit.c:136). While
+    /// set, every message returns 0 (message 5 forwards to <c>gHandlePlayerEntityMsg(5)</c>, which
+    /// also returns 0).
+    /// </summary>
+    public bool RetiredHandlerActive { get; private set; }
 
     /// <inheritdoc/>
     public override int RecordId => _recordId;
@@ -218,12 +264,12 @@ public sealed class PlayerUnit : LiveEntity
     }
 
     /// <summary>
-    /// True while the player has been retired and waits for the respawn countdown.
-    /// Bit 0 of the word is not part of the liveness test: func_80058D78.c sets 0xA5, but
-    /// func_800588D4.c:232 clears only 0xA6 before the respawn and gRespawnPlayerEntity
-    /// (80058714.c:127) keeps bit 0, so it survives the respawn.
+    /// True while the player has been retired in an active session and waits for the respawn countdown.
+    /// gRetirePlayerUnit.c:106 sets 0xA5 and gUpdatePlayerEntity.c:232 clears <c>-0xA6</c>
+    /// (<c>0xFFFFFF5A == ~0xA5</c>, asm/us/main.s:84984 <c>addiu $a1, $zero, -0xA6</c>), clearing all
+    /// four bits of 0xA5 before gRespawnPlayerEntity runs.
     /// </summary>
-    public bool Dead => (Flags & (DeadFlags & ~1u)) != 0;
+    public bool Dead => (Flags & DeadFlags) != 0;
 
     /// <summary>How often the player has been retired; the first death uses the long countdown.</summary>
     public int DeathCount { get; private set; }
@@ -231,6 +277,7 @@ public sealed class PlayerUnit : LiveEntity
     /// <summary>Message 6 of the player handler (func_800588D4): the timers and the respawn trigger.</summary>
     public void Tick(int delta)
     {
+        if (RetiredHandlerActive) return;                                                       // gHandleRetiredPlayerMsg.c:23-29
         // :209-210: the gauge is republished from the live health on every tick.
         _hooks.Gauge?.Invoke(this, Health);
         if (Invulnerability326 > 0) Invulnerability326 = (short)(Invulnerability326 - delta);   // :297-299
@@ -240,7 +287,7 @@ public sealed class PlayerUnit : LiveEntity
         {
             RespawnTimer318 = (short)(RespawnTimer318 - delta);                                 // :227-228
             if (RespawnTimer318 > 0) return;                                                    // :229-231
-            Flags &= ~0xA6u;                                                                    // :232
+            Flags &= ~DeadFlags;                                                                // :232 (-0xA6 == ~0xA5)
             Respawn();
         }
     }
@@ -273,14 +320,18 @@ public sealed class PlayerUnit : LiveEntity
 
     /// <summary>
     /// gApplyPlayerHealthDamage (func_80058210): the invulnerability gates, the s16 health
-    /// subtraction, the gauge charge and the camera shake word.
+    /// subtraction, the mirror of the new health to the companion at +0xDC (:102), the gauge charge
+    /// and the camera shake word. Only the damage path mirrors: the resupply heal
+    /// (gApplyPlayerResupply.c:163) and the respawn refill (gRespawnPlayerEntity.c:166) write the
+    /// player's +0x1C alone.
     /// </summary>
     private void ApplyHealthDamage(int amount)
     {
         if (amount <= 0) return;
         if (_hooks.Invulnerable?.Invoke(this) == true) return;                                   // :89-95
         if (Invulnerability326 > 0) return;                                                      // :97-99
-        Health = unchecked((short)(Health - amount));                                            // :101-102
+        Health = unchecked((short)(Health - amount));                                            // :101
+        if (ChildDC is { } child) child.Health = Health;                                         // :102
         int value = GaugeCharge + ((amount * 5) << 10) / Math.Max(1, (int)MaxHealth);            // :104
         GaugeCharge = value < 0 ? 0 : Math.Min(value, GaugeChargeMax);                           // :106-114
         int shake = value < 0 ? 0 : Math.Min(value, 0x200);                                      // :116-124
@@ -289,45 +340,116 @@ public sealed class PlayerUnit : LiveEntity
 
     /// <summary>
     /// Message 4 of the player handler: gRetirePlayerUnit (func_80058D78). The entity keeps its
-    /// runtime id (gRetireEntityBase is called with arg1 = 0, gRetireEntityBase.c:140-142), takes the
-    /// dead flags and the death effects and starts the respawn countdown.
+    /// runtime id (gRetireEntityBase is called with arg1 = 0, gRetireEntityBase.c:140-142), sets
+    /// bit 0x800000 on both player and companion +0x08 ids (:102-103), and branches on
+    /// <c>gGameSession-&gt;active == 1</c> (:104): active sessions enter the dead-flag respawn countdown
+    /// with stat/kill-credit accounting (:105-130), while non-session play raises the team retirement
+    /// horn and switches both player and companion to their retired handlers (:132-137).
     /// </summary>
-    public int Retire()
+    public int Retire() => Retire(null);
+
+    /// <inheritdoc cref="Retire()"/>
+    public int Retire(EntityWorld? world)
     {
-        if ((Flags & RetiredFlag) != 0) return 0;                                                // :101-103
+        if ((Flags & RetiredFlag) != 0) return 0;                                                // :94 -> gRetireEntityBase:101-103
         bool first = DeathCount == 0;
         DeathCount++;
-        Flags |= RetireFlags | DeadFlags;                                                        // :105-107
-        (ChildDC as PlayerCompanionEntity)?.RetireWithOwner();
-        RespawnTimer318 = first ? RespawnTicks : QuickRespawnTicks;                              // :105
-        _hooks.Retired?.Invoke(this);                                                            // :97-100
-        // :100: the death cue, gated on gGameSession->active == 1 in retail; the listener applies that gate.
-        if (first) _hooks.Sound?.Invoke(this, DeathSound);
-        _hooks.FirstTeamRetirement?.Invoke(this);                                                // :134-135 (func_80025CFC), non-session path
-        _hooks.Gauge?.Invoke(this, 0);
+        Flags |= RetireFlags;                                                                    // :94 -> gRetireEntityBase:105
+        bool sessionActive = SessionActive;
+        RuntimeId |= DeadIdBit;                                                                  // :102 o->flags8 |= 0x800000
+        var companion = ChildDC as PlayerCompanionEntity;
+        companion?.MarkRetiredIdBit();                                                           // :103 o->child->flags8 |= 0x800000
+        _hooks.Retired?.Invoke(this);                                                            // :96-99
+        if (sessionActive)
+        {
+            if (first) _hooks.Sound?.Invoke(this, DeathSound);                                   // :100 (active == 1 only)
+            Flags |= DeadFlags;                                                                  // :106
+            companion?.ApplySessionDeadFlags();                                                  // :107
+            RespawnTimer318 = first ? RespawnTicks : QuickRespawnTicks;                          // :105
+            // Blocked residual (TODO 358): gRetirePlayerUnit.c:110-112 (asm/us/main.s:85329-85336)
+            // copies o->other (+0x1E MaxHealth) into both child->angle and o->angle (+0x1C Health)
+            // here. Existing out-of-scope test EnemyFireSceneTests.cs:218 asserts player.Health < 0
+            // after while (!player.Dead) Frame(), so enabling that store requires updating that test.
+            if (MotionBody is { Stats: { } stats })
+            {
+                if (stats.Word32(0x10) == 0 && _hooks.FrameTime is { } frameTime)
+                    stats.SetWord32(0x10, frameTime());                                          // :115 First Death (+0x20)
+                stats[11] = unchecked((ushort)(stats[11] + 1));                                  // :116 count16 (+0x16)
+            }
+            if (world is not null) ReadKillCredit(world);                                        // :117-130
+            _hooks.Gauge?.Invoke(this, 0);
+        }
+        else
+        {
+            _hooks.FirstTeamRetirement?.Invoke(this);                                            // :133-134 (func_80025CFC)
+            _hooks.Gauge?.Invoke(this, Health);                                                  // :135 gSetEntityGaugeValue(data, 0, o->angle)
+            RetiredHandlerActive = true;                                                         // :136 o->update = gHandleRetiredPlayer
+            companion?.InstallRetiredHandler();                                                  // :137 o->child->update = gHandleRetiredPlayerChild
+        }
         return 1;
     }
 
     /// <summary>
-    /// gRespawnPlayerEntity (func_80058714): clears the retire and damaged bits and the pair gate,
-    /// restores the checkpoint position and the full health, resets the charge and refills the ammo.
+    /// gRetirePlayerUnit.c:117-130: resolves the lethal killer from <see cref="LiveEntity.SourceUnitWord"/>
+    /// (<c>+0x8C</c>) via <c>gFindUnitById(id &amp; 0x3FFFFFFF)</c>. With <c>gPlayerCount == 1</c> (:119-123),
+    /// matches against <c>D_8009F9EC</c> (the type-37 Sky Captain strategic drone, gInitStrategicDrone.c:243)
+    /// and notifies <see cref="PlayerUnitHooks.KillCredit"/> (the caller increments Sky Captain's
+    /// <c>unk134 + 0x3C</c> = <c>defaults-&gt;values[10]</c>; <c>unk134 + 0x18 = 0</c> is an unconsumed field).
+    /// With <c>gPlayerCount != 1</c> (:124-130), selects <c>D_8009FA58[SlotC1 ^ 1]</c>, increments its
+    /// <c>info + 0x14</c> (<c>Stats[10]</c>) when the killer's masked tag matches, and notifies
+    /// <see cref="PlayerUnitHooks.KillCredit"/>. A null find is safely skipped (retail's 2P arm lacks a
+    /// null check on <c>found</c>).
+    /// </summary>
+    private void ReadKillCredit(EntityWorld world)
+    {
+        if (SourceUnitWord == 0) return;                                                         // :117
+        var found = world.FindUnitById(unchecked((int)(SourceUnitWord & 0x3FFFFFFF)));           // :118
+        if (found is null) return;
+        int maskedKillerTag = found.RecordId & 0x3FFF;
+        var sharing = _hooks.Sharing?.Invoke() ?? CoOpSharing.Solo;
+        if (sharing.PlayerCount == 1)                                                            // :119
+        {
+            var opponent = _hooks.SinglePlayerOpponent?.Invoke();                                // :120 D_8009F9EC
+            if (opponent is not null && (opponent.RecordId & 0xFFFF) == maskedKillerTag)
+                _hooks.KillCredit?.Invoke(this, found, opponent);                                // :121-122
+        }
+        else                                                                                     // :123
+        {
+            int otherSlot = SlotC1 ^ 1;                                                          // :124-128
+            if (_hooks.PlayerEntities is { } players && (uint)otherSlot < (uint)players.Count
+                && players[otherSlot] is { } other
+                && (other.RecordId & 0xFFFF) == maskedKillerTag)                                 // :129
+            {
+                if (other.MotionBody is { Stats: { } otherStats })
+                    otherStats[10] = unchecked((ushort)(otherStats[10] + 1));                    // :129 count14 (+0x14)
+                _hooks.KillCredit?.Invoke(this, found, other);
+            }
+        }
+    }
+
+    /// <summary>
+    /// gRespawnPlayerEntity (func_80058714): clears bit 0x800000 on both +0x08 runtime ids (:129-132,
+    /// leaving <see cref="LiveEntity.PairGateFlag"/> on +0x24 intact), clears the retire and damaged
+    /// bits (:162), restores the checkpoint position (:138) and player full health (:166), resets the
+    /// charge and refills the ammo.
     /// </summary>
     public void Respawn()
     {
-        Flags &= 0xFF7FFFFFu;                                                                    // :130-132 (pair gate)
+        RuntimeId &= ~DeadIdBit;                                                                 // :129-131 (arg0->unk08 &= 0xFF7FFFFF)
+        RetiredHandlerActive = false;
         Flags19 &= 0x0F;                                                                         // :135
         // :138 copies the controller's full checkpoint Vec3 (info+0xC4) into the model coordinate.
         WorldX = _checkpointX;
         WorldY = _checkpointY;
         WorldZ = _checkpointZ;
         Flags &= 0xFCFFFFEFu;                                                                    // :162 (retire/damaged/0x10)
-        (ChildDC as PlayerCompanionEntity)?.RespawnWithOwner();
+        (ChildDC as PlayerCompanionEntity)?.RespawnWithOwner();                                  // :132, :163
         Health = MaxHealth;                                                                      // :166
         GaugeCharge = 0;                                                                         // :164 + :173-175
         RespawnTimer318 = 0;
         HitFlash31A = 0;
-        _hooks.Gauge?.Invoke(this, Health);                                                       // :167
-        _hooks.Respawned?.Invoke(this);                                                           // :169-177
+        _hooks.Gauge?.Invoke(this, Health);                                                      // :167
+        _hooks.Respawned?.Invoke(this);                                                          // :169-177
     }
 
     /// <summary>
@@ -353,12 +475,15 @@ public sealed class PlayerUnit : LiveEntity
     /// <inheritdoc/>
     public override int HandleMessage(int message, EntityWorld world, object? data)
     {
+        // gHandleRetiredPlayerMsg (func_800578B4, gRetirePlayerUnit.c:136): forwards only mode 5
+        // to gHandlePlayerEntityMsg(5) (which returns 0) and returns 0 for every other message.
+        if (RetiredHandlerActive) return 0;
         switch (message)
         {
             case 1: return 0xF4;                                                                 // :81-82
             case 2: return 0;                                                                     // :83-85
             case 3: return 0;                                                                     // :86-87
-            case 4: return Retire();                                                              // :96-98
+            case 4: return Retire(world);                                                         // :96-98
             case 5: return 0;                                                                     // :99-104
             case 6: return 0;                                                                     // the viewer calls Tick
             case 9:
