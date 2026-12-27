@@ -103,6 +103,11 @@ public sealed class LevelEnemyFire
         /// <summary>Kind-2 <c>+0xA6</c> leash halfword <c>(W16 &lt;&lt; 4) &gt;&gt; 8</c> (gProjectileInit.c:234 -> gHandleDirectShotProjectile.c:168).</summary>
         public short LeashWord;
         public byte SlotIndex;
+        /// <summary>
+        /// D_8009F7A0 when the shot was spawned. gSpawnQueuedEntity.c:57-59 numbers and appends every
+        /// entity in one go, so an entity with a higher id lies behind the shot in D_8009FA40.
+        /// </summary>
+        public int LastOlderId;
         public int Leash;
         public int Age;
         public int HomeX, HomeY, HomeZ;
@@ -474,13 +479,13 @@ public sealed class LevelEnemyFire
         if (environment.DirectShots.Count > 0)
         {
             foreach (var args in environment.DirectShots)
-                SpawnShot(args, ResolveShooterEntity(args.Slot, args.ShooterRecordId, world));
+                SpawnShot(args, ResolveShooterEntity(args.Slot, args.ShooterRecordId, world), world.IdCounter);
             environment.DirectShots.Clear();
         }
         if (environment.LobShotRequests.Count > 0)
         {
             foreach (var args in environment.LobShotRequests)
-                SpawnLobShot(args, ResolveShooterEntity(args.Slot, args.ShooterRecordId, world));
+                SpawnLobShot(args, ResolveShooterEntity(args.Slot, args.ShooterRecordId, world), world.IdCounter);
             environment.LobShotRequests.Clear();
         }
         if (environment.TypeAtOwnerSpawns.Count > 0)
@@ -568,7 +573,7 @@ public sealed class LevelEnemyFire
         }
     }
 
-    private void SpawnLobShot(LobSpawnArgs args, LiveEntity? shooterEntity)
+    private void SpawnLobShot(LobSpawnArgs args, LiveEntity? shooterEntity, int lastOlderId)
     {
         // gSpawnLobShot.c:110-113: lift pos.Y by model frame-0 radius << 4 in place before copying
         // args.position and running gSolveLobVector(obj->unk06 << 4, &sub, pos, a6, obj->unk0A << 4).
@@ -616,10 +621,11 @@ public sealed class LevelEnemyFire
             Group = shooterEntity?.Group17 ?? 0,
             SlotIndex = (byte)args.Def.W1A,
             Leash = 0x58000,
+            LastOlderId = lastOlderId,
         });
     }
 
-    private void SpawnShot(DirectSpawnArgs args, LiveEntity? shooterEntity)
+    private void SpawnShot(DirectSpawnArgs args, LiveEntity? shooterEntity, int lastOlderId)
     {
         int speedWord = unchecked((short)args.Def.W12);
         int accel = unchecked((short)args.Def.W14);
@@ -662,6 +668,7 @@ public sealed class LevelEnemyFire
             SlotIndex = (byte)args.Def.W1A,
             HomeX = args.MuzzleX, HomeY = args.MuzzleY, HomeZ = args.MuzzleZ,
             Leash = leash > 0 ? leash & ~0xFF : int.MaxValue,
+            LastOlderId = lastOlderId,
         });
     }
 
@@ -684,7 +691,7 @@ public sealed class LevelEnemyFire
             // deferred message 4 runs before the following pair sweep.
             if (shot.PendingDetonate)
             {
-                DetonateDirectShot(shot, player, world);
+                DetonateDirectShot(shot, world);
                 _shots.RemoveAt(i);
                 continue;
             }
@@ -696,7 +703,7 @@ public sealed class LevelEnemyFire
             int leashDist = Octagonal(shot.X - homeX, shot.Y - homeY, shot.Z - homeZ);
             if (leashDist > shot.Leash)
             {
-                DetonateDirectShot(shot, player, world);
+                DetonateDirectShot(shot, world);
                 _shots.RemoveAt(i);
                 continue;
             }
@@ -811,7 +818,7 @@ public sealed class LevelEnemyFire
             // gProcessDeferredEntityUpdates handles message 4 before the collision grid is built.
             if (decayKilled || mapClipped)
             {
-                DetonateDirectShot(shot, player, world);
+                DetonateDirectShot(shot, world);
                 _shots.RemoveAt(i);
                 continue;
             }
@@ -851,8 +858,11 @@ public sealed class LevelEnemyFire
     /// <c>self->unk1A</c> by distance from quantized home (<c>unkA0..A4 &lt;&lt; 8</c>) over
     /// <c>unkA6</c> when <c>unkE4 &amp; 1</c> is set, and calls
     /// <c>gApplyRadialContactDamage(pos, amount, unkD0 &lt;&lt; 8, unkC8)</c> for positive amount.
+    /// A player below zero health gets no message 4 here: the players precede every projectile in
+    /// D_800A8F90, so gProcessDeferredEntityUpdates.c:54-60 reaches them on the next frame's walk
+    /// (<c>LevelScene.QueueLethalPlayerTransitions</c>).
     /// </summary>
-    private static void DetonateDirectShot(Shot shot, PlayerUnit player, EntityWorld world)
+    private static void DetonateDirectShot(Shot shot, EntityWorld world)
     {
         if (shot.DirectBlastWord <= 0) return;
         short baseDamage = unchecked((short)shot.Damage);
@@ -879,8 +889,6 @@ public sealed class LevelEnemyFire
         LiveEntity? source = shooterLive ? shot.ShooterEntity : null;
         RadialContactDamage.Apply(world, new[] { shot.X, shot.Y, shot.Z },
             amount, shot.DirectBlastWord << 8, sourceWord, source);
-        if (player.Health < 0 && !player.Dead)
-            player.HandleMessage(4, world, null);
     }
 
     /// <summary>
@@ -985,6 +993,7 @@ public sealed class LevelEnemyFire
                     Group = shot.Group,
                     SlotIndex = shot.SlotIndex,
                     Leash = shot.Leash,
+                    LastOlderId = world.IdCounter, // gAllocAndLinkEntity.c numbers and appends the child
                 });
             }
         }
@@ -1003,7 +1012,7 @@ public sealed class LevelEnemyFire
         // then retires the projectile before the grid can deliver another contact.
         if (shot.PendingDetonate || mapHit)
         {
-            DetonateLob(shot, player, world);
+            DetonateLob(shot, world);
             _lobShots.RemoveAt(index);
             return;
         }
@@ -1025,7 +1034,7 @@ public sealed class LevelEnemyFire
     /// when <c>unkB0 &gt; 0</c>, passing the shooter entity's <c>+0x14</c> (without the projectile's
     /// <c>0x8000</c> bit) and <c>unkC0</c>, or <c>0/null</c> once the shooter retired.
     /// </summary>
-    private static void DetonateLob(Shot shot, PlayerUnit player, EntityWorld world)
+    private static void DetonateLob(Shot shot, EntityWorld world)
     {
         if (shot.BlastRadius <= 0) return;
         bool shooterLive = shot.ShooterEnemyView is not null;
@@ -1033,8 +1042,6 @@ public sealed class LevelEnemyFire
         LiveEntity? source = shooterLive ? shot.ShooterEntity : null;
         RadialContactDamage.Apply(world, new[] { shot.X, shot.Y, shot.Z },
             unchecked((short)shot.Damage), shot.BlastRadius, sourceWord, source);
-        if (player.Health < 0 && !player.Dead)
-            player.HandleMessage(4, world, null);
     }
 
     private bool DeliverContacts(Shot shot, CollisionCoord shotCoord, PlayerUnit player,
@@ -1043,30 +1050,36 @@ public sealed class LevelEnemyFire
     {
         // Retail cell-grid producers (gBuildSingleViewObjectGrid.c:150-160 and
         // gBuildDualViewObjectListsAndGrid.c:270-290) walk D_800A8F90 front-to-back and
-        // head-prepend (LIFO) each entry into its cell bucket. A newly spawned projectile sits at
-        // the bucket head (a = projectile) and tests older entries in reverse list order:
+        // head-prepend (LIFO) each entry into its cell bucket, so gProcessCellCollisionPairs.c:39-58
+        // visits a bucket newest first with the newer entity of each pair as a: an entity spawned
+        // after the projectile is a, and the projectile is a against everything older. The order is
         // runtime-spawned active entities first, then players in reverse slot order, with each
         // player BEFORE its companion (since gSpawnQueuedEntity.c:54-59 appends companion before
-        // player in D_800A8F90). Both player and companion supply 0x200 (gInitPlayerUnit.c:204,
-        // gInitCompanionEntity.c:99), and scheduler-fired direct shots lack +0x24 bit 0x40
-        // (gFireEntityWeapon.c:193-199; gSpawnDirectShot.c:85-87), so message 11 reaches both.
+        // player in D_800A8F90). The port treats all candidates as one cell; a pair across two
+        // cells is ordered by cell position instead (gSweepCollisionGridPairs.c). Both player and
+        // companion supply 0x200 (gInitPlayerUnit.c:204, gInitCompanionEntity.c:99), and
+        // scheduler-fired direct shots lack +0x24 bit 0x40 (gFireEntityWeapon.c:193-199;
+        // gSpawnDirectShot.c:85-87), so message 11 reaches both.
         ProjectileContact? contact = null;
         bool spawned = false;
+
+        bool EntityAccepts(LiveEntity entity) => (entity.Flags & LiveEntity.PairGateFlag) == 0
+            || entity.HandleMessage(10, world, contact ??= CreateContact(shot, shotCoord)) != 0;
 
         bool OfferEntity(LiveEntity entity, CollisionCoord coord, bool requireRuntimeId)
         {
             // gBuildSingleViewObjectGrid.c:99,136: skip entries with id <= 0 or flag 4.
             if ((requireRuntimeId && entity.RuntimeId <= 0) || (entity.Flags & 4) != 0)
                 return false;
-            // gProcessCellCollisionPairs.c:48-49 -> gHandleDirectShotProjectile.c:127-143 (a = projectile).
-            if (!PassesShotGate(shot, entity)) return false;
-            // gProcessCellCollisionPairs.c:50-52: target message-10 veto skips the pair without
-            // spawning the contact or consuming the shot.
-            if ((entity.Flags & LiveEntity.PairGateFlag) != 0)
-            {
-                contact ??= CreateContact(shot, shotCoord);
-                if (entity.HandleMessage(10, world, contact) == 0) return false;
-            }
+            // Players and companions precede every shot in the list; their id may carry DeadIdBit.
+            bool entityFirst = entity is not (PlayerUnit or PlayerCompanionEntity)
+                && entity.RuntimeId > shot.LastOlderId;
+            // gProcessCellCollisionPairs.c:50-52: message 10 to a, then to b. Either veto skips the
+            // pair without spawning the contact or consuming the shot.
+            bool accepted = entityFirst
+                ? EntityAccepts(entity) && PassesShotGate(shot, entity)
+                : PassesShotGate(shot, entity) && EntityAccepts(entity);
+            if (!accepted) return false;
             // gTestEntityPairCollision.c:91-95: coarse distance/height slab, then gTestPartPairHit.
             if (!EntityPairCollision.ReachesPartTest(coord, shotCoord) ||
                 EntityPairCollision.PartHitMask(coord, shotCoord) == 0)
@@ -1080,13 +1093,14 @@ public sealed class LevelEnemyFire
                 world.Spawn(contact);
                 spawned = true;
             }
-            // gTestEntityPairCollision.c:98-100: a = projectile receives message 11 first (setting
-            // val1c = -1 without clearing id or setting flag 4, so the shot stays in the cell loop
-            // for any remaining overlap such as the companion), then b = entity receives message 11.
-            // Message 4 is NOT sent here: retail defers it to gProcessDeferredEntityUpdates
-            // (8004CE04.c:54-60) on the next frame.
+            // gTestEntityPairCollision.c:98-100: message 11 to a, then to b. The projectile's own
+            // message 11 sets val1c = -1 without clearing id or setting flag 4, so the shot stays in
+            // the cell loop for any remaining overlap such as the companion. An entity newer than
+            // the projectile runs first and still reads the live val1c. Message 4 is NOT sent here:
+            // retail defers it to gProcessDeferredEntityUpdates (8004CE04.c:54-60) on the next frame.
+            if (entityFirst) entity.HandleMessage(11, world, contact);
             contact.HandleMessage(11, world, entity);
-            entity.HandleMessage(11, world, contact);
+            if (!entityFirst) entity.HandleMessage(11, world, contact);
             if (entity is PlayerUnit or PlayerCompanionEntity) HitsDelivered++;
             return true;
         }

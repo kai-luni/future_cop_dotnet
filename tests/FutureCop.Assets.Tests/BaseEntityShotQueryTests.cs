@@ -786,6 +786,45 @@ public sealed class BaseEntityShotQueryTests
     }
 
     /// <summary>
+    /// The message-11 order of a projectile pair follows the list: gSpawnQueuedEntity.c:57-59 appends,
+    /// the grid head-prepends (gBuildSingleViewObjectGrid.c:150-160), and gTestEntityPairCollision.c:99-100
+    /// calls the newer entity first. A receiver older than the lob therefore reads the -1 the lob's own
+    /// message 11 stored (jtbl_80011380 case 11), and a newer one still reads the spawn word 0x28.
+    /// </summary>
+    [MissionFact("CW/LAX2.MIS")]
+    public void EnemyLobContact_CallsTheNewerEntityFirst()
+    {
+        Assert.Equal(-1, LobHealthAtContact(receiverOlder: true));
+        Assert.Equal(0x28, LobHealthAtContact(receiverOlder: false));
+    }
+
+    private static int LobHealthAtContact(bool receiverOlder)
+    {
+        var scene = new LevelScene(RetailMissions.Find("CW/LAX2.MIS")!) { EnableCsacSpawner = true };
+        scene.EnableMechMovement();
+        scene.EnableFiring();
+        var actor = scene.Entities!.Units.OfType<CactClassFiveEntity>().Single(c => c.RecordId == 22);
+        int px = actor.X + (int)((long)actor.DirX * 16000 >> 16);
+        int pz = actor.Z + (int)((long)actor.DirZ * 16000 >> 16);
+        PutWalker(scene, scene.Walker!, px, actor.Y, pz);
+        scene.PlayerUnit!.Health = 400;
+
+        var receiver = new Receiver();
+        receiver.Place(0, 0, 0, 0);
+        if (receiverOlder) scene.Entities.Spawn(receiver);
+        scene.AdvanceSoloFrame(RetailClock.LocomotionTicks, 1, 0, AnalogPad.Digital);
+        var lob = Assert.Single(scene.EnemyFire!.LobShotViews);
+        Assert.Empty(receiver.Hits);
+        if (!receiverOlder) scene.Entities.Spawn(receiver);
+
+        receiver.Place(lob.X, lob.Y, lob.Z, 0x4000);
+        scene.AdvanceSoloFrame(RetailClock.LocomotionTicks, 1, 0, AnalogPad.Digital);
+        var hit = Assert.Single(receiver.Hits, h => h.Record == 22);
+        Assert.Equal(-1, hit.Shot.Health);
+        return hit.Answers[0];
+    }
+
+    /// <summary>
     /// TODO 361: M3A type-8 Cact turret record 267 (and 72/75/78) carries key 13 / action 4
     /// (0x1ad04c: w0c=200, w0e=614 -> blast radius 9824, w12=23, w16=8192, model 81). Verifies real
     /// production reach, kind-7 flight, exact shooter attribution and exact independent QEMU-MIPS
