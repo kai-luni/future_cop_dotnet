@@ -366,10 +366,9 @@ public sealed class PlayerUnit : LiveEntity
             Flags |= DeadFlags;                                                                  // :106
             companion?.ApplySessionDeadFlags();                                                  // :107
             RespawnTimer318 = first ? RespawnTicks : QuickRespawnTicks;                          // :105
-            // Blocked residual (TODO 358): gRetirePlayerUnit.c:110-112 (asm/us/main.s:85329-85336)
-            // copies o->other (+0x1E MaxHealth) into both child->angle and o->angle (+0x1C Health)
-            // here. Existing out-of-scope test EnemyFireSceneTests.cs:218 asserts player.Health < 0
-            // after while (!player.Dead) Frame(), so enabling that store requires updating that test.
+            // gRetirePlayerUnit.c:110-112: refill both +0x1C words from the player's +0x1E.
+            if (companion is not null) companion.Health = MaxHealth;
+            Health = MaxHealth;
             if (MotionBody is { Stats: { } stats })
             {
                 if (stats.Word32(0x10) == 0 && _hooks.FrameTime is { } frameTime)

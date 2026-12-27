@@ -554,13 +554,15 @@ public sealed class PlayerCompanionShotContactTests
             Assert.Equal(p1Start, p1.Health);
 
             var contact = Assert.Single(scene.Entities!.Units.OfType<ProjectileContact>());
-            Assert.Equal((p1.RecordId | 0x8000) & 0xFFFF, contact.RecordId);
+            // gWeaponFireDispatch.c:230-231 passes the type-0x12 companion to the direct spawner.
+            Assert.Contains(shot.Definition.Action, new[] { 1, 2, 3, 0x12, 0x13, 0x15 });
+            Assert.Equal((p1.RecordId | 0xC000) & 0xFFFF, contact.RecordId);
             Assert.Equal(p1.RecordId & 0x3FFF, contact.RecordId & 0x3FFF);
             Assert.Equal(-1, contact.Health);
 
             if (mode.Player && mode.Comp)
             {
-                // Player hull was hit BEFORE companion, and projectile msg 11 ran BEFORE target msg 11.
+                // Player hull was hit before companion, and its contact has retired the projectile.
                 Assert.Equal((short)(p2Start - damage), p2HealthWhenCompVisited);
                 Assert.Equal((short)-1, projectileHealthWhenCompVisited);
             }

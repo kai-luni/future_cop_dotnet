@@ -221,7 +221,12 @@ public class EnemyFireSceneTests
 
         // Acceptance 2: retail retires at health < 0 (8004CE04.c:59-60 -> message 4), not at zero.
         frames = 0;
-        while (!player.Dead && frames++ < 2000) Frame();
+        bool sawLethalHealth = false;
+        while (!player.Dead && frames++ < 2000)
+        {
+            Frame();
+            if (!player.Dead && player.Health < 0) sawLethalHealth = true;
+        }
         Assert.True(player.Dead,
             $"survived: health={player.Health} hits={scene.EnemyFire!.HitsDelivered} " +
             $"shots={scene.EnemyFire.ShotCount} armed={scene.EnemyFire.ArmedUnitCount} " +
@@ -229,7 +234,11 @@ public class EnemyFireSceneTests
             $"slot: burst={unit.AttackSlot!.Burst26} acc={unit.AttackSlot.FrameAcc24} " +
             $"playing={unit.AttackSlot.Playing22} target={(unit.AttackSlot.Target18 is null ? "null" : "set")} " +
             $"retry={unit.AttackSlot.Retry16} ammo={unit.AttackSlot.AmmoGate20}");
-        Assert.True(player.Health < 0);
+        // The lethal health is visible before deferred message 4; retirement refills both hulls
+        // from +0x1E (gRetirePlayerUnit.c:110-112).
+        Assert.True(sawLethalHealth);
+        Assert.Equal(player.MaxHealth, player.Health);
+        Assert.Equal(player.MaxHealth, player.ChildDC!.Health);
         Assert.True(player.RespawnTimer318 > 0);
         Assert.Equal(player.MaxHealth, walker.Health);   // +0x1E is still the fall-damage scale
 
