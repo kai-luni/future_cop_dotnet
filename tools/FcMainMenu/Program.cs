@@ -32,6 +32,9 @@ FrontEndBackdrop? PanelBackdrop(int descriptor)
 }
 using var window = MenuWindow.Open(width, height);
 if (window == null) { Console.Error.WriteLine("Cannot open X11 display."); return; }
+// gGameMain.c:222-235: pump the boot profile transfer on the slot-1 card before the intro movies
+// and front-end loop so saved global audio/stereo/preset options apply to MenuAudio once started.
+flow.RunBootProfileTransfer();
 // gGameMain.c:237-240: after the profile transfer the boot shows the EA logo and then
 // Movies\Intro.wve (mode 4, y 0 and y 0x18) before the front-end loop starts (gGameMain.c:248).
 // The boot reads the same validated FE.MIS as the backdrop above; its disc root is one directory

@@ -71,7 +71,7 @@ public enum SceneKind
 /// with the same keycodes. Prototype UI code: only the <see cref="PrecinctAssaultFrontEnd"/> calls
 /// are ported; the screen sequence and key bindings are viewer conventions.
 /// </summary>
-public sealed class MenuFlow : IProfileOptionSource
+public sealed class MenuFlow : IProfileOptionTarget
 {
     // X11 keycodes (evdev + 8) as the window delivers them.
     private const uint KeyEscape = 9, KeyBackspace = 22, KeyTab = 23, KeyQ = 24, KeyEnter = 36, KeySpace = 65, KeyKpEnter = 104;
@@ -176,10 +176,37 @@ public sealed class MenuFlow : IProfileOptionSource
     /// <summary>
     /// The front-end sound system of the menu path: the three volume words D_8009F330/D_8009F334/
     /// D_8009F338 and the preview voice D_8009F91C that gHandleMusicPreviewMenu drives
-    /// (gHandleMusicPreviewMenu.c:95-152). The host attaches its live front-end mixer; without one the
-    /// panel keeps the boot words of gInitSoundState (0x40, 80044F8C.c:57-60) and starts no preview.
+    /// (gHandleMusicPreviewMenu.c:95-152). Retail has one set of audio words, initialised once at boot
+    /// (gInitSoundState, 80044F8C.c:57-60) and then written by gApplySavedAudioSettings (func_80080984)
+    /// and the panel. This host attaches a mixer after the boot profile transfer and replaces it around
+    /// a level, so attaching writes the stereo flag D_8009F730 and the three volume words into the new
+    /// mixer, and detaching takes them back from the old one. Without a mixer no preview starts.
+    /// Deviation: the VAGM start/stop arms of func_80080984 (func_8002A16C/func_80024630) are not bound;
+    /// attaching never starts or stops a stream (todo 322).
     /// </summary>
-    public SoundMixer? FrontEndMixer { get; set; }
+    public SoundMixer? FrontEndMixer
+    {
+        get => _frontEndMixer;
+        set
+        {
+            if (ReferenceEquals(_frontEndMixer, value)) return;
+            if (_frontEndMixer is { } previous)
+            {
+                _stereoSoundMode = previous.StereoSoundMode;
+                _sfxVolumeWord = previous.MusicVolume;
+                _vagmVolumeWord = previous.VagmVolumeSetting;
+                _voiceVolumeWord = previous.VoiceVolumeBase;
+            }
+            _frontEndMixer = value;
+            if (value is null) return;
+            // Setter order of gApplySavedAudioSettings.c:42-45.
+            value.SetStereoSoundMode(_stereoSoundMode ? 1 : 0);
+            value.SetSfxVolume(_sfxVolumeWord);
+            value.SetVagmVolumeSetting(_vagmVolumeWord);
+            value.SetVoiceVolume(_voiceVolumeWord);
+        }
+    }
+    private SoundMixer? _frontEndMixer;
 
     /// <summary>D_8009F468 +0x00 of the audio panel D_800A3778: the selected item index the volume
     /// switches of gHandleMusicPreviewMenu read (gHandleMusicPreviewMenu.c:87-115). Items 0 (accept),
@@ -215,6 +242,10 @@ public sealed class MenuFlow : IProfileOptionSource
 
     /// <summary>The +5 a retail frame callback adds to D_8009FA2C (gFrameCallback.c:60).</summary>
     public const int FrameTickStep = 5;
+
+    /// <summary>Retail boot profile wait floor (gGameMain.c:227-228, asm/us/main.s:119048-119051):
+    /// <c>D_8009FA2C + 0x5DC</c> = 1500 ticks = 300 vblanks at <see cref="FrameTickStep"/>.</summary>
+    public const int BootProfileTransferMinTicks = 0x5DC;
 
     /// <summary>
     /// D_8009FA2C: retail's frame tick counter. The per-vblank frame callback adds 5 to it on every
@@ -307,7 +338,8 @@ public sealed class MenuFlow : IProfileOptionSource
     /// <summary>D_8009F91C: the preview voice handle, null while no voice is allocated.</summary>
     private SoundMixer.SoundVoiceHandle? _previewVoice;
 
-    // Boot words of gInitSoundState (80044F8C.c:57-60), used while no mixer is attached.
+    // Boot words of gInitSoundState (80044F8C.c:57-60). An attached mixer holds the live words; these
+    // carry them while none is attached and into the next one (see FrontEndMixer).
     private int _sfxVolumeWord = 0x40, _vagmVolumeWord = 0x40, _voiceVolumeWord = 0x40;
 
     /// <summary>
@@ -325,19 +357,21 @@ public sealed class MenuFlow : IProfileOptionSource
 
     private void SetVolumeWord(int row, int volume)
     {
-        // func_800451F8/func_80045238/func_80045294 clamp to 0..0x7F; a host without a mixer keeps the
-        // same clamp in its own three words.
+        // func_800451F8/func_80045238/func_80045294 clamp to 0..0x7F; the host words keep the same clamp.
         int clamped = volume < 0 ? 0 : volume > 0x7f ? 0x7f : volume;
         switch (row)
         {
             case 2:
-                if (FrontEndMixer is null) _vagmVolumeWord = clamped; else FrontEndMixer.SetVagmVolumeSetting(clamped);
+                _vagmVolumeWord = clamped;
+                FrontEndMixer?.SetVagmVolumeSetting(clamped);
                 break;
             case 3:
-                if (FrontEndMixer is null) _voiceVolumeWord = clamped; else FrontEndMixer.SetVoiceVolume(clamped);
+                _voiceVolumeWord = clamped;
+                FrontEndMixer?.SetVoiceVolume(clamped);
                 break;
             default:
-                if (FrontEndMixer is null) _sfxVolumeWord = clamped; else FrontEndMixer.SetSfxVolume(clamped);
+                _sfxVolumeWord = clamped;
+                FrontEndMixer?.SetSfxVolume(clamped);
                 break;
         }
     }
@@ -395,7 +429,8 @@ public sealed class MenuFlow : IProfileOptionSource
         FrontEnd.Session.PlayerOption = FrontEnd.Session.PlayerOption2 = 1;
         FrontEnd.Panels.SetupDescriptors();
         FrontEnd.RegisterPasswordMenu();
-        _memoryCard = new MemoryCardManager(memoryCard ?? new MemoryCardImage(null));
+        _memoryCard = new MemoryCardManager(memoryCard ?? new MemoryCardImage(null),
+            savedVSyncCallback: () => FrameTickCounter = unchecked(FrameTickCounter + FrameTickStep));
         Saves = new ProfileSaveSystem(FrontEnd, _memoryCard, LookupTextBytes, this);
         try
         {
@@ -446,9 +481,24 @@ public sealed class MenuFlow : IProfileOptionSource
     int IProfileOptionSource.VagmVolume => VolumeWord(2);
     int IProfileOptionSource.VoiceVolume => VolumeWord(3);
     // gInitSoundState (func_80044F8C) boots stereo on; the option row that changes it is not ported.
-    int IProfileOptionSource.StereoSoundMode => FrontEndMixer?.StereoSoundMode == false ? 0 : 1;
-    // gInitPadActuators (func_8001E87C) enables both ports; no ported screen changes it.
-    int IProfileOptionSource.PadRumbleEnabled(int port) => 1;
+    int IProfileOptionSource.StereoSoundMode => FrontEndMixer?.StereoSoundMode == true || FrontEndMixer is null && _stereoSoundMode ? 1 : 0;
+    // gInitPadActuators (func_8001E87C) enables both ports; no pad actuator consumer exists in this host,
+    // so the adapter retains only the normalized enabled flags (func_8001EB2C / func_8001EC04).
+    int IProfileOptionSource.PadRumbleEnabled(int port) => _padRumbleEnabled[port < 0 ? 0 : port > 1 ? 1 : port];
+    private readonly int[] _padRumbleEnabled = { 1, 1 };
+    private bool _stereoSoundMode = true;
+
+    void IProfileOptionTarget.SetSfxVolume(int volume) => SetVolumeWord(1, volume);
+    void IProfileOptionTarget.SetVagmVolume(int volume) => SetVolumeWord(2, volume);
+    void IProfileOptionTarget.SetVoiceVolume(int volume) => SetVolumeWord(3, volume);
+    void IProfileOptionTarget.SetStereoSoundMode(int mode)
+    {
+        _stereoSoundMode = mode != 0;
+        FrontEndMixer?.SetStereoSoundMode(mode);
+    }
+    void IProfileOptionTarget.ApplyControllerPreset(int port, int preset) => ApplyControllerPreset(port, preset);
+    void IProfileOptionTarget.SetPadRumbleEnabled(int port, int enabled) =>
+        _padRumbleEnabled[port < 0 ? 0 : port > 1 ? 1 : port] = enabled != 0 ? 1 : 0;
 
     /// <summary>D_8009B3D4 gMenuHighlightColorCycle: eight palette-entry-0x11 colours as blue, green,
     /// red (SLUS_007.39 file offset 0x8BBD4). Entry 4 is gMenuDepthHighlightRgb (D_8009B3E0).</summary>
@@ -479,8 +529,8 @@ public sealed class MenuFlow : IProfileOptionSource
     /// </summary>
     private void HandleSaveInput(uint key)
     {
-        // D_800A36B8 +0x05 is 0 for two players, which merges both pads (gUpdateAndDrawFrontEndMenu.c:203).
-        if (FrontEnd.Session.Players == 2)
+        // D_800A36E8 and D_800A3718 keep mode 0; D_800A36B8 +0x05 is 0 for two players, which merges both pads (gUpdateAndDrawFrontEndMenu.c:203).
+        if (FrontEnd.GetMenuByte(FrontEnd.ActiveMenu + 5) == 0)
             key = key switch { KeyW => KeyUp, KeyS => KeyDown, KeyA => KeyLeft, KeyD => KeyRight, KeyH => KeyEnter, _ => key };
         int action = key switch
         {
@@ -490,7 +540,11 @@ public sealed class MenuFlow : IProfileOptionSource
         if (key == KeyEscape) Saves.Back();
         else if (action != 0) Saves.HandleInput(action);
         for (int i = before; i < FrontEnd.Sounds.Count; i++) MenuSoundTriggered?.Invoke((byte)FrontEnd.Sounds[i]);
-        if (!Saves.Active) Screen = MenuScreen.Hub;
+        if (!Saves.Active)
+        {
+            Screen = FrontEnd.ActiveMenu == PrecinctAssaultMenus.MainMenu ? MenuScreen.Main : MenuScreen.Hub;
+            Selected = _secondSelected = HubRow = 0;
+        }
     }
 
     /// <summary>
@@ -601,6 +655,13 @@ public sealed class MenuFlow : IProfileOptionSource
                         Screen = MenuScreen.Setup; Selected = _secondSelected = 0;
                         if (pa.Session.Players == 2) ResetSetupFocus();
                     }
+                }
+                else if (accept && Menu.SelectedIndex == 6)
+                {
+                    MenuSoundTriggered?.Invoke(MenuSoundConfirm);
+                    // Entry 6 links D_800A36E8; its init arms the card and selects load page 0.
+                    pa.Panels.Activate(PrecinctAssaultMenus.ProfileLoad, true);
+                    Screen = MenuScreen.Save;
                 }
                 else if (accept) _out.WriteLine($"Not implemented: {Menu.Entries[Menu.SelectedIndex].Text}");
                 else if (back) { MenuSoundTriggered?.Invoke(MenuSoundBack); Screen = MenuScreen.Quit; }
@@ -1933,12 +1994,46 @@ public sealed class MenuFlow : IProfileOptionSource
             FrontEnd.Panels.UpdateTitleTimeout(0, FrameTickCounter);
         if (Screen == MenuScreen.Audio) HandleAudioPanelInput(0, 0);
         if (Screen == MenuScreen.Save) Saves.UpdateDetailScreen(FrameTickCounter);
-        _memoryCard.VBlank();
+        // This frame already ran gFrameCallback's +5 above before PrepareMenuFrame/UpdateDetailScreen,
+        // so pass invokeSavedVSyncCallback: false to avoid double-ticking when the card lock is held.
+        _memoryCard.VBlank(invokeSavedVSyncCallback: false);
         _frontEndTickRemainder += seconds * RetailClock.TicksPerSecond;
         int frameTicks = (int)_frontEndTickRemainder;
         _frontEndTickRemainder -= frameTicks;
         if (frameTicks <= 0) return;
         FrontEndTicksAdvanced?.Invoke(frameTicks);
+    }
+
+    /// <summary>
+    /// Runs the retail boot profile transfer (<c>gGameMain.c:222-235</c>, <c>asm/us/main.s:119044-119070</c>):
+    /// arms the card transfer with no front-end menu active (<c>D_8009F468 == 0</c>), captures the
+    /// <c>D_8009FA2C + 0x5DC</c> minimum tick deadline (1500 ticks = 300 vblanks), and pumps
+    /// <see cref="MemoryCardManager.VBlank"/> (whose locked <c>gMcWatchdogTick</c> chains to
+    /// <c>gFrameCallback</c> for +5 ticks/vblank) and <see cref="ProfileSaveSystem.StepBootProfileTransfer"/>
+    /// while <c>FrameTickCounter &lt; deadline || !Saves.IsBootProfileTransferDone</c>, then releases
+    /// the card operation (<c>gReleaseProfileCardOperation</c>, <c>func_8007FACC</c>) and restores
+    /// front-end menu/UI flags (<c>gSetupFrontEndMenus.c:268-277</c> host approximation).
+    /// </summary>
+    /// <returns>The number of vblank/transfer steps pumped.</returns>
+    public int RunBootProfileTransfer()
+    {
+        uint savedMenu = FrontEnd.ActiveMenu;
+        FrontEnd.ActiveMenu = 0;
+        Saves.BeginBootProfileTransfer();
+        int deadline = unchecked(FrameTickCounter + BootProfileTransferMinTicks);
+        int steps = 0;
+        while (FrameTickCounter < deadline || !Saves.IsBootProfileTransferDone)
+        {
+            _memoryCard.VBlank();
+            Saves.StepBootProfileTransfer();
+            steps++;
+        }
+        Saves.ReleaseBootProfileTransfer();
+        FrontEnd.ActiveMenu = savedMenu != 0 ? savedMenu : PrecinctAssaultMenus.MainMenu;
+        FrontEnd.MenuParent.Remove(PrecinctAssaultMenus.MemoryCardPrompt);
+        FrontEnd.UiHold = 1;
+        FrontEnd.UiInteractionEnabled = 1;
+        return steps;
     }
 
     /// <summary>
