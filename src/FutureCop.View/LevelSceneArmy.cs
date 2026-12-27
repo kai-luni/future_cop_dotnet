@@ -38,8 +38,7 @@ public sealed partial class LevelScene
     public IReadOnlyList<string> ArmyClassWarnings => _armyClassWarnings;
 
     /// <summary>
-    /// Direct shots the army units requested through func_8005E47C (8005F6E8.c:414). The port has
-    /// no enemy projectile entity yet, so the scene exposes the requests instead of dropping them.
+    /// Direct shot requests of the army units, drained by LevelEnemyFire each frame.
     /// </summary>
     public IReadOnlyList<DirectSpawnArgs> ArmyShots =>
         _armyWorld is null ? Array.Empty<DirectSpawnArgs>() : _armyWorld.DirectShots;
@@ -88,8 +87,7 @@ public sealed partial class LevelScene
                 new Vec3(target.Vec5CX, target.Vec5CY, target.Vec5CZ),
                 floors: false,
                 callerS1: 0).Result == 0;
-        // The port has no enemy projectile entity yet; LevelEnemyFire drains the shot requests
-        // from ArmyShots into its own shots every frame, while the func_80047284 sound requests
+        // LevelEnemyFire drains army direct and lob requests each frame. The func_80047284 sound requests
         // (8005F6E8.c:452) play positionally through the level mixer (positional world sfx). SoundsPlayed /
         // ArmySounds stay observable for tests. The id is the definition's +0x1C word of the key the
         // unit record names at source +0x24 (ArmyTypeHandler.ReadDescriptor): in CONFT.MIS the type-5

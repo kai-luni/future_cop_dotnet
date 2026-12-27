@@ -22,10 +22,8 @@ namespace FutureCop.View;
 /// (800382B4.c:292) already step it, and <see cref="Tick"/> only delivers their shot requests.
 /// </para>
 /// <para>
-/// Only the type-2 direct shot of the shipped Precinct Assault data is flown here. The lob, static,
-/// targeted and jitter spawners stay unimplemented in <see cref="EnemyWeaponFire"/>: PA/CONFT.MIS
-/// carries attack definitions of types 0x02, 0x03, 0x0C and 0x04 only, so those branches are
-/// unreachable from retail data.
+/// Direct and lob projectiles from the bound army and Sky Captain weapon dispatchers are flown here.
+/// Other spawner branches, including jitter, require their own bindings.
 /// </para>
 /// </remarks>
 /// <summary>
@@ -80,7 +78,6 @@ public sealed class LevelEnemyFire
         public int BlastRadius;
         public byte SecondaryColumn;
         public int LeashHomeX, LeashHomeZ;
-        public int Scale;
         public int Damage;
         public int ModelId;
         public int? ShooterRecordId;
@@ -607,7 +604,6 @@ public sealed class LevelEnemyFire
             Gravity = gravity,
             BlastRadius = rawW0E << 4,
             SecondaryColumn = args.Column,
-            Scale = speed,
             Speed = speed,
             Damage = args.Def.W0C,
             ModelId = args.Def.ResolvedW20,
@@ -643,7 +639,6 @@ public sealed class LevelEnemyFire
             DirX = args.AimX,
             DirY = args.AimY,
             DirZ = args.AimZ,
-            Scale = speed,
             Speed = speed,
             Accel = accel,
             SpeedWord = speedWord,
@@ -678,13 +673,21 @@ public sealed class LevelEnemyFire
         {
             var shot = _shots[i];
             shot.Age += delta;
-            // gGuidedProjectileUpdate.c:363-366: drop stale shooter link unkC8 when retired.
+            // gGuidedProjectileUpdate.c:348-352: drop stale shooter link unkC8 when retired.
             if (shot.ShooterEntity is { RuntimeId: 0 } shooterEntity
                 && !world.ExtraRadialRecipients.Contains(shooterEntity))
             {
                 shot.ShooterEntity = null;
             }
-            // gGuidedProjectileUpdate.c:369-372,434-436: check octagonal distance against quantized
+            // gGuidedProjectileUpdate skips motion once message 11 marked it dead;
+            // deferred message 4 runs before the following pair sweep.
+            if (shot.PendingDetonate)
+            {
+                DetonateDirectShot(shot, player, world);
+                _shots.RemoveAt(i);
+                continue;
+            }
+            // gGuidedProjectileUpdate.c:354-357,434-436: check octagonal distance against quantized
             // home << 8 before entering the movement block; expiry sets unk1C = -1 (deferred msg 4).
             int homeX = unchecked((short)(shot.HomeX >> 8)) << 8;
             int homeY = unchecked((short)(shot.HomeY >> 8)) << 8;
@@ -804,6 +807,13 @@ public sealed class LevelEnemyFire
                     shot.Z = unchecked(shot.Z + prevZ) >> 1;
                 }
             }
+            // gProcessDeferredEntityUpdates handles message 4 before the collision grid is built.
+            if (decayKilled || mapClipped)
+            {
+                DetonateDirectShot(shot, player, world);
+                _shots.RemoveAt(i);
+                continue;
+            }
             // The bolt's own pair coordinate: the 3DBB box of its model at the shot's position with
             // the flight basis of its direction (the player-weapon path's shot coordinate,
             // LevelScene.DeliverShotContacts), so gTestPartPairHit can test both models' parts.
@@ -811,11 +821,8 @@ public sealed class LevelEnemyFire
                 ? CollisionCoord.FromModel(shot.X, shot.Y, shot.Z, boltModel, basis: ShotMotion.FlightBasis(new[] { shot.DirX, shot.DirY, shot.DirZ }))
                 : new CollisionCoord(shot.X, shot.Y, shot.Z, 0, 0, 0);
             bool hit = DeliverContacts(shot, shotCoord, player, playerCoord, world, active);
-            if (hit || decayKilled || mapClipped)
-            {
-                DetonateDirectShot(shot, player, world);
-                _shots.RemoveAt(i);
-            }
+            if (hit)
+                shot.PendingDetonate = true;
             else if (shot.Leash == int.MaxValue && shot.Age > 0x5DC)
             {
                 _shots.RemoveAt(i);
@@ -960,7 +967,6 @@ public sealed class LevelEnemyFire
                     Gravity = shot.Gravity,
                     BlastRadius = shot.BlastRadius,
                     SecondaryColumn = shot.SecondaryColumn,
-                    Scale = shot.Speed,
                     Speed = shot.Speed,
                     Damage = shot.Damage,
                     ModelId = shot.ModelId,
@@ -986,6 +992,15 @@ public sealed class LevelEnemyFire
             return;
         }
 
+        // Message 6 runs even when an earlier pair sweep set unk1C negative. Message 4
+        // then retires the projectile before the grid can deliver another contact.
+        if (shot.PendingDetonate || mapHit)
+        {
+            DetonateLob(shot, player, world);
+            _lobShots.RemoveAt(index);
+            return;
+        }
+
         // gHandleProjectileMsg.c:146-157: near-z basis choice for pair test.
         int[] basis = Math.Abs(shot.DirX) + Math.Abs(shot.DirY) < 0x10
             ? ShotMotion.FlightBasisYZ(dir)
@@ -993,12 +1008,8 @@ public sealed class LevelEnemyFire
         CollisionCoord shotCoord = ResolveModel?.Invoke(shot.ModelId) is { } lobModel
             ? CollisionCoord.FromModel(shot.X, shot.Y, shot.Z, lobModel, basis: basis)
             : new CollisionCoord(shot.X, shot.Y, shot.Z, 0, 0, 0);
-        bool contactHit = DeliverContacts(shot, shotCoord, player, playerCoord, world, active);
-        if (shot.PendingDetonate || mapHit || contactHit)
-        {
-            DetonateLob(shot, player, world);
-            _lobShots.RemoveAt(index);
-        }
+        if (DeliverContacts(shot, shotCoord, player, playerCoord, world, active))
+            shot.PendingDetonate = true;
     }
 
     /// <summary>

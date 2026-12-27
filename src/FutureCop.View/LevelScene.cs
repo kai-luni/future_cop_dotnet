@@ -2076,10 +2076,8 @@ public sealed partial class LevelScene
     public SkyCaptainSystem? SkyCaptain => _skyCaptain;
 
     /// <summary>
-    /// Direct shots the Sky Captain's attack slots requested through func_8005E47C
-    /// (8005F6E8.c:414-416), in fire order - <see cref="ArmyShots"/> for the army world. The port
-    /// has no enemy projectile entity for the boss yet, so the requests stay recorded on
-    /// <see cref="SkyCaptainSystem.AttackEnv"/> like the army's.
+    /// Direct shot requests of the Sky Captain, drained by LevelEnemyFire each frame;
+    /// <see cref="ArmyShots"/> exposes the army world's corresponding queue.
     /// </summary>
     public IReadOnlyList<DirectSpawnArgs> SkyCaptainShots =>
         _skyCaptain is null ? Array.Empty<DirectSpawnArgs>() : _skyCaptain.AttackEnv.DirectShots;
@@ -6604,20 +6602,7 @@ public sealed partial class LevelScene
         }
     }
 
-    /// <summary>
-    /// View matrix of a projectile: the instance basis of <see cref="ShotDrawBasis"/> (the flight
-    /// basis of func_800193F8 built from the flight vector, or the spin matrix the mover rebuilt at
-    /// +0x2C), placed where the shot is. Retail rebuilds the flight basis every tick
-    /// (func_80035B7C:554-568), so the model nose (model +Z) points along the velocity.
-    /// </summary>
-    /// <remarks>
-    /// The shot lives in world position units, but <paramref name="view"/> is the mech-local frame the
-    /// level draws everything else in, so the position is converted here: subtract the walker's world
-    /// position and divide by 16 (one model unit is 16 position units, func_80010750). Writing the raw
-    /// world position with &lt;&lt; 4 put every projectile a few map widths away, which is why nothing
-    /// showed up. The scale factor is 1 like the original - the wireframe viewer's 1.5 is its own
-    /// convention (REPORT-feuern.md).
-    /// </remarks>
+    /// <summary>Queues the live kind-7 lob models with their flight basis.</summary>
     private int QueueEnemyLobShots(Gte.Mat view, ref int drawOrder)
     {
         if (_enemyFire is not { LobShotCount: > 0 } fire) return 0;
@@ -6641,6 +6626,20 @@ public sealed partial class LevelScene
         return prims;
     }
 
+    /// <summary>
+    /// View matrix of a projectile: the instance basis of <see cref="ShotDrawBasis"/> (the flight
+    /// basis of func_800193F8 built from the flight vector, or the spin matrix the mover rebuilt at
+    /// +0x2C), placed where the shot is. Retail rebuilds the flight basis every tick
+    /// (func_80035B7C:554-568), so the model nose (model +Z) points along the velocity.
+    /// </summary>
+    /// <remarks>
+    /// The shot lives in world position units, but <paramref name="view"/> is the mech-local frame the
+    /// level draws everything else in, so the position is converted here: subtract the walker's world
+    /// position and divide by 16 (one model unit is 16 position units, func_80010750). Writing the raw
+    /// world position with &lt;&lt; 4 put every projectile a few map widths away, which is why nothing
+    /// showed up. The scale factor is 1 like the original - the wireframe viewer's 1.5 is its own
+    /// convention (REPORT-feuern.md).
+    /// </remarks>
     private Gte.Mat ShotMatrix(Shot shot, Gte.Mat view)
     {
         var basis = ShotDrawBasis(shot);

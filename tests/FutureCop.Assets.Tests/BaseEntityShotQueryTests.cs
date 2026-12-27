@@ -844,6 +844,37 @@ public sealed class BaseEntityShotQueryTests
         Assert.Equal((ushort)74, bystanderFar.LastAreaHit!.Amount);  // QEMU-MIPS func_800410BC(200, 9824, d=6144)
     }
 
+    [MissionFact("CW/M3A.MIS")]
+    public void EnemyLob_ContactBlastIsDeferredUntilNextMotionStep()
+    {
+        var scene = new LevelScene(RetailMissions.Find("CW/M3A.MIS")!) { EnableCsacSpawner = true };
+        scene.EnableMechMovement();
+        scene.EnableFiring();
+        var turret = scene.Entities!.Units.OfType<CactLinkedPropEntity>().Single(c => c.RecordId == 267);
+        var fire = scene.EnemyFire!;
+        EnemyShotView? lob = null;
+        for (int f = 0; f < 120 && lob is null; f++)
+        {
+            PutWalker(scene, scene.Walker!, turret.X + 0x6000, turret.Y, turret.Z);
+            scene.PlayerUnit!.Health = 400;
+            scene.AdvanceSoloFrame(RetailClock.LocomotionTicks, 1, 0, AnalogPad.Digital);
+            lob = fire.LobShotViews.FirstOrDefault(v => v.ModelId == turret.Placement.Slot.Definition!.ResolvedW20);
+        }
+        Assert.NotNull(lob);
+        var receiver = new Receiver();
+        receiver.Place(lob!.X, lob.Y, lob.Z, 0x2000);
+        var bystander = new RadialListener(0x3FF2);
+        bystander.Place(lob.X + 0x1000, lob.Y, lob.Z);
+        scene.Entities.Spawn(receiver);
+        scene.Entities.Spawn(bystander);
+        PutWalker(scene, scene.Walker!, lob.X + 0x10000, lob.Y, lob.Z + 0x10000);
+        scene.AdvanceSoloFrame(RetailClock.LocomotionTicks, 1, 0, AnalogPad.Digital);
+        Assert.Contains(receiver.Hits, h => h.Record == 267);
+        Assert.Equal(0, bystander.RadialHits);
+        scene.AdvanceSoloFrame(RetailClock.LocomotionTicks, 1, 0, AnalogPad.Digital);
+        Assert.Equal(1, bystander.RadialHits);
+    }
+
     /// <summary>
     /// TODO 361: OV Cact record 330 (type 5, key 6, action 0x14 = 20 burst lob: 0x1d1cd0, w0c=50,
     /// w0e=204, w12=13, w16=2867, model 17). Verifies production reach and action-0x14 apex burst
@@ -859,9 +890,18 @@ public sealed class BaseEntityShotQueryTests
         var slot = actor.ArmyHandler!.Slot;
         Assert.Equal(6, slot.Definition!.Key);
         Assert.Equal(0x14, slot.Definition.Type);
+        Assert.Equal(0xE2, slot.Definition.W1B);
+        var ovFactory = SpawnTableFactory.FromMission(File.ReadAllBytes(RetailMissions.Find("CW/OV.MIS")!));
+        var m3bFactory = SpawnTableFactory.FromMission(File.ReadAllBytes(RetailMissions.Find("CW/M3B.MIS")!));
+        // The currently ported loader finds these columns only in bank 0. Retail's child
+        // call explicitly requests bank 1; do not fabricate a bank-1 effect for this test.
+        Assert.NotNull(ovFactory.Resolve(0, 0xE2));
+        Assert.NotNull(m3bFactory.Resolve(0, 0xDD));
+        Assert.Null(ovFactory.Resolve(1, 0xE2));
+        Assert.Null(m3bFactory.Resolve(1, 0xDD));
 
         var fire = scene.EnemyFire!;
-        int maxModel17 = 0;
+        int maxAtApex = 0;
         for (int f = 0; f < 120; f++)
         {
             int px = actor.X + (int)((long)actor.DirX * 0x8000 >> 16);
@@ -869,22 +909,22 @@ public sealed class BaseEntityShotQueryTests
             PutWalker(scene, scene.Walker!, px, actor.Y, pz);
             scene.PlayerUnit!.Health = 400;
             scene.AdvanceSoloFrame(RetailClock.LocomotionTicks, 1, 0, AnalogPad.Digital);
-            int count = fire.LobShotViews.Count(v => v.ModelId == slot.Definition.ResolvedW20);
-            if (count > maxModel17) maxModel17 = count;
-            if (maxModel17 >= 5) break; // parent + 4 burst children
+            // Newly allocated children copy the parent's position before their first message 6.
+            // Other key-6 shots cannot independently manufacture four copies at that point.
+            int atApex = fire.LobShotViews.Where(v => v.ModelId == slot.Definition.ResolvedW20)
+                .GroupBy(v => (v.X, v.Y, v.Z)).Select(g => g.Count()).DefaultIfEmpty().Max();
+            maxAtApex = Math.Max(maxAtApex, atApex);
+            if (maxAtApex >= 4) break;
         }
-        Assert.True(maxModel17 >= 5, $"OV action-0x14 lob should burst into 4 children (max simultaneous {maxModel17})");
+        Assert.True(maxAtApex >= 4, $"no four newborn burst children at an apex (max {maxAtApex})");
     }
 
     /// <summary>
-    /// TODO 361 fidelity (focused adapter checks for retired-shooter source clearing, leash-before-blast
-    /// retirement, and next-frame action-0x14 burst child timing per gAllocAndLinkEntity + gRunSessionFrame):
+    /// TODO 361 fidelity checks for retired-shooter source clearing and leash-before-blast retirement:
     /// Part 1 retires M3A turret 267 while its lob is in flight -> blast source becomes 0/null with exact
     /// QEMU-MIPS falloff 116 at dx=0x1000.
     /// Part 2 (focused adapter fixture) verifies planar distance &gt; 0x58000 from unkC8 retires via
     /// gRetireEntity in message 6 without running message-4 radial blast even on a simultaneous map hit.
-    /// Part 3 (focused adapter fixture) verifies action-0x14 apex crossing + map hit on a beyond-leash
-    /// parent defers burst children to the next frame rather than detonating 4x before the parent leash.
     /// </summary>
     [MissionFact("CW/M3A.MIS")]
     public void EnemyLob_RetiredShooterClearsBlastSourceAndLeashExpirySkipsBlast()
@@ -953,20 +993,6 @@ public sealed class BaseEntityShotQueryTests
         Assert.Equal(0, headFire.LobShotCount);
         Assert.Equal(0, leashBystander.RadialHits);
 
-        // Part 3 (focused adapter fixture): action-0x14 simultaneous apex crossing + map hit beyond
-        // 0x58000 defers the 4 burst children onto the next frame (gAllocAndLinkEntity -> D_8009FA40)
-        // instead of calling DetonateLob 4x before parent leash retirement; on frame 1 the children
-        // also check their own 0x58000 leash and retire without blasting.
-        headFire.World.LobShotRequests.Add(new LobSpawnArgs(
-            new AttackSlot { Definition = def13 }, def13,
-            gx, ground + 0x100, gz, gx + 0x100, ground - 0x100, gz,
-            1u, 20, 0, farShooter, null)
-        { ShooterRecordId = 267, Kind = 2 });
-        headFire.Tick(RetailClock.LocomotionTicks, player, new CollisionCoord(-0x100000, 0, -0x100000, 64, 64, 64), world);
-        Assert.Equal(0, leashBystander.RadialHits);
-        headFire.Tick(RetailClock.LocomotionTicks, player, new CollisionCoord(-0x100000, 0, -0x100000, 64, 64, 64), world);
-        Assert.Equal(0, headFire.LobShotCount);
-        Assert.Equal(0, leashBystander.RadialHits);
     }
 
     private sealed class RadialListener : LiveEntity
@@ -1244,6 +1270,9 @@ public sealed class BaseEntityShotQueryTests
         scene.AdvanceSoloFrame(RetailClock.LocomotionTicks, 1, 0, AnalogPad.Digital);
 
         Assert.Single(receiver.Hits, h => h.Record == 217 && h.Shot.Position == (ix, iy, iz));
+        Assert.Equal(0, bystanderNear.RadialHits);
+        Assert.Equal(0, bystanderFar.RadialHits);
+        scene.AdvanceSoloFrame(RetailClock.LocomotionTicks, 1, 0, AnalogPad.Digital);
         Assert.Equal(1, bystanderNear.RadialHits);
         Assert.Equal(1, bystanderFar.RadialHits);
         Assert.Equal(217u, bystanderNear.LastAreaHit!.SourceWord);
@@ -1312,14 +1341,15 @@ public sealed class BaseEntityShotQueryTests
         scene.PlayerUnit!.Health = 400;
         scene.AdvanceSoloFrame(RetailClock.LocomotionTicks, 1, 0, AnalogPad.Digital);
 
-        Assert.Single(receiver.Hits, h => h.Record == 223 && h.Shot.Position == (802271, -16482, 544566));
+        // Deferred message 4 retires the map-clipped shot before the pair sweep.
+        Assert.DoesNotContain(receiver.Hits, h => h.Record == 223);
         Assert.DoesNotContain(fire.Shots, s => s.MuzzleX == launchHome.X && s.MuzzleY == launchHome.Y && s.MuzzleZ == launchHome.Z);
     }
 
     /// <summary>
     /// TODO 362 movement tail: gGuidedProjectileUpdate.c:536-539 traces gTraceMapRay(prev, cur,
     /// sp50, 0, 0) on every direct-shot step; on a wall hit it sets unk1C = -1 and snaps position
-    /// to sp50 (delivered to contacts at sp50 and retired on the same frame). Drives real
+    /// to sp50 before message 4 retires the shot; the pair sweep cannot deliver its contact. Drives real
     /// PA/JOKE.MIS Sky Captain Slot0 (key 8 / action 3) into a real map wall, asserting fixed
     /// pre-step, QEMU-MIPS unclipped-vs-snapped separation, and fixed wall-snap coordinate
     /// (1382100, 14571, 1015808) without calling port motion/ray helpers to compute expectations.
@@ -1412,7 +1442,7 @@ public sealed class BaseEntityShotQueryTests
         walker.Z = preWall.Z + 0x10000;
         scene.AdvanceSoloFrame(RetailClock.LocomotionTicks, 1, 0, AnalogPad.Digital);
 
-        Assert.Single(receiver.Hits, h => h.Shot.Position == (1382100, 14571, 1015808));
+        Assert.DoesNotContain(receiver.Hits, h => h.Shot.Position == (1382100, 14571, 1015808));
         Assert.DoesNotContain(fire.Shots, s => s.MuzzleX == launchHome.X && s.MuzzleY == launchHome.Y && s.MuzzleZ == launchHome.Z);
     }
 

@@ -119,9 +119,10 @@ public static class EnemyWeaponFire
                     goto AimReady;
                 case 5: // types 4/20 (8005F6E8.c:259-267)
                     if ((a3 & 0xFF) == 0) goto SoundTail;
-                    int dstX = s1 is not null ? s1.Vec5CX : unchecked(pos[0] + actor.FacingX);
-                    int dstY = s1 is not null ? s1.Vec5CY : unchecked(pos[1] + actor.FacingY);
-                    int dstZ = s1 is not null ? s1.Vec5CZ : unchecked(pos[2] + actor.FacingZ);
+                    // Retail passes the target position to the solver without a null fallback.
+                    int dstX = s1!.Vec5CX;
+                    int dstY = s1.Vec5CY;
+                    int dstZ = s1.Vec5CZ;
                     ret = env.SpawnLobShot(new LobSpawnArgs(
                         slot, s2, pos[0], pos[1], pos[2], dstX, dstY, dstZ, s4,
                         type, (byte)s2.W1B, actor, s1)

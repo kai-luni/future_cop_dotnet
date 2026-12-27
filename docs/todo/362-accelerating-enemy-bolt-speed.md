@@ -4,8 +4,28 @@ An accelerating enemy bolt updates its live speed word but continues to integrat
 
 ## Evidence
 
-- Port: `src/FutureCop.View/LevelEnemyFire.cs:76-80` stores the live speed, acceleration and limit and comments that flight still uses constant `Scale`. `:545-551` advances `shot.Speed` through `ShotMotion.AdvanceSpeed`, then integrates `X/Y/Z` with `shot.DirX/Y/Z * shot.Scale`.
-- Retail: `gStepProjectileMotion.c:247-265` integrates position from the velocity word and then derives `direction` and `+0x84` speed from that velocity. The exact weapon acceleration source and word that updates this velocity are not yet pinned.
+### Current candidate status: partial
+
+`gSpawnDirectShot.c:92-99` initializes speed from the definition; the scaled
+acceleration word is read from definition `+0x14`, and
+`gGuidedProjectileUpdate.c:441-450,522-523` updates the live speed before
+integrating direction times `delta * speed`. M2C key 2 raw `+0x12 = 0x1000`,
+`+0x14 = 0x28` at definition offset `0x1c1aac` becomes speed word 13 and
+acceleration 34 in the port; a live placed-turret test observes step speeds
+43 then 60. C-derived ground and wall tests now require message-4 retirement
+before the pair sweep, and direct contact defers radial blast to message 4
+on the following frame. Impact effects for map-dead enemy shots remain
+unported; see TODO 361 for the owner-bank and effect caveats.
+
+The M4A1 action-0x13 fixture injects requests and is not proof that a normal
+scheduler reaches that action. JOKE and M4A1 calculations still use port
+easing/normalization helpers, rather than independent goldens. A targeted
+constant-launch-speed mutation makes the M2C live-shot test fail; after
+byte-identical source restoration and a no-incremental rebuild it passes.
+Kai's gameplay check is still open.
+
+- Historical baseline: the port advanced `shot.Speed` but integrated with the constant launch `Scale`.
+- Retail: `gStepProjectileMotion.c:247-265` handles a separate velocity-based projectile path; the direct enemy weapon source and integrator are pinned above.
 - X1 counted 25 shipped direct-shot definitions with acceleration; this lead verification did not independently recount the disc records.
 - The static-lob collision basis is a separate residual in TODO 363.
 
