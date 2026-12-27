@@ -1,4 +1,4 @@
-Status: OPEN — radial player delivery is implemented, but culled-table ordering and capacity parity remain unproven and are not implemented.
+Status: OPEN — radial player delivery and player-lob deferred timing are implemented, but culled-table ordering and capacity parity remain unproven and are not implemented.
 
 ## Problem
 

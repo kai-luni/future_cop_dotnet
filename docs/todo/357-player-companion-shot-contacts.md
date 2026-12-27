@@ -21,7 +21,17 @@ Offer each live companion to both projectile contact passes in list order with i
 - A regression test on the production path with mutation proof: disable the companion offer and the deferred/source arms separately, require RED, restore byte-identically, force a clean rebuild and require GREEN.
 - Kai's gameplay check for enemy and rival fire against a two-player scene.
 
-Status: partial — pkg 1230 rework on `task/1230-rework-1` restores player-slot deferred retirement, including contact damage; runtime-id gate proof, cross-cell ordering and Kai's gameplay check remain open.
+Status: partial — pkg 1230 round-2 restores player-slot deferred retirement and splash source/credit on contact; runtime-id gate proof, cross-cell ordering, direct map/leash splash (TODO 376), projectile deferred list order (TODO 377) and Kai's gameplay check remain open.
+
+Round 2: a player lob's deferred message-4 blast passes its spawn-time companion link
+(`gSpawnLobShot.c:106`, `gStepBurstProjectileMotion.c:131-133`, `gUpdateLinkedDamageSource.c:62-64`).
+`EntityWorld.FindUnitById` also searches the separately represented player slots and companions:
+`gFindUnitById` (0x8004D664) searches the retail entity list, which includes both. A lethal
+production-fired lob checks the saved companion runtime id and P1's kill statistic on the next
+player deferred pass. Direct player-projectile contact blasts also carry the spawn-time companion
+and runtime-id snapshot (`gProjectileInit.c:225-231`, `gGuidedProjectileUpdate.c:348-351`,
+`gHandleDirectShotProjectile.c:163-174`); production-fired lethal splash and recycled-source tests
+cover the contact path. Direct map/leash retirement remains open in TODO 376.
 
 The slot walk follows `gProcessDeferredEntityUpdates.c:54-60` even when contact damage was not
 produced by the wrapped shot passes. `ActorContactSceneTests.LethalShippedPropContactRetiresPlayerOnNextDeferredPass`

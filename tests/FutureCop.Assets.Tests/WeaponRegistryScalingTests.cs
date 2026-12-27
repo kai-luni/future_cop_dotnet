@@ -213,9 +213,6 @@ public sealed class WeaponRegistryScalingTests
     {
         var scene = NewScene(out var weapons);
         weapons.Equip(new byte[] { 0x20, 1, 0 });
-        // Isolate the reload clock from incidental enemy contact deaths. Retail's info+0x326
-        // invulnerability countdown blocks health loss but does not change weapon ammo spending.
-        scene.PlayerUnit!.Invulnerability326 = short.MaxValue;
         int ammo = weapons.Slots.CounterOf(0, out _);
 
         Frame(scene, PrimaryPad);

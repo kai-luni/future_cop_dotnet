@@ -80,6 +80,16 @@ public sealed class Shot
     /// </summary>
     internal int? LastOlderId { get; set; }
 
+    // gProjectileInit.c:225-231 snapshots the firing companion and its positive runtime id.
+    internal FutureCop.Game.LiveEntity? DirectSource { get; private set; }
+    internal int DirectSourceId { get; private set; }
+
+    internal void SetDirectSource(FutureCop.Game.LiveEntity? source)
+    {
+        DirectSource = source is { RuntimeId: > 0 } ? source : null;
+        DirectSourceId = DirectSource?.RuntimeId ?? 0;
+    }
+
     /// <summary>Viewer cadence multiplier of the retail step; 1 is the plain reading of the mover.</summary>
     public double SpeedMultiplier { get; }
 
@@ -158,6 +168,8 @@ public sealed class Shot
     /// <summary>Advances the shot by <paramref name="delta"/> retail ticks through func_8001ACA4.</summary>
     public void Tick(int delta = RetailClock.TicksPerFrame)
     {
+        // gGuidedProjectileUpdate.c:348-351 validates the spawn-time +0xC8 link even when dead.
+        if (DirectSource is { } source && source.RuntimeId != DirectSourceId) DirectSource = null;
         // func_80035B7C:436: the movement block only runs while unk1C >= 0.
         if (_stopped) return;
         // func_80035B7C:437-449 accelerates unk84 toward unkD4 << 4 before the integrator runs:

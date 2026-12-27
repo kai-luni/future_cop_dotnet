@@ -835,6 +835,9 @@ public sealed partial class LevelScene
         // entity (gSpawnDirectShot.c:73, gSpawnStaticProjectile.c:114) - the same source word the
         // projectile contacts carry (ApplyBaseDamage strips it with 0x7FFF).
         weapons.BeamSourceWord = unchecked((uint)actorId) | 0x8000;
+        // gBeamPartUpdate (0x8006B23C:358,363) passes the firing player, not the weapon block.
+        var owner = ReferenceEquals(weapons, _secondWeapons) ? _secondPlayerUnit : _playerUnit;
+        weapons.BeamAttacker = owner;
         // The cached owner's team byte the kind-15 proximity test skips
         // (gStepProjectileMotion.c:170-176,182): the firing entity's own +0x18, which both
         // spawners copy into the shot (gSpawnDirectShot.c:76, gSpawnStaticProjectile.c:119,
@@ -2681,6 +2684,10 @@ public sealed partial class LevelScene
                 player.HandleMessage(4, world, null);
         }
         world.ProcessDeferredUpdates();
+        // Retail interleaves projectile slots with other entities (gProcessDeferredEntityUpdates.c:54-60);
+        // these separate block drains preserve player-before-projectile only (TODO 377).
+        _weapons?.RetireDeferredKind15();
+        _secondWeapons?.RetireDeferredKind15();
         foreach (var proxy in _collisionProxies.Values)
         {
             if (proxy.IsRetired || proxy.Health >= 0 && (proxy.Flags & LiveEntity.QuartileFlag) == 0) continue;
@@ -3772,6 +3779,9 @@ public sealed partial class LevelScene
         _playerUnit.InitializeRecordFlags(Actor.Spawn?.Flags ?? 0);
         RegisterPlayerEntity(_playerUnit, Actor.Id);
         _playerEntitySlots[0] = _playerUnit;
+        // Firing can be enabled before movement and this method can replace the player body.
+        // gBeamPartUpdate (0x8006B23C:358,363) uses the current firing player as source.
+        if (_weapons is not null) _weapons.BeamAttacker = _playerUnit;
         _playerGauges[0].CopyFrom(GaugeEdgeState.DefaultTemplateBytes);
         _playerGauges[0].InitHudGauge(_playerUnit.Health, _playerUnit.MaxHealth);
         UpdatePlayerTarget(Actor.Id, body, _playerWeaponInput);
@@ -4820,7 +4830,8 @@ public sealed partial class LevelScene
                 (byte)shot.Definition.ObjWord0E, shot.X, shot.Z, shot.Y,
                 weapons.IsKind15(shot) ? ProjectileBlast.None
                     : ProjectileBlast.FromDefinition(shot.Definition, shot.Muzzle.X, shot.Muzzle.Y, shot.Muzzle.Z),
-                flightAxis: shot.Direction, fromCompanion: true)
+                flightAxis: shot.Direction, fromCompanion: true,
+                blastSource: shot.DirectSource, blastSourceId: shot.DirectSourceId)
             {
                 Kind = shooter?.Team18 ?? 0,        // gSpawnDirectShot.c:77, gSpawnLobShot.c: ent->unk18
                 Group17 = shooter?.Group17 ?? 0,    // gSpawnDirectShot.c:76: ent->unk17

@@ -30,6 +30,44 @@ public sealed class BeamRadialSpreadTests
             SoundId: 0, SecondaryColumn: 0, Burst: 0, ReloadTicks: 0, GapTicks: 0, RecordOffset: 0,
             Resources: Array.Empty<ResourceReference>());
 
+    [ConftFact]
+    public void BeamOwnerBindsWhenFiringIsEnabledBeforeMovement()
+    {
+        var scene = new LevelScene(RetailMissions.Find("PA/CONFT.MIS")!);
+        scene.EnableFiring();
+        var weapons = scene.Weapons!;
+        Assert.Null(weapons.BeamAttacker);
+        scene.EnableMechMovement();
+        Assert.Same(scene.PlayerUnit, weapons.BeamAttacker);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void SceneBeamSpreadExcludesItsOwnPlayer(bool second)
+    {
+        // gBeamPartUpdate 0x8006B23C passes the firing player to func_800410BC;
+        // gHandlePlayerEntityMsg 0x8005908C message 9 ignores source == self.
+        var scene = new LevelScene(LevelSceneRetirementTests.FindMission()!);
+        scene.EnableMechMovement();
+        scene.EnableFiring();
+        scene.EnableSecondPlayer();
+        scene.AdvanceSplitFrame(RetailClock.TicksPerFrame, 1, 0,
+            FutureCop.Game.Mech.AnalogPad.Digital, 0, FutureCop.Game.Mech.AnalogPad.Digital);
+        var player = second ? scene.SecondPlayerUnit! : scene.PlayerUnit!;
+        var body = second ? scene.SecondPlayer! : scene.Walker!;
+        var weapons = second ? scene.SecondWeapons! : scene.Weapons!;
+        var def = weapons.RecordOf(WeaponSlots.PrimarySlot)!.HalfB!;
+        var probe = new BlastProbe(0x7000, body.X + 0x100, body.Z, y: body.Y);
+        scene.Entities!.ExtraRadialRecipients.Add(probe);
+        weapons.Beams.Add(new Beam(def, body.X, body.Y, body.Z, new[] { 0x100, 0, 0 }, 0x1000));
+        int health = player.Health;
+        weapons.DeliverBeamHits(scene.Entities);
+        Assert.Single(probe.AreaHits); // the spread actually ran
+        Assert.Equal(health, player.Health);
+        Assert.Same(player, weapons.BeamAttacker);
+    }
+
     [Fact]
     public void TheSecondHalfSpreadsMessage9AroundItsFarEnd()
     {

@@ -489,11 +489,6 @@ public sealed class BaseEntityShotQueryTests
             Assert.Empty(scene.Weapons.Shots);
         }
         else scene.EnableFiring();
-        // The long reserve-drain sequence can leave the player in the retail death countdown;
-        // let the real respawn complete before positioning for the flight-basis fixture.
-        for (int i = 0; i < 160 && scene.PlayerUnit!.Dead; i++)
-            scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital);
-        Assert.False(scene.PlayerUnit!.Dead);
         var walker = scene.Walker!;
         var outpost = scene.Objectives!.Objectives.Single(o => o.Id == 113);
         (walker.X, walker.Y, walker.Z, walker.Angle) = (outpost.X, outpost.Y, outpost.Z - 0xE000, 0x400);
@@ -501,9 +496,6 @@ public sealed class BaseEntityShotQueryTests
         scene.AdvanceWalker(1, 0, AnalogPad.Digital);
         scene.Weapons!.LockedTarget = () => null;
         if (!specialSlot) scene.Weapons.Equip(new byte[] { id, 1, 0 });
-        // The last reserve shot can leave its retail reload timer running across a death.
-        for (int i = 0; specialSlot && i < 200 && scene.Weapons.Slots.Timers[2] > 0; i++)
-            scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital);
         uint fireMask = specialSlot ? WeaponInput.WeaponMask : WeaponInput.PrimaryMask;
         for (int i = 0; i < 6 && scene.Weapons.Shots.Count == 0; i++)
             scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, fireMask, AnalogPad.Digital);
@@ -528,6 +520,126 @@ public sealed class BaseEntityShotQueryTests
             if (receiver.Hits.Count > 0) return (receiver.Hits[0], before, from);
         }
         throw new Xunit.Sdk.XunitException("the shot never met the receiver");
+    }
+
+    [ConftFact]
+    public void LethalDirectPlayerSplashCreditsItsFiringCompanion()
+    {
+        // The retail dispatcher passes owner->unkDC to gSpawnDirectShot, and the
+        // message-4 blast uses that saved entity (gHandleDirectShotProjectile.c:173).
+        var catalog = new LevelScene(RetailMissions.Find("PA/CONFT.MIS")!);
+        catalog.EnableMechMovement();
+        catalog.EnableFiring();
+        var candidate = catalog.Weapons!.Registry.Values.First(r =>
+            r.HalfA.Action is 1 or 2 or 3 or 0x12 or 0x13 or 0x15
+            && r.HalfA.DamageWord >= 16 && r.HalfA.ObjWord00 > 0 && r.HalfA.AmmoWord > 0);
+        var (scene, receiver, shot) = Fire(candidate.Id);
+        Assert.True(ProjectileBlast.FromDefinition(shot.Definition, shot.X, shot.Y, shot.Z).RadiusWord > 0);
+        for (int i = 0; i < 8 && receiver.Hits.Count == 0; i++)
+        {
+            receiver.Place(shot.X, shot.Y, shot.Z, 0x3000);
+            scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital);
+        }
+        Assert.NotEmpty(receiver.Hits);
+        scene.EnableSecondPlayer();
+        var victim = scene.SecondPlayerUnit!;
+        victim.Health = victim.ChildDC!.Health = 1;
+        var contact = receiver.Hits[0].Shot;
+        victim.WorldX = contact.Position.X;
+        victim.WorldY = contact.Position.Y;
+        victim.WorldZ = contact.Position.Z;
+        var source = Assert.IsType<PlayerCompanionEntity>(scene.PlayerUnit!.ChildDC);
+        scene.AdvanceSplitFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital, 0, AnalogPad.Digital);
+        Assert.True(victim.Health < 0);
+        Assert.Equal((uint)source.RuntimeId, victim.SourceUnitWord);
+        Assert.False(victim.Dead);
+        scene.AdvanceSplitFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital, 0, AnalogPad.Digital);
+        Assert.True(victim.Dead);
+        Assert.Equal(1, scene.Walker!.Stats[10]);
+    }
+
+    [ConftTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void DirectPlayerSplashClearsARecycledCompanion(bool recycleAfterContact)
+    {
+        var catalog = new LevelScene(RetailMissions.Find("PA/CONFT.MIS")!);
+        catalog.EnableMechMovement();
+        catalog.EnableFiring();
+        var candidate = catalog.Weapons!.Registry.Values.First(r =>
+            r.HalfA.Action is 1 or 2 or 3 or 0x12 or 0x13 or 0x15
+            && r.HalfA.DamageWord >= 16 && r.HalfA.ObjWord00 > 0 && r.HalfA.AmmoWord > 0);
+        var (scene, receiver, shot) = Fire(candidate.Id);
+        var companion = scene.PlayerUnit!.ChildDC!;
+        Assert.Equal(companion.RuntimeId, shot.DirectSource?.RuntimeId);
+        if (!recycleAfterContact)
+        {
+            scene.Entities!.AssignRuntimeId(companion);
+            scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital);
+            Assert.Null(shot.DirectSource); // gGuidedProjectileUpdate.c:348-351 on the flight step.
+        }
+        for (int i = 0; i < 8 && receiver.Hits.Count == 0; i++)
+        {
+            receiver.Place(shot.X, shot.Y, shot.Z, 0x3000);
+            scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital);
+        }
+        var contact = Assert.Single(receiver.Hits).Shot;
+        Assert.True(contact.Blast.RadiusWord > 0);
+        if (recycleAfterContact) scene.Entities!.AssignRuntimeId(companion);
+        var probe = new BlastProbe(0x3FE0, contact.Position.X, contact.Position.Z, y: contact.Position.Y);
+        scene.Entities!.ExtraRadialRecipients.Add(probe);
+        scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital);
+        var hit = Assert.Single(probe.AreaHits);
+        Assert.Null(hit.Source);
+        Assert.Equal(0u, hit.SourceWord);
+    }
+
+    [ConftFact]
+    public void LethalPlayerLobBlastRetiresVictimOnNextDeferredPass()
+    {
+        var (scene, receiver, shot) = Fire(0x20);
+        Meet(scene, receiver, shot);
+        scene.EnableSecondPlayer();
+        var victim = scene.SecondPlayerUnit!;
+        victim.Health = victim.ChildDC!.Health = 1;
+        victim.WorldX = shot.X;
+        victim.WorldY = shot.Y;
+        victim.WorldZ = shot.Z;
+        var source = Assert.IsType<PlayerCompanionEntity>(scene.PlayerUnit!.ChildDC);
+        int sourceId = source.RuntimeId;
+        Assert.Equal(0, scene.Walker!.Stats[10]);
+        scene.AdvanceSplitFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital, 0, AnalogPad.Digital);
+        Assert.Equal(0, victim.DeathCount); // players precede projectiles in gProcessDeferredEntityUpdates
+        Assert.False(victim.Dead);
+        Assert.True(victim.Health < 0);
+        Assert.Equal((uint)sourceId, victim.SourceUnitWord);
+        Assert.Same(source, scene.Entities!.FindUnitById(sourceId));
+        scene.AdvanceSplitFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital, 0, AnalogPad.Digital);
+        Assert.True(victim.Dead);
+        Assert.Equal(1, victim.DeathCount);
+        Assert.Equal(1, scene.Walker.Stats[10]);
+    }
+
+    [ConftFact]
+    public void PlayerLobContactBlastsOnceAfterTheNextMotionStep()
+    {
+        // jtbl_80011380: contact marks health negative; the next frame's message 6 moves,
+        // then the deferred message 4 invokes func_80036AB4 before the pair sweep.
+        var (scene, receiver, shot) = Fire(0x20);
+        var hit = Meet(scene, receiver, shot);
+        Assert.Same(shot, scene.Weapons!.Shots.Single(s => ReferenceEquals(s, shot)));
+        var source = scene.PlayerUnit!.ChildDC;
+        var probe = new BlastProbe(0x3FE0, shot.X, shot.Z, y: shot.Y);
+        scene.Entities!.ExtraRadialRecipients.Add(probe);
+        var contact = (shot.X, shot.Y, shot.Z);
+        scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital);
+        Assert.DoesNotContain(shot, scene.Weapons.Shots);
+        Assert.NotEqual(contact, (shot.X, shot.Y, shot.Z));
+        var area = Assert.Single(probe.AreaHits);
+        Assert.Same(source, area.Source);
+        Assert.Equal((uint)scene.PlayerUnit.RecordId, area.SourceWord);
+        scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital);
+        Assert.Single(probe.AreaHits);
     }
 
     /// <summary>

@@ -143,7 +143,33 @@ public sealed class Kind15ProximityTests
         Assert.Equal(1, blasts[^1]);
         var hit = Assert.Single(target.Hits);
         Assert.True(hit.Amount > 0);
-        Assert.Equal(weapons.BeamSourceWord & 0xFFFFu, hit.SourceWord);
+        // gWeaponFireDispatch.c:256-258 passes the companion; gHandleProjectileMessage.c:89-90
+        // passes that saved entity, not the current player, to the retirement blast.
+        Assert.Same(scene.PlayerUnit!.ChildDC, hit.Source);
+        Assert.Equal((uint)scene.PlayerUnit.ChildDC!.RecordId, hit.SourceWord);
+    }
+
+    [ConftFact]
+    public void StaticLobClearsRecycledCompanionBeforeRetirement()
+    {
+        // gInitKind15Projectile.c:131-140 saves +0xC8/+0xCC, then
+        // gStepProjectileMotion.c:165-167 clears the source when its id changes.
+        var spawn = SpawnPoint();
+        var scene = NewScene(out var weapons, out _);
+        var target = new ProximityTarget(9202, CandidateOf(spawn));
+        scene.Entities!.Spawn(target);
+        weapons.Equip(new byte[] { 0x22, 1, 0 });
+        for (int i = 0; i < 6 && weapons.Shots.Count == 0; i++)
+            scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, WeaponInput.PrimaryMask, AnalogPad.Digital);
+        var shot = Assert.Single(weapons.Shots);
+        var companion = scene.PlayerUnit!.ChildDC!;
+        scene.Entities.AssignRuntimeId(companion);
+        for (int i = 0; i < 400 && weapons.Shots.Contains(shot); i++)
+            scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital);
+        Assert.DoesNotContain(shot, weapons.Shots);
+        var hit = Assert.Single(target.Hits);
+        Assert.Null(hit.Source);
+        Assert.Equal(0u, hit.SourceWord);
     }
 
     /// <summary>

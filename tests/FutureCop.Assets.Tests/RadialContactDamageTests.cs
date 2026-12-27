@@ -450,7 +450,8 @@ public sealed class ProjectileRadialBlastTests
         Assert.Equal(1, result);
         var hit = Assert.Single(probe.AreaHits);
         Assert.Equal((ushort)35, hit.Amount);
-        Assert.Equal(0x800Cu, hit.SourceWord);
+        // func_800410BC (gApplyRadialContactDamage.c:76-87) emits 0 for a null source.
+        Assert.Equal(0u, hit.SourceWord);
         Assert.Null(hit.Source);
         Assert.Equal(0, projectile.RuntimeId);
         Assert.True((projectile.Flags & LiveEntity.RetiredFlag) != 0);
