@@ -1484,6 +1484,9 @@ public sealed class SoundMixer
     /// <summary><c>D_8009F6DC</c> <c>gCallGateFlag</c>, the VAGM stream state word.</summary>
     public int VagmCallGate { get; private set; }
 
+    /// <summary><c>func_8002A58C</c> <c>gIsVagmAudioStreamActive</c>: the call gate is nonzero.</summary>
+    public bool VagmStreamActive => VagmCallGate != 0;
+
     /// <summary><c>D_8009F6E0</c> <c>gVagmPrimeBlockCount</c>.</summary>
     public int VagmPrimeBlockCount { get; private set; }
 

@@ -16,6 +16,7 @@ public static class PrecinctAssaultMenus
     public const uint Loadout1P = 0x800A3628;         // D_800A3628
     public const uint Loadout2P = 0x800A3658;         // D_800A3658
     public const uint AudioOptions = 0x800A3778;       // D_800A3778 gAudioOptionsMenuDescriptor
+    public const uint ControllerSetup = 0x800A3748;   // D_800A3748 gControllerSetupMenuDescriptor
     public const uint Password = 0x800A35F8;          // D_800A35F8 gPasswordMenuDescriptor
     public const uint ProfileLoad = 0x800A36E8;       // D_800A36E8 gProfileDetailMenuDescriptor
     public const uint ProfileSave = 0x800A36B8;       // D_800A36B8 gProfileNameEntryMenuDescriptor
@@ -725,6 +726,19 @@ public sealed class PrecinctAssaultFrontEnd
         {
             if (Session.Players == 1) SetMenuByte(0x800A37AB, 1); else SetMenuByte(0x800A37DB, 8);
         }
+    }
+
+    /// <summary>
+    /// func_8007AB0C gResetNameEntryState, the +0x0C input callback of the player-setup and save
+    /// descriptors, for a frame with a fresh Square press: an open session loses all its letters.
+    /// </summary>
+    public void ResetNameEntryState(int player)
+    {
+        if (MenuDepth[player] == 0) return;
+        NameEntryCursor[player] = 0;
+        NameEntryGlyphs.Encode(new[] { (byte)' ' }, NameEntryCells.AsSpan(player * NameEntryGlyphs.CellCount, NameEntryGlyphs.CellCount),
+            NameEntryGlyphs.Alphabet);
+        Sounds.Add(0x48);
     }
 
     /// <summary>func_8007A5F0 gHandlePlayerJoinSelection (player-setup item callback).</summary>

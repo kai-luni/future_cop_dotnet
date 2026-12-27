@@ -24,6 +24,9 @@ public interface IProfileOptionTarget : IProfileOptionSource
     void SetStereoSoundMode(int mode);
     void SetPadRumbleEnabled(int port, int enabled);
     void ApplyControllerPreset(int port, int preset);
+    bool VagmStreamActive { get; }            // func_8002A58C, D_8009F6DC != 0
+    void ShutdownVagmAudioStream(int defer);  // func_80024630
+    void StartVagmAudioStream(int arg0);      // func_8002A16C
 }
 
 /// <summary>
@@ -36,8 +39,8 @@ public interface IProfileOptionTarget : IProfileOptionSource
 /// words unchanged rather than claiming an unbound hardware effect.
 /// </summary>
 /// <remarks>
-/// Not ported: the VAGM start/stop arms of the loaded audio settings, the atlas sprites and quads
-/// of gDrawProfileDetailScreen and the cursor quad of the label grid.
+/// Not ported: the atlas sprites and quads of gDrawProfileDetailScreen and the cursor quad of the
+/// label grid.
 /// </remarks>
 public sealed class ProfileSaveSystem
 {
@@ -423,7 +426,12 @@ public sealed class ProfileSaveSystem
         target.SetPadRumbleEnabled(1, block[0xB]);
         target.ApplyControllerPreset(0, (sbyte)block[8]);
         target.ApplyControllerPreset(1, (sbyte)block[9]);
-        // func_80024630/func_8002A16C are not bound by this host yet; the stream start/stop arms stay open.
+        // gApplySavedAudioSettings.c:51-59: the clamped word decides the stream state last.
+        if (target.VagmVolume == 0)
+        {
+            if (target.VagmStreamActive) target.ShutdownVagmAudioStream(0);
+        }
+        else if (!target.VagmStreamActive) target.StartVagmAudioStream(1);
     }
 
     /// <summary>
@@ -896,7 +904,8 @@ public sealed class ProfileSaveSystem
     /// </summary>
     /// <param name="draw">func_800788F0 gDrawAlignedMultilineText.</param>
     /// <param name="advance">Advance width of a character in font bank 0 (func_800492A0).</param>
-    public void Draw(CodeDisplayDecoder.AlignedMultilineTextDraw draw, Func<byte, int> advance)
+    public void Draw(CodeDisplayDecoder.AlignedMultilineTextDraw draw, Func<byte, int> advance,
+        FlatQuadRectDraw? drawQuad = null, int fontHeight = 0)
     {
         bool prompt = _frontEnd.ActiveMenu == PrecinctAssaultMenus.MemoryCardPrompt;
         int selected = Selection;
@@ -910,7 +919,7 @@ public sealed class ProfileSaveSystem
             else
             {
                 for (int slot = 0; slot < SlotCount; slot++)
-                    DrawSlot(slot, 0x35 + slot * 10, slot == selected ? 0x11 : 15, draw, advance);
+                    DrawSlot(slot, 0x35 + slot * 10, slot == selected ? 0x11 : 15, draw, advance, drawQuad, fontHeight);
             }
         }
         if (Message == 0x380E) draw(default, 0x57, 0x6C, 0x10, 0x3818, 4, 8, _context[MessageFont]);
@@ -960,7 +969,7 @@ public sealed class ProfileSaveSystem
 
     // func_8008125C gHandleProfileSlotWidget, action 0.
     private void DrawSlot(int slot, int y, int colour, CodeDisplayDecoder.AlignedMultilineTextDraw draw,
-        Func<byte, int> advance)
+        Func<byte, int> advance, FlatQuadRectDraw? drawQuad, int fontHeight)
     {
         if (!EditingLabel || slot != _context[SelectedSlot])
         {
@@ -973,6 +982,12 @@ public sealed class ProfileSaveSystem
         for (int i = 0; i < NameEntryGlyphs.CellCount; i++, x += cell + 1)
         {
             glyph[0] = NameEntryGlyphs.Alphabet[_frontEnd.NameEntryCells[i]];
+            if (i == _frontEnd.NameEntryCursor[0])
+            {
+                // gHandleProfileSlotWidget.c:405-419: a one-pixel bar, half the height of the name grid's.
+                int shade = MenuHighlight.Shade(_frontEnd.GameClock);
+                drawQuad?.Invoke(x, y + fontHeight + 2, cell, 1, 10, shade, shade, shade);
+            }
             draw(glyph, x + (cell - advance(glyph[0])) / 2, y, i == _frontEnd.NameEntryCursor[0] ? 8 : 15, 0, 1, 8, 0);
         }
     }
