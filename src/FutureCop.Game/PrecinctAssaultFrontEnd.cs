@@ -17,6 +17,8 @@ public static class PrecinctAssaultMenus
     public const uint Loadout2P = 0x800A3658;         // D_800A3658
     public const uint AudioOptions = 0x800A3778;       // D_800A3778 gAudioOptionsMenuDescriptor
     public const uint Password = 0x800A35F8;          // D_800A35F8 gPasswordMenuDescriptor
+    public const uint ProfileSave = 0x800A36B8;       // D_800A36B8 gProfileNameEntryMenuDescriptor
+    public const uint MemoryCardPrompt = 0x800A3718;  // D_800A3718 gMenuActivationBlock
 }
 
 /// <summary>The 0xF4-byte session block behind gGameSession (D_8009FA94); only proven fields.</summary>
@@ -93,8 +95,8 @@ public sealed class PrecinctAssaultFrontEnd
     /// <summary>
     /// D_8009F3C1 gPlayerWrapLimit. The executable image initializes it to 0, and the image stores to it
     /// at two places only: the password commit (0x8007EE44, gApplyPasswordUnlocks.c:233), ported as
-    /// <see cref="ApplyPasswordUnlocks"/>, and the card profile load (0x800819C0, gHandleProfileSlotWidget.c:300),
-    /// which stays unported with TODO 340's card transfer.
+    /// <see cref="ApplyPasswordUnlocks"/>, and applying a loaded profile (0x800819C0, gHandleProfileSlotWidget.c:300),
+    /// which stays unported with the Load page.
     /// </summary>
     public byte PlayerWrapLimit;
     public byte UnlockFlag;              // D_8009F3C2
@@ -120,6 +122,7 @@ public sealed class PrecinctAssaultFrontEnd
     public sbyte SelectedRow;            // D_8009F87E
     public sbyte LineCount;              // D_8009F87F
     public byte UiHold;                  // D_8009F8BD
+    public byte UiInteractionEnabled = 1; // D_8009F8BE (gSetupFrontEndMenus.c:270)
     /// <summary>
     /// D_800A6FE0: the front-end name table, nine bytes per player (eight characters plus the NUL
     /// gDecodeGlyphsToName writes at dst[len]). The field starts on the executable defaults

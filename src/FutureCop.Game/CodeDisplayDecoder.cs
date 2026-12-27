@@ -29,8 +29,8 @@ namespace FutureCop.Game;
 /// profile detail screen <c>func_80080038</c>, which calls
 /// <c>func_8007F128(0xA0, 0x25, 0xF, 2, 4, 8)</c> when <c>gSaveProfileImage-&gt;st944 != 0</c>
 /// (gDrawProfileDetailScreen.c:378). The first is ported as
-/// <see cref="FutureCop.Assets.PrecinctAssaultFrontEnd.DrawPasswordScreen"/>; the profile screen
-/// needs the unported card transfer. No password unlock or checksum behaviour is inferred here -
+/// <see cref="FutureCop.Assets.PrecinctAssaultFrontEnd.DrawPasswordScreen"/>; the second as
+/// <see cref="ProfileSaveSystem.Draw"/>. No password unlock or checksum behaviour is inferred here -
 /// whether the <c>+i</c> rotation is obfuscation or part of the code checksum is Unknown in the
 /// source (gDecodeCodeDisplay.c:86-87).
 /// </para>

@@ -1,4 +1,39 @@
-Status: OPEN — pkg 1227 delivered (ProfileNameGlyphEncoder.cs with the documented overlong-name deviation; task/1227-322, merge 5b03a83); the Open items below stay open.
+Status: PARTIAL — the name editor (pkg 1224), `ProfileNameGlyphEncoder` (pkg 1227) and the hub Save screen with its card write (pkg 1230, below) are delivered. The vehicle schematic, HUD/results and gouraud cursor consumers, the Load page and Kai's check stay open.
+
+## Status (pkg 1230): hub Save to card file
+
+Retail route, executed from `SLUS_007.39` by `tests/host/profile-save/profile_save_oracle.py`: hub item 3
+of `D_8009BE28`/`D_8009BD10` pushes the profile panel `D_800A36B8`; each of its ten items is
+`func_8008125C`; accepting the label calls `func_80080B70`, `func_80020FDC` and queue mode 3 or 6, and
+the manager ends in BIOS `_card_write` (B0:4E). That settles the direction question in the Unknown
+section of `gSaveSelectedProfileToCard.c`: it is a save. The second caller, `func_8007FB04`, repeats the
+save after a failed transfer.
+
+Port: `MenuFlow.HandleKey` (hub Save row) -> `ProfileSaveSystem` (panel, prompt, transfer steps, record
+builder) -> `ProfileCardAdapter` (title encoder, directory lookup, allocation, file read/write) ->
+`MemoryCardManager` (`D_8009AB08` state machine) -> `IMemoryCardBios`. The desktop and TV hosts supply
+`MemoryCardImage`, a raw 128 KiB card file.
+
+| Item | Status |
+| --- | --- |
+| Task 1-3, name session, per-player rows, name table | COMPLETED (pkg 1224) |
+| Save-to-card copy of both names (`gSaveSelectedProfileToCard.c:116-117`) | COMPLETED |
+| `gEncodeProfileNameGlyphs` with a production caller | COMPLETED; overlong names still throw (pkg 1227) |
+| Profile slot widget, naming page: list, label grid, overwrite and format prompts, progress password | COMPLETED as text |
+| Load page of the main menu (`D_800A36E8`) and the apply branch (`gHandleProfileSlotWidget.c:256-345`) | PARTIAL: the file is read and verified, a profile is not applied |
+| Boot profile transfer (`gStepBootProfileTransfer.c`) | not ported |
+| Map icons of the detail screen, cursor bar of both glyph grids, status-line bar | not ported; the hosts show a key hint |
+| Vehicle schematic header, HUD/results name readers | not ported |
+| Kai's desktop/TV save check, PS1 hardware behaviour | not done |
+
+Limits of the card stand-in: every BIOS operation ends on the next vblank, a host I/O error is reported
+as a card error, and the bad-sector remapping is not modelled. The event order (SwCARD before HwCARD) is
+derived from `func_8001F394`, which skips the first HwCARD event of a transfer; it was not measured on a
+console. The stereo and rumble bytes hold their boot values because no ported screen changes them.
+
+`ProfileSaveFlowTests` compares eleven scenarios field by field with the machine-code output, without an
+archive and with the disc's `FE.MIS`: names, messages, state trace, text draws, the record, the
+`0x948`-byte context, every written sector and the final card.
 
 ## Status (pkg 1227)
 
@@ -161,12 +196,10 @@ Landed on `task/1224-322b` (one commit, not pushed):
 
 ## Open
 
-- **Round-8 parity addition (audit base `8e01ee034052e67ad08fae648d2911ea24845d9c`):** when implementing the save-to-card copy below, also port `gEncodeProfileNameGlyphs` (`func_800822CC`, `src/game/boot-frontend/gEncodeProfileNameGlyphs.c:32-47`) and transfer `tests/host/leaf_queue_r8_harness.c:919`. It clears 0x40 bytes at save-image `+4` and writes one mapped s16 glyph per source byte; this is distinct from `NameEntryGlyphs.Encode`. Preserve the C extent behavior and escalate unsafe overlong input rather than inventing different retail semantics. The card directory slot scan is tracked separately in todo 340 and should share the same production card adapter.
-- No ported consumer beyond the loadout panel yet: the profile slot widget name reader
-  (`gHandleProfileSlotWidget.c:271`), the vehicle schematic header
-  (`gDrawVehicleSchematic.c:119`), HUD/results and the save-to-card copy
-  (`gSaveSelectedProfileToCard.c:116-117`) are not ported. When any of them lands it
-  must read/copy both `PlayerNameTable` slots (9 bytes per player).
+- Done in pkg 1227 and pkg 1230, kept for reference: **Round-8 parity addition (audit base `8e01ee034052e67ad08fae648d2911ea24845d9c`):** when implementing the save-to-card copy below, also port `gEncodeProfileNameGlyphs` (`func_800822CC`, `src/game/boot-frontend/gEncodeProfileNameGlyphs.c:32-47`) and transfer `tests/host/leaf_queue_r8_harness.c:919`. It clears 0x40 bytes at save-image `+4` and writes one mapped s16 glyph per source byte; this is distinct from `NameEntryGlyphs.Encode`. Preserve the C extent behavior and escalate unsafe overlong input rather than inventing different retail semantics. The card directory slot scan is tracked separately in todo 340 and should share the same production card adapter.
+- The vehicle schematic header (`gDrawVehicleSchematic.c:119`), HUD/results and the apply branch of the
+  profile slot widget (`gHandleProfileSlotWidget.c:271`, which writes the names back) are not ported.
+  When any of them lands it must read/copy both `PlayerNameTable` slots (9 bytes per player).
 - The grid draw is text-panel only (bracket-framed cursor cell); the retail gouraud box
   and colour-8 cursor glyph (`gHandleNameEntryGrid.c:175-196`) have no GPU rendering in
   this host.
