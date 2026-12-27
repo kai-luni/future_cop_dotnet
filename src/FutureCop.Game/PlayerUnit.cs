@@ -376,7 +376,6 @@ public sealed class PlayerUnit : LiveEntity
                 stats[11] = unchecked((ushort)(stats[11] + 1));                                  // :116 count16 (+0x16)
             }
             if (world is not null) ReadKillCredit(world);                                        // :117-130
-            _hooks.Gauge?.Invoke(this, 0);
         }
         else
         {

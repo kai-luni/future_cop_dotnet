@@ -124,7 +124,7 @@ public class PlayerHitFeedbackSceneTests
     }
 
     [ConftFact]
-    public void DeathPlaysCue041AndTheRetireGaugeEdgePlaysCue0E()
+    public void DeathPlaysCue041AndHealthGaugeEdgePlaysCue0E()
     {
         var scene = CreateScene(out var mixer);
         var player = scene.PlayerUnit!;
@@ -139,16 +139,79 @@ public class PlayerHitFeedbackSceneTests
         }
 
         int frames = 0;
-        while (!player.Dead && frames++ < 2000) Frame();
+        var cues = new List<(byte Id, PlayerUnit? Owner)>();
+        scene.OnPlayerOneShot = (id, owner) => cues.Add((id, owner));
+        int beforeRetireCues = 0;
+        bool sawLethalHealth = false;
+        bool sawHealthGaugeCue = false;
+        while (!player.Dead && frames++ < 2000)
+        {
+            Frame();
+            if (!player.Dead && player.Health < 0)
+            {
+                sawLethalHealth = true;
+                beforeRetireCues = cues.Count(c => c.Id == 0x0E);
+            }
+            if (!player.Dead && Played(mixer, 0x0E)) sawHealthGaugeCue = true;
+        }
         Assert.True(player.Dead, $"no death after {frames} frames, health={player.Health}");
-        Assert.True(player.Health < 0);
+        Assert.True(sawLethalHealth);
+        // gRetirePlayerUnit.c:110-112 refills both health words after the lethal frame.
+        Assert.Equal(player.MaxHealth, player.Health);
+        Assert.Equal(player.MaxHealth, player.ChildDC!.Health);
+        // The active-session retire branch does not empty the gauge; the next player update
+        // publishes the refilled health (gRetirePlayerUnit.c:104-137, gUpdatePlayerEntity.c:210).
+        Assert.Equal(2, scene.PlayerGaugeState);
+        Assert.Equal(player.MaxHealth, scene.GetPlayerGauge(0).Value);
+        Assert.Equal(beforeRetireCues, cues.Count(c => c.Id == 0x0E));
 
         // gRetirePlayerUnit.c:100: the death cue 0x41 through the non-positional mixer entry.
         Assert.True(Played(mixer, PlayerUnit.DeathSound), "no PlayEffect(0x41) on the death");
         Assert.Equal(0x41, PlayerUnit.DeathSound);
-        // func_8005A190 -> func_8005A154: the retire empties the gauge, whose fill machine edge
-        // plays the gauge record's sound byte (D_8009AFA0 +0x13 = 0x0E).
-        Assert.True(Played(mixer, 0x0E), "no PlayEffect(0x0E) on the retire gauge edge");
+        // gUpdatePlayerEntity.c:210 publishes health and gSetEntityGaugeValue.c:55-64 plays
+        // the falling-edge cue. Capture it before retirement: the active-session branch does not
+        // call the gauge setter (gRetirePlayerUnit.c:104-137).
+        Assert.True(sawHealthGaugeCue, "no PlayEffect(0x0E) on the health gauge edge before retirement");
+        Assert.True(Played(mixer, 0x0E), "no PlayEffect(0x0E) remained in the recent plays");
+    }
+
+    [ConftFact]
+    public void ActiveRetirementDoesNotPublishAnEmptyGauge()
+    {
+        var scene = CreateScene(out _);
+        var player = scene.PlayerUnit!;
+        var gauge = scene.GetPlayerGauge(0);
+        int value = gauge.Value;
+        byte state = gauge.State;
+        var cues = new List<byte>();
+        scene.OnPlayerOneShot = (id, _) => cues.Add(id);
+
+        Assert.Equal(1, player.Retire());
+        Assert.Equal(value, gauge.Value);
+        Assert.Equal(state, gauge.State);
+        Assert.Contains((byte)0x41, cues);
+        Assert.DoesNotContain((byte)0x0E, cues);
+    }
+
+    [ConftFact]
+    public void NonSessionRetirementPlaysGaugeEdgeCue0E()
+    {
+        string mission = LevelSceneRetirementTests.FindMission()!;
+        var scene = new LevelScene(mission);
+        scene.EnableMechMovement(); // No session VM: gRetirePlayerUnit.c:132-137 takes the else arm.
+        var mixer = new SoundMixer(SoundBank.FromMisFile(mission));
+        scene.SfxMixer = mixer;
+        var player = scene.PlayerUnit!;
+        var gauge = scene.GetPlayerGauge(0);
+        Assert.Equal(2, gauge.State);
+        Assert.False(Played(mixer, 0x0E));
+
+        player.Health = 0; // Deferred retirement passes the current health to the gauge setter.
+        Assert.Equal(1, player.Retire());
+        Assert.Equal(0, gauge.Value);
+        Assert.Equal(1, gauge.State); // First falling edge from state 2, gSetEntityGaugeValue.c:59-61.
+        Assert.True(Played(mixer, 0x0E), "no PlayEffect(0x0E) on the non-session retire gauge edge");
+        Assert.False(Played(mixer, PlayerUnit.DeathSound)); // gRetirePlayerUnit.c:100 gates 0x41.
     }
 
     [ConftFact]

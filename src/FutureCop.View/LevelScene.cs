@@ -4856,7 +4856,7 @@ public sealed partial class LevelScene
                 MaxHealth = spawnHealth,
                 InstanceCoord = ProjectileQueryCoord(weapons, shot, shotCoord),
             };
-            DeliverShotContact(world, projectile, shotCoord, extraTargets, BindShotTargetPose, EntityAimPoint);
+            DeliverShotContact(world, projectile, shotCoord, extraTargets, BindShotTargetPose, EntityAimPoint, shot.LastOlderId);
             // A contact that was spawned into the list touched an entity: the shot left the weapon.
             if (projectile.RuntimeId == 0) continue;
             short anchorScale = shot.Model is { FrameBounds.Count: > 0 } model && model.FrameBounds[0].Length >= 7
@@ -4874,8 +4874,8 @@ public sealed partial class LevelScene
     /// gBuildSingleViewObjectGrid.c:150-160), gated by the projectile's 14-bit owner-id check
     /// (gHandleDirectShotProjectile.c:142), each target's message-10 veto, and the pair distance.
     /// A shot that reaches an entity is spawned once (unless it already carries a runtime id).
-    /// Message 11 currently reaches the target before the projectile for every pair; retail
-    /// calls the newer list entry first for same-cell pairs (gTestEntityPairCollision.c:99-100).
+    /// Same-cell message 10/11 order uses the spawn-time list age, as in gProcessCellCollisionPairs.c
+    /// and gTestEntityPairCollision.c:99-100; cross-cell ordering remains separate.
     /// </summary>
     public static void DeliverShotContact(EntityWorld world, ProjectileContact projectile, CollisionCoord shotCoord)
         => DeliverShotContact(world, projectile, shotCoord, Array.Empty<LiveEntity>());
@@ -4883,7 +4883,7 @@ public sealed partial class LevelScene
     private static void DeliverShotContact(EntityWorld world, ProjectileContact projectile, CollisionCoord shotCoord,
         IReadOnlyList<LiveEntity> extraHitTargets,
         Func<LiveEntity, CollisionCoord, CollisionCoord>? bindTargetPose = null,
-        Func<LiveEntity, CollisionCoord?>? playerCoord = null)
+        Func<LiveEntity, CollisionCoord?>? playerCoord = null, int? lastOlderId = null)
     {
         // Active entries in reverse (LIFO) order, followed by extra targets (Sky Captain, players
         // and companions in LIFO player-before-companion order). The Sky Captain target carries no
@@ -4904,13 +4904,18 @@ public sealed partial class LevelScene
         {
             if (entity is ProjectileContact) continue;
             if ((requireRuntimeId && entity.RuntimeId <= 0) || (entity.Flags & 4) != 0) continue;
-            // gHandleDirectShotProjectile.c:142: projectile message 10 rejects any candidate whose
-            // masked +0x14 tag matches the shooter's (vetoing both the shooter and its companion).
-            if ((projectile.RecordId & 0x3FFF) == (entity.RecordId & 0x3FFF)) continue;
             var targetCoord = entity is FutureCop.Game.PlayerUnit ? playerCoord?.Invoke(entity) : entity.PairCoord;
             if (targetCoord is not { } coord) continue;
-            if ((entity.Flags & LiveEntity.PairGateFlag) != 0 && entity.HandleMessage(10, world, projectile) == 0)
-                continue;
+            // gProcessCellCollisionPairs.c:50-52: gate the newer entry first and short-circuit.
+            // Players and companions precede all player shots; their ids may carry DeadIdBit.
+            bool entityFirst = lastOlderId.HasValue
+                && entity is not (FutureCop.Game.PlayerUnit or PlayerCompanionEntity)
+                && entity.RuntimeId > lastOlderId.Value;
+            bool ShotAccepts() => (projectile.RecordId & 0x3FFF) != (entity.RecordId & 0x3FFF);
+            bool EntityAccepts() => (entity.Flags & LiveEntity.PairGateFlag) == 0
+                || entity.HandleMessage(10, world, projectile) != 0;
+            bool accepted = entityFirst ? EntityAccepts() && ShotAccepts() : ShotAccepts() && EntityAccepts();
+            if (!accepted) continue;
             // The current damage handlers consume the other entity, not the mask's halfwords. The
             // type-11 base of a Csac type-8 unit is a live member of this list (CsacLinkedBaseEntity,
             // gInitObjectFromDef.c:280-301), so a shot reaches it through its own coordinate and its
@@ -4923,10 +4928,10 @@ public sealed partial class LevelScene
                 world.Spawn(projectile);
                 spawned = true;
             }
-            // The player shot's list age is not recorded at its spawn in LevelWeapons; until it is,
-            // this target-first order does not match an older target's same-cell retail pair.
-            entity.HandleMessage(11, world, projectile);
+            // gTestEntityPairCollision.c:99-100 sends message 11 to the newer member first.
+            if (entityFirst) entity.HandleMessage(11, world, projectile);
             projectile.HandleMessage(11, world, entity);
+            if (!entityFirst) entity.HandleMessage(11, world, projectile);
         }
     }
 

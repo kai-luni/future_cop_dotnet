@@ -625,7 +625,10 @@ public sealed class LevelWeapons
                     }
                     shot = new Shot(half, model, muzzle.X, muzzle.Y, muzzle.Z, 1.0, 0.0,
                         direction: direction, positionDivisor: 1,
-                        pursuitState: locked && action != 1 ? 1 : 0);
+                        pursuitState: locked && action != 1 ? 1 : 0)
+                    {
+                        LastOlderId = BeamHitWorld?.IdCounter,
+                    };
                     // unkC4 is the spawn-time target block; the mover keeps reading its +0x5C while
                     // the stored serial matches (func_80035B7C:471-473), whichever entity the
                     // player control's +0x6C handle points at later.
@@ -1567,7 +1570,10 @@ public sealed class LevelWeapons
         // proximity) and the kind-7 lob spawner of actions 4/0x14 has no proximity stage at all
         // because its mover gStepBurstProjectileMotion.c:121-178 never tests a radius.
         int proximity = half.Action == 5 ? ReadHalfWord(half, 0x10) : 0;
-        var shot = new Shot(half, model, origin[0], origin[1], origin[2], direction: direction, positionDivisor: 1);
+        var shot = new Shot(half, model, origin[0], origin[1], origin[2], direction: direction, positionDivisor: 1)
+        {
+            LastOlderId = BeamHitWorld?.IdCounter,
+        };
         // gInitKind15Projectile.c:146-155 builds +0x2C once at spawn for kind-0xF projectiles
         // (actions 5 and 9) and gStepProjectileMotion.c:215-217 only rebuilds it when control
         // bit 1 (spin) is set. Kind-7 lob shots (actions 4/0x14) rebuild +0x2C every frame in
