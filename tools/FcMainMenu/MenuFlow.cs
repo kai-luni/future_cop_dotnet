@@ -12,7 +12,7 @@ using FutureCop.View;
 namespace FcMainMenu;
 
 /// <summary>Screens of the Linux menu prototype.</summary>
-public enum MenuScreen { Main, Setup, Hub, Audio, Loadout, Scene, Quit, Results, Password }
+public enum MenuScreen { Main, Setup, Hub, Audio, Loadout, Scene, Quit, Results, Password, Save }
 
 /// <summary>Text panel of a sub-menu screen: heading, rows, highlighted row and key hint.</summary>
 public sealed record MenuPanel(string Heading, IReadOnlyList<string> Entries, int Selected, string Hint)
@@ -71,7 +71,7 @@ public enum SceneKind
 /// with the same keycodes. Prototype UI code: only the <see cref="PrecinctAssaultFrontEnd"/> calls
 /// are ported; the screen sequence and key bindings are viewer conventions.
 /// </summary>
-public sealed class MenuFlow
+public sealed class MenuFlow : IProfileOptionSource
 {
     // X11 keycodes (evdev + 8) as the window delivers them.
     private const uint KeyEscape = 9, KeyBackspace = 22, KeyTab = 23, KeyQ = 24, KeyEnter = 36, KeySpace = 65, KeyKpEnter = 104;
@@ -134,8 +134,8 @@ public sealed class MenuFlow
     /// index). The one-player hub D_800A38C8 lists six rows in D_8009BE28 and the two-player hub
     /// D_800A3898 four in D_8009BDB8 (gSetupFrontEndMenus.c:195-217); row 0 hands over to the level
     /// list (func_8007B854) and row 1 carries the audio descriptor pointer D_800A3778 at +0x08
-    /// (D_8009BE4C). The password row carries D_800A35F8 the same way; the briefing, save and end rows
-    /// are not ported.
+    /// (D_8009BE4C). The save and password rows carry D_800A36B8 and D_800A35F8 the same way; the
+    /// briefing and end rows are not ported.
     /// </summary>
     public int HubRow { get; private set; }
 
@@ -156,6 +156,12 @@ public sealed class MenuFlow
     private const int HubOptionsRow = 1;
     /// <summary>Text id of the password row, present in the six-row tables only.</summary>
     private const ushort HubPasswordRowId = 0x0bd1;
+    /// <summary>Text id of the save row, present in the six-row tables only.</summary>
+    private const ushort HubSaveRowId = 0x0bcc;
+
+    /// <summary>The Save screen and the card manager it transfers through.</summary>
+    public ProfileSaveSystem Saves { get; }
+    private readonly MemoryCardManager _memoryCard;
 
     /// <summary>
     /// The command rows of the open hub descriptor, not of the session's player count: only the
@@ -370,8 +376,9 @@ public sealed class MenuFlow
 
     /// <param name="missionDirectory">Directory of the Precinct Assault maps; default is the disc
     /// layout, i.e. "PA" next to the "CW" directory that holds <paramref name="frontEndPath"/>.</param>
+    /// <param name="memoryCard">The card in slot 1; null is an empty slot.</param>
     public MenuFlow(string frontEndPath, SceneKind kind, TextWriter output, TextWriter error,
-        string? missionDirectory = null, bool enableLevelMovement = false)
+        string? missionDirectory = null, bool enableLevelMovement = false, IMemoryCardBios? memoryCard = null)
     {
         _frontEndPath = frontEndPath;
         _kind = kind;
@@ -388,7 +395,15 @@ public sealed class MenuFlow
         FrontEnd.Session.PlayerOption = FrontEnd.Session.PlayerOption2 = 1;
         FrontEnd.Panels.SetupDescriptors();
         FrontEnd.RegisterPasswordMenu();
-        try { FrontEnd.Panels.Fonts.Load(File.ReadAllBytes(_frontEndPath)); }
+        _memoryCard = new MemoryCardManager(memoryCard ?? new MemoryCardImage(null));
+        Saves = new ProfileSaveSystem(FrontEnd, _memoryCard, LookupTextBytes, this);
+        try
+        {
+            byte[] archive = File.ReadAllBytes(_frontEndPath);
+            FrontEnd.Panels.Fonts.Load(archive);
+            // gLoadQueuedAssets hands the "Cmic" record to gUploadSaveProfileIcon (func_80082358).
+            if (FrontEndBackdrop.ReadStreamedResource(archive, "Cmic", 1) is { } icon) Saves.LoadIcon(icon);
+        }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
         SetupPlayerNames();
         // The host boots past the retail title screen (a host-only input convenience; the title
@@ -424,6 +439,60 @@ public sealed class MenuFlow
     /// <summary>D_8009F518: the loaded front-end text table; null keeps gLookupTextString at 0.</summary>
     private FrontEndText? _frontEndText;
 
+    private byte[]? LookupTextBytes(ushort id) =>
+        _frontEndText?.Lookup(id) is { } text ? System.Text.Encoding.ASCII.GetBytes(text) : null;
+
+    int IProfileOptionSource.SfxVolume => VolumeWord(1);
+    int IProfileOptionSource.VagmVolume => VolumeWord(2);
+    int IProfileOptionSource.VoiceVolume => VolumeWord(3);
+    // gInitSoundState (func_80044F8C) boots stereo on; the option row that changes it is not ported.
+    int IProfileOptionSource.StereoSoundMode => FrontEndMixer?.StereoSoundMode == false ? 0 : 1;
+    // gInitPadActuators (func_8001E87C) enables both ports; no ported screen changes it.
+    int IProfileOptionSource.PadRumbleEnabled(int port) => 1;
+
+    /// <summary>D_8009B3D4 gMenuHighlightColorCycle: eight palette-entry-0x11 colours as blue, green,
+    /// red (SLUS_007.39 file offset 0x8BBD4). Entry 4 is gMenuDepthHighlightRgb (D_8009B3E0).</summary>
+    private static readonly byte[] MenuHighlightColourCycle =
+    {
+        0x14, 0x14, 0x1F, 0x18, 0x18, 0x1F, 0x1C, 0x1C, 0x1F, 0x1F, 0x1F, 0x1F,
+        0x1C, 0x1C, 0x1F, 0x18, 0x18, 0x1F, 0x14, 0x14, 0x1F, 0x10, 0x10, 0x1F,
+    };
+
+    /// <summary>Text of the Save panel. The selected row uses palette entry 0x11, which
+    /// gUpdateAndDrawFrontEndMenu.c:331-335 rewrites every frame.</summary>
+    private IReadOnlyList<TextGlyphSprite> SaveScreenSprites()
+    {
+        var fonts = FrontEnd.Panels.Fonts;
+        int entry = (FrontEnd.MenuDepth[0] != 0 ? 4 : (FrameTickCounter >> 4) & 7) * 3;
+        // The palette word is blue << 10 | green << 5 | red; see InGameHud.TextColour for the split.
+        var highlight = (MenuHighlightColourCycle[entry] << 2, MenuHighlightColourCycle[entry + 1] << 2,
+            MenuHighlightColourCycle[entry + 2] << 2);
+        var text = new AlignedMultilineText(fonts, () => FrontEnd.Panels.PanelSyncValue, LookupTextBytes,
+            index => index == 0x11 ? highlight : InGameHud.TextColour(index));
+        Saves.Draw(text.Draw, character => fonts.CurrentFont?.Lookup(character).Advance ?? 0);
+        return text.Sprites;
+    }
+
+    /// <summary>
+    /// Runs one input action of the Save panel or its card prompt and raises the sounds it played.
+    /// The panel returns to the hub when it pops itself.
+    /// </summary>
+    private void HandleSaveInput(uint key)
+    {
+        // D_800A36B8 +0x05 is 0 for two players, which merges both pads (gUpdateAndDrawFrontEndMenu.c:203).
+        if (FrontEnd.Session.Players == 2)
+            key = key switch { KeyW => KeyUp, KeyS => KeyDown, KeyA => KeyLeft, KeyD => KeyRight, KeyH => KeyEnter, _ => key };
+        int action = key switch
+        {
+            KeyRight => 1, KeyLeft => 2, KeyEnter or KeyKpEnter or KeySpace => 3, KeyUp => 4, KeyDown => 5, _ => 0,
+        };
+        int before = FrontEnd.Sounds.Count;
+        if (key == KeyEscape) Saves.Back();
+        else if (action != 0) Saves.HandleInput(action);
+        for (int i = before; i < FrontEnd.Sounds.Count; i++) MenuSoundTriggered?.Invoke((byte)FrontEnd.Sounds[i]);
+        if (!Saves.Active) Screen = MenuScreen.Hub;
+    }
+
     /// <summary>
     /// One frame of func_8007F1F8 through func_800788F0 on the registered font banks. Drains only
     /// the prompt and text-palette events appended by this draw call so repeated host frames keep
@@ -434,8 +503,7 @@ public sealed class MenuFlow
         IReadOnlyList<(int Index, int Blue, int Green, int Red)> PaletteEntrySets) PasswordScreenFrame()
     {
         var text = new AlignedMultilineText(FrontEnd.Panels.Fonts, () => FrontEnd.Panels.PanelSyncValue,
-            id => _frontEndText?.Lookup(id) is { } s ? System.Text.Encoding.ASCII.GetBytes(s) : null,
-            InGameHud.TextColour);
+            LookupTextBytes, InGameHud.TextColour);
         int promptStart = FrontEnd.QueuedPrompts.Count;
         int paletteStart = FrontEnd.TextPaletteEntrySets.Count;
         (int Id, int Slot)[] prompts;
@@ -494,6 +562,8 @@ public sealed class MenuFlow
         // no other bank). The scene loop (gRunSessionFrame) does not run this menu update.
         if (Screen != MenuScreen.Scene) IdleDeadline = FrameTickCounter + 9000;
         var pa = FrontEnd;
+        // Quitting during a transfer would leave a half-written card.
+        if (key == KeyQ && Screen == MenuScreen.Save && pa.UiInteractionEnabled == 0) return;
         if (key == KeyQ && !(Screen == MenuScreen.Setup && FrontEnd.MenuDepth[0] != 0)) { ClearHeldKeys(); _suppressedUntilRelease.Clear(); Screen = MenuScreen.Quit; return; }
         bool accept = key == KeyEnter || key == KeyKpEnter || key == KeySpace, back = key == KeyEscape;
         int vertical = key == KeyUp ? -1 : key == KeyDown ? 1 : 0;
@@ -651,6 +721,13 @@ public sealed class MenuFlow
                         Screen = MenuScreen.Password;
                         break;
                     }
+                    if (pa.MenuDepth[0] == 0 && HubRows[HubRow].Id == HubSaveRowId)
+                    {
+                        // Item 3 of D_8009BE28 / D_8009BD10 has no handler and D_800A36B8 at +0x08.
+                        pa.Panels.Activate(PrecinctAssaultMenus.ProfileSave, true);
+                        Screen = MenuScreen.Save;
+                        break;
+                    }
                     if (pa.MenuDepth[0] == 0 && HubRow != 0)
                     {
                         _out.WriteLine($"Not implemented: {HubRows[HubRow].Name}");
@@ -698,6 +775,9 @@ public sealed class MenuFlow
                     // Left steps the selected word down and right steps it up (gHandleMusicPreviewMenu.c:92-116).
                     HandleAudioPanelInput(horizontal < 0 ? AudioCommandVolumeDown : AudioCommandVolumeUp, 0);
                 }
+                break;
+            case MenuScreen.Save:
+                HandleSaveInput(key);
                 break;
             case MenuScreen.Password:
                 if (back)
@@ -1397,6 +1477,7 @@ public sealed class MenuFlow
                     return new MenuPanel(label(rows[HubRow].Id, rows[HubRow].Name), commands, HubRow,
                         HubRow == 0 ? "ENTER: ACTIVATE MAP   ESC: BACK"
                             : HubRow == HubOptionsRow ? "ENTER: OPEN OPTIONS   ESC: BACK"
+                            : rows[HubRow].Id == HubSaveRowId ? "ENTER: OPEN MEMORY CARD   ESC: BACK"
                             : rows[HubRow].Id == HubPasswordRowId ? "ENTER: SHOW PASSWORD   ESC: BACK"
                             : "NOT IMPLEMENTED   ESC: BACK");
                 }
@@ -1430,6 +1511,17 @@ public sealed class MenuFlow
                     entries.Add($"{(row == AudioRow ? "> " : "")}{row}: {VolumeWord(row)}/127");
                 return new MenuPanel(label(0xfa0, "Volumes"), entries, AudioRow - 1,
                     "ARROWS: SELECT / CHANGE   ESC: BACK");
+            }
+            case MenuScreen.Save:
+            {
+                string hint = pa.UiInteractionEnabled == 0 ? ""
+                    : Saves.EditingLabel ? "ARROWS: EDIT   ENTER: SAVE   ESC: CANCEL"
+                    : pa.UiHold != 0 ? "ARROWS: SELECT   ENTER: ACCEPT   ESC: BACK" : "ESC: BACK";
+                return new MenuPanel("", Array.Empty<string>(), -1, hint)
+                {
+                    TextSprites = SaveScreenSprites(),
+                    QueuedPrompts = Saves.StatusLine.Select((id, line) => (Id: id, Slot: line)).Where(p => p.Id != 0).ToArray(),
+                };
             }
             case MenuScreen.Password:
             {
@@ -1834,6 +1926,8 @@ public sealed class MenuFlow
         if (FrontEnd.ActiveMenu == FrontEndPanelService.TitlePanel)
             FrontEnd.Panels.UpdateTitleTimeout(0, FrameTickCounter);
         if (Screen == MenuScreen.Audio) HandleAudioPanelInput(0, 0);
+        if (Screen == MenuScreen.Save) Saves.UpdateDetailScreen(FrameTickCounter);
+        _memoryCard.VBlank();
         _frontEndTickRemainder += seconds * RetailClock.TicksPerSecond;
         int frameTicks = (int)_frontEndTickRemainder;
         _frontEndTickRemainder -= frameTicks;

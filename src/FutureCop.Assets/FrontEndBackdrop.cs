@@ -332,7 +332,7 @@ public sealed class FrontEndBackdrop
     }
 
     /// <summary>Finds one streamed SHOC/SHDR record by tag name and record index and reassembles it.</summary>
-    private static byte[]? ReadStreamedResource(byte[] archive, string tag, int index)
+    public static byte[]? ReadStreamedResource(byte[] archive, string tag, int index)
     {
         uint tagValue = ChunkReader.TagValue(tag);
         uint shoc = ChunkReader.TagValue("SHOC");

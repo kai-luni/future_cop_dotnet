@@ -1,4 +1,18 @@
-Status: OPEN / BLOCKED — pkg 1227 delivered (ProfileCardAdapter.cs memory-card directory slot lookup with 114 lines of tests; task/1227-340b b1e540f, merge c8085fd); pkg 1230 attempt 2 verified adapter parity against the reference C (worker-reported QEMU and mutation checks), but production reach stays BLOCKED (no production `IProfileCardDevice` implementation/caller exists, the hub Save row is unimplemented, and no card/profile backend or writer was fabricated); the Acceptance items not named above stay open.
+Status: PARTIAL — the directory lookup is delivered (pkg 1227) and reached from the hub Save row (pkg 1230, todo 322). Asset-free CI and Kai's save/load check stay open.
+
+## Status (pkg 1230)
+
+- Lookup at the shared adapter boundary: COMPLETED (pkg 1227), unchanged.
+- Connected to the profile save path: COMPLETED with todo 322. `ProfileSaveSystem` calls
+  `FindCardFileSlot` when a card becomes ready and through `QueueCardFileRead`/`QueueCardFileWrite`; the
+  directory frames come from the ported card manager, which reads them from the card.
+- Production `IProfileCardDevice`: COMPLETED, `MemoryCardManager`. The BIOS below it is the explicit
+  `IMemoryCardBios`; its host implementation `MemoryCardImage` is a stand-in, not hardware parity.
+- `gFindFreeCardBlockRun`, `gBuildCardFileDirectoryFrame`, `gReadCardSlotState`: ported with the save.
+- Transferred round-8 cases: COMPLETED (`ProfileCardAdapterTests`).
+- Asset-free CI on GitHub and Kai's save/load check: open.
+
+The attempt notes below describe earlier bases, before a production caller existed.
 
 ## Status (pkg 1227)
 

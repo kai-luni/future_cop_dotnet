@@ -31,6 +31,8 @@
     <ProjectReference Include="../../src/FutureCop.View/FutureCop.View.csproj" />
   </ItemGroup>
   <ItemGroup>
+    <None Include="../golden/profile-save.vectors" CopyToOutputDirectory="PreserveNewest" Link="golden/profile-save.vectors" />
+    <None Include="../golden/profile-save-disc.vectors" CopyToOutputDirectory="PreserveNewest" Link="golden/profile-save-disc.vectors" />
     <None Include="../golden/drone-position.vectors" CopyToOutputDirectory="PreserveNewest" Link="golden/drone-position.vectors" />
     <None Include="../golden/mech-input.vectors" CopyToOutputDirectory="PreserveNewest" Link="golden/mech-input.vectors" />
     <None Include="../golden/mech-walk.vectors" CopyToOutputDirectory="PreserveNewest" Link="golden/mech-walk.vectors" />

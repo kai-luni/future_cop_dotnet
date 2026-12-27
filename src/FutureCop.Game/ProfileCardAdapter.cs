@@ -1,3 +1,5 @@
+using System.Buffers.Binary;
+
 namespace FutureCop.Game;
 
 /// <summary>The externally supplied buffered card state and card-result check.</summary>
@@ -13,9 +15,25 @@ public interface IProfileCardDevice
     ReadOnlyMemory<byte> EmptySlotLabel { get; }
 }
 
+/// <summary>The transfer queue of the card manager, as the file layer uses it.</summary>
+public interface IProfileCardQueue : IProfileCardDevice
+{
+    /// <summary>func_8001F37C gGetMcPendingFlag.</summary>
+    int PendingFlag { get; }
+
+    /// <summary>func_8001F1B8 gQueueMcOpMode2.</summary>
+    void QueueRead(int sector, int sectorCount, byte[] buffer, int offset);
+
+    /// <summary>func_8001F24C gQueueMcOpMode3.</summary>
+    void QueueWrite(int sector, int sectorCount, byte[] buffer, int offset);
+
+    /// <summary>func_8001F2E0 gQueueMcOpMode6.</summary>
+    void QueueCreate(int sector, int sectorCount, byte[] buffer, int offset);
+}
+
 /// <summary>
-/// Save/card boundary for the profile title encoder and directory lookup. Card I/O and status
-/// remain external; this class does not implement the profile-save UI or card transfers.
+/// Save/card boundary: the profile title encoder, the directory lookup and allocation, and the named
+/// file read and write that queue transfers. Card I/O and status stay behind the device.
 /// </summary>
 public sealed class ProfileCardAdapter
 {
@@ -38,6 +56,9 @@ public sealed class ProfileCardAdapter
         }
     }
 
+    private IProfileCardQueue Queue => _device as IProfileCardQueue
+        ?? throw new InvalidOperationException("This card device has no transfer queue.");
+
     /// <summary>Calls the already-ported func_800822CC at the profile image boundary.</summary>
     public void EncodeProfileTitle(Span<byte> image, ReadOnlySpan<byte> title) =>
         ProfileNameGlyphEncoder.EncodeProfileNameGlyphs(image, title);
@@ -57,6 +78,75 @@ public sealed class ProfileCardAdapter
                 return i;
         }
         return 0;
+    }
+
+    /// <summary>func_80020DF8 gReadCardSlotState (gReadCardSlotState.c:40-49).</summary>
+    public int ReadCardSlotState(int slot)
+    {
+        if ((uint)slot >= 16) return -1;
+        if (_state[slot] == 0) ParseCardDirectory();
+        return _state[slot];
+    }
+
+    /// <summary>func_80020E68 gFindFreeCardBlockRun (gFindFreeCardBlockRun.c:42-74): first run of free
+    /// slots (state 2) that holds <paramref name="size"/> bytes in 0x2000-byte blocks, or 0.</summary>
+    public int FindFreeCardBlockRun(int size)
+    {
+        ParseCardDirectory();
+        int blocks = (size + 0x1FFF) >> 13;
+        for (int first = 0; first <= 16 - blocks; first++)
+        {
+            int slot = first;
+            while (slot < first + blocks && ReadCardSlotState(slot) == 2) slot++;
+            if (slot == first + blocks) return first;
+        }
+        return 0;
+    }
+
+    /// <summary>func_80020F34 gBuildCardFileDirectoryFrame (gBuildCardFileDirectoryFrame.c:33-47): a
+    /// single-block file entry in the buffered frame of <paramref name="slot"/>.</summary>
+    public void BuildCardFileDirectoryFrame(ReadOnlySpan<byte> filename, int slot)
+    {
+        Span<byte> frame = _device.DirectoryFrames.Span.Slice((slot - 1) * 0x80, 0x80);
+        frame.Clear();
+        frame[0] = 0x51;
+        BinaryPrimitives.WriteInt32LittleEndian(frame[4..], 0x2000);
+        BinaryPrimitives.WriteUInt16LittleEndian(frame[8..], 0xFFFF);
+        int length = filename.IndexOf((byte)0);
+        (length < 0 ? filename : filename[..length]).CopyTo(frame[10..]);
+        frame[0x7F] = MemoryCardManager.FrameChecksum(frame);
+    }
+
+    /// <summary>func_80020D3C gQueueCardFileRead (gQueueCardFileRead.c:41-61): sectors queued, or 0.</summary>
+    public int QueueCardFileRead(ReadOnlySpan<byte> filename, byte[] buffer, int offset, int length)
+    {
+        if (length == 0) return 0;
+        int slot = FindCardFileSlot(filename);
+        if (slot == 0) return 0;
+        int sectors = (length + 0x7F) >> 7;
+        Queue.QueueRead(slot << 6, sectors, buffer, offset);
+        return Queue.PendingFlag == 0 ? sectors : 0;
+    }
+
+    /// <summary>
+    /// func_80020FDC gQueueCardFileWrite (gQueueCardFileWrite.c:63-100): rewrites the named file, or
+    /// allocates a slot and builds its directory frame first. Returns 0x2000 when the transfer was
+    /// queued, 0 when there is no slot or the queue refused it. The device path retail formats into a
+    /// stack buffer is never read.
+    /// </summary>
+    public int QueueCardFileWrite(ReadOnlySpan<byte> filename, byte[] buffer, int offset, int length)
+    {
+        int sectors = (length + 0x7F) >> 7;
+        int slot = FindCardFileSlot(filename);
+        if (slot != 0) Queue.QueueWrite(slot << 6, sectors, buffer, offset);
+        else
+        {
+            slot = FindFreeCardBlockRun(length);
+            if (slot == 0) return 0;
+            BuildCardFileDirectoryFrame(filename, slot);
+            Queue.QueueCreate(slot << 6, sectors, buffer, offset);
+        }
+        return Queue.PendingFlag == 0 ? 0x2000 : 0;
     }
 
     private static bool NamesEqual(ReadOnlySpan<byte> left, ReadOnlySpan<byte> right)

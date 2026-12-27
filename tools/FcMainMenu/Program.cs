@@ -8,7 +8,8 @@ const int width = 640, height = 480;
 // Scene, labels and audio share one validated archive resolution (MenuArchive.PrepareLaunch), so an
 // explicit PA/CONFT.MIS or corrupt local file falls through to CW/FE.MIS consistently for all three.
 var launch = MenuArchive.PrepareLaunch(args.FirstOrDefault(), Environment.GetEnvironmentVariable("FC_MENU_SCENE"),
-    AppContext.BaseDirectory, Console.Out, Console.Error);
+    AppContext.BaseDirectory, Console.Out, Console.Error,
+    memoryCardPath: MenuArchive.MemoryCardPath(Environment.GetEnvironmentVariable("FC_MEMORY_CARD")));
 var labels = launch.Labels;
 var flow = launch.Flow;
 var menu = flow.Menu;
