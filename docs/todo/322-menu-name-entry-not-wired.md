@@ -1,8 +1,8 @@
 Status: PARTIAL — the name editor (pkg 1224), `ProfileNameGlyphEncoder` (pkg 1227) and the hub Save screen with its card write (pkg 1230, below) are delivered. The vehicle schematic, HUD/results and gouraud cursor consumers, the Load page and Kai's check stay open.
 
-## Scope decision (Kai, 2026-12-27)
+## Scope decision (Kai, 2026-12-27, updated later the same day)
 
-Physical controller rumble actuator integration is **deferred and not required** for TODO 322 or pkg/1230. It is not an acceptance or integration blocker, and no separate rumble-hardware TODO is required. Saved rumble setting bytes and the existing normalized per-port flag handling remain unchanged; this decision does not remove or deprecate profile compatibility. Do not implement, remove, or expand rumble code under this scope decision.
+Physical controller rumble actuator integration is **deferred and not required** for TODO 322 or pkg/1230; it is not an acceptance or integration blocker. The ported rumble-related plumbing (saved rumble setting bytes, the normalized per-port flag and its option setter) **stays as delivered** — do not cut it out of the Load/apply integration. Removing all rumble things later is tracked in TODO 374.
 
 ## Status (pkg 1230): hub Save to card file
 
