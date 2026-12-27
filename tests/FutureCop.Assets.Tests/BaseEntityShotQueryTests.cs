@@ -126,17 +126,15 @@ public sealed class BaseEntityShotQueryTests
         List<(EnemyShotView View, (int MuzzleX, int MuzzleY, int MuzzleZ, int DirX, int DirY, int DirZ) Launch)> flying,
         AttackDefinition definition, Model model)
     {
-        int perTick = definition.W14 != 0 ? definition.W12 << 1 : definition.W12 << 4;   // the port's flight
+        int maxStep = unchecked((short)definition.W12) << 4;
         foreach (var (view, launch) in flying)
         {
             var basis = ShotMotion.FlightBasis(new[] { view.DirX, view.DirY, view.DirZ });
             if (Centre(model, basis, hit.Shot.Position) != Words(hit.Shot.QueryCoord)
                 || Octagonal(view.X - hit.Shot.Position.X, view.Y - hit.Shot.Position.Y, view.Z - hit.Shot.Position.Z)
-                    > perTick * RetailClock.LocomotionTicks * 5 / 4)
+                    > maxStep * RetailClock.LocomotionTicks * 5 / 4)
                 continue;
-            double flown = Math.Sqrt(Math.Pow((double)view.X - launch.MuzzleX, 2)
-                + Math.Pow((double)view.Y - launch.MuzzleY, 2) + Math.Pow((double)view.Z - launch.MuzzleZ, 2));
-            return (1 + (int)Math.Round(flown / (perTick * RetailClock.LocomotionTicks)), true);
+            return (1 + view.Age / RetailClock.LocomotionTicks, true);
         }
         return (1, false);
     }
@@ -178,6 +176,86 @@ public sealed class BaseEntityShotQueryTests
                 }
             }
         Assert.True(between > 0 && seenSpeeds.Count >= 3, $"between {between}, speeds {string.Join(",", seenSpeeds)}");
+    }
+
+    /// <summary>
+    /// TODO 362: M2C's key-2 weapon (entry 0x1c1aac, raw +0x12=0x1000 and +0x14=0x28)
+    /// is fired by a placed turret. gScaleDefinitionSubrecordFields divides speed by 300 and
+    /// multiplies acceleration by 256/300; func_80035B7C advances that speed before one
+    /// gVectorAddScaled with delta * speed. Track an actual shot across two scene frames.
+    /// </summary>
+    [MissionFact("CW/M2C.MIS")]
+    public void AcceleratingTurretBolt_UsesItsLiveSpeedForFlight()
+    {
+        var path = RetailMissions.Find("CW/M2C.MIS")!;
+        var bytes = File.ReadAllBytes(path);
+        Assert.Equal((byte)2, bytes[0x1c1aac]);
+        Assert.Equal((byte)2, bytes[0x1c1aad]);
+        Assert.Equal(0x1000, BitConverter.ToUInt16(bytes, 0x1c1aac + 0x12));
+        Assert.Equal(0x28, BitConverter.ToUInt16(bytes, 0x1c1aac + 0x14));
+        var scene = new LevelScene(path);
+        scene.EnableMechMovement();
+        scene.EnableFiring();
+        var turrets = scene.Entities!.Units.OfType<CactLinkedPropEntity>()
+            .Where(e => e.Placement.Slot.Definition is { Key: 2, Type: 2 }).ToList();
+        Assert.NotEmpty(turrets);
+        var definition = turrets[0].Placement.Slot.Definition!;
+        Assert.Equal(13, definition.W12);
+        Assert.Equal(34, definition.W14);
+        var fire = scene.EnemyFire!;
+        var army = scene.ArmyAttackWorld!;
+        var spawn = army.OnSpawnDirectShot!;
+        var requests = new List<DirectSpawnArgs>();
+        army.OnSpawnDirectShot = args =>
+        {
+            requests.Add(args);
+            return spawn(args);
+        };
+        int seen = 0, newSeen = 0;
+        foreach (var turret in turrets)
+        {
+            for (int frame = 0; frame < 360; frame++)
+            {
+                var walker = scene.Walker!;
+                PutWalker(scene, walker, turret.X + new[] { 0x1800, 0x1c00, 0x2000, 0x2400, 0x2800, 0x3000 }[frame / 60], turret.Y, turret.Z);
+                scene.PlayerUnit!.Health = 400;
+                var previous = fire.Shots.ToHashSet();
+                int requestCount = requests.Count;
+                scene.AdvanceSoloFrame(RetailClock.LocomotionTicks, 1, 0, AnalogPad.Digital);
+                var frameRequests = requests.Skip(requestCount).Where(r =>
+                    turrets.Any(t => ReferenceEquals(t.Placement.Slot, r.Slot)) &&
+                    r.Def.Key == 2 && r.ShotType == 2 && r.Target is null).ToList();
+                var fresh = fire.ShotViews.Zip(fire.Shots).Where(p => !previous.Contains(p.Second)).ToList();
+                seen += fire.ShotCount;
+                newSeen += fresh.Count;
+                var candidates = fresh
+                    .Select(p => (p.First, p.Second, Request: frameRequests.SingleOrDefault(r =>
+                        r.MuzzleX == p.Second.MuzzleX && r.MuzzleY == p.Second.MuzzleY && r.MuzzleZ == p.Second.MuzzleZ &&
+                        r.AimX == p.Second.DirX && r.AimY == p.Second.DirY && r.AimZ == p.Second.DirZ)))
+                    .Where(p => p.Request is not null && p.First.ModelId == p.Request.Def.ResolvedW20).ToList();
+                if (candidates.Count != 1) continue;
+                var after = candidates[0].First;
+                var launch = candidates[0].Second;
+                Assert.Equal(RetailClock.LocomotionTicks, after.Age);
+                Assert.Equal((launch.DirX, launch.DirY, launch.DirZ), (after.DirX, after.DirY, after.DirZ));
+                const int firstStepSpeed = 43; // initial 13*2, plus (34*8/16)
+                Assert.Equal(launch.MuzzleX + (int)(((long)launch.DirX * (8 * firstStepSpeed)) >> 16), after.X);
+                Assert.Equal(launch.MuzzleY + (int)(((long)launch.DirY * (8 * firstStepSpeed)) >> 16), after.Y);
+                Assert.Equal(launch.MuzzleZ + (int)(((long)launch.DirZ * (8 * firstStepSpeed)) >> 16), after.Z);
+                scene.AdvanceSoloFrame(RetailClock.LocomotionTicks, 1, 0, AnalogPad.Digital);
+                var continuing = fire.ShotViews.Zip(fire.Shots).Where(p => p.Second == launch).ToList();
+                Assert.Single(continuing);
+                var next = continuing[0].First;
+                Assert.Equal(2 * RetailClock.LocomotionTicks, next.Age);
+                Assert.Equal((after.DirX, after.DirY, after.DirZ), (next.DirX, next.DirY, next.DirZ));
+                const int secondStepSpeed = 60; // 43 plus (34*8/16)
+                Assert.Equal(after.X + (int)(((long)after.DirX * (8 * secondStepSpeed)) >> 16), next.X);
+                Assert.Equal(after.Y + (int)(((long)after.DirY * (8 * secondStepSpeed)) >> 16), next.Y);
+                Assert.Equal(after.Z + (int)(((long)after.DirZ * (8 * secondStepSpeed)) >> 16), next.Z);
+                return;
+            }
+        }
+        Assert.Fail($"no isolated key-2 turret bolt: turrets {turrets.Count}, seen {seen}, new {newSeen}");
     }
 
     /// <summary>
@@ -921,6 +999,421 @@ public sealed class BaseEntityShotQueryTests
             }
             return 0;
         }
+    }
+
+    /// <summary>
+    /// TODO 362: PA/JOKE.MIS Sky Captain Slot0 (+0x58) carries key 8 / action 3 (0x1aa0e8: raw W12=8192->27,
+    /// raw W14=122->104, W16=12288). Action 3 retains the target in gFireEntityWeapon.c:405-408 so
+    /// gSpawnDirectShot.c:108 sets unkE0=1 (pursuit state 1). Verifies live speed acceleration,
+    /// EaseVectorQuarter steering toward a laterally moved target, and exact gVectorAddScaled step.
+    /// </summary>
+    [MissionFact("PA/JOKE.MIS")]
+    public void AcceleratedEnemyBolt_JokeCaptainAction3SteersAndAcceleratesInPursuitState1()
+    {
+        var scene = new LevelScene(RetailMissions.Find("PA/JOKE.MIS")!) { EnableCsacSpawner = true };
+        scene.EnableMechMovement();
+        scene.EnableFiring();
+        var sky = scene.SkyCaptain!;
+        var drone = Assert.IsType<StrategicDrone>(sky.Drone);
+        var slot = drone.Slot0;
+        Assert.Equal(8, slot.Definition!.Key);
+        Assert.Equal(3, slot.Definition.Type);
+        Assert.Equal(27, unchecked((short)slot.Definition.W12));
+        Assert.Equal(104, unchecked((short)slot.Definition.W14));
+
+        var captured = new List<DirectSpawnArgs>();
+        var realSpawn = sky.AttackEnv.OnSpawnDirectShot!;
+        sky.AttackEnv.OnSpawnDirectShot = args =>
+        {
+            captured.Add(args);
+            return realSpawn(args);
+        };
+
+        var walker = scene.Walker!;
+        walker.AxisX = walker.AxisY = walker.AxisZ = walker.VelocityY = 0;
+        void ParkAhead(int lateralOffset)
+        {
+            var f = drone.Body.BasisRows[2];
+            walker.X = drone.Body.Pos[0] + (int)((long)f[0] * 0x8000 >> 16) + (int)((long)-f[2] * lateralOffset >> 16);
+            walker.Y = drone.Body.Pos[1];
+            walker.Z = drone.Body.Pos[2] + (int)((long)f[2] * 0x8000 >> 16) + (int)((long)f[0] * lateralOffset >> 16);
+        }
+        scene.AdvanceSoloFrame(RetailClock.LocomotionTicks, 1, 0, AnalogPad.Digital);
+        ParkAhead(0);
+        scene.AttachWalker(walker);
+
+        var fire = scene.EnemyFire!;
+        DirectSpawnArgs? req = null;
+        for (int frame = 0; frame < 120 && req is null; frame++)
+        {
+            ParkAhead(0);
+            scene.PlayerUnit!.Health = 1000;
+            captured.Clear();
+            scene.AdvanceSoloFrame(RetailClock.LocomotionTicks, 1, 0, AnalogPad.Digital);
+            req = captured.FirstOrDefault(r => ReferenceEquals(r.Slot, slot));
+        }
+        Assert.NotNull(req);
+        Assert.NotNull(req!.Target);
+        var shot0 = Assert.Single(fire.ShotViews, v => v.ModelId == slot.Definition.ResolvedW20 && v.Age == RetailClock.LocomotionTicks);
+        var prevDir = new[] { shot0.DirX, shot0.DirY, shot0.DirZ };
+        var prevPos = (shot0.X, shot0.Y, shot0.Z);
+
+        ParkAhead(0x6000);
+        scene.PlayerUnit!.Health = 1000;
+        int aimX = walker.X, aimY = walker.Y, aimZ = walker.Z;
+        scene.AdvanceSoloFrame(RetailClock.LocomotionTicks, 1, 0, AnalogPad.Digital);
+
+        const int speed2 = 158; // 54 + 52 + 52 (clamped <= 27<<4 = 432)
+        int dist = RetailClock.LocomotionTicks * speed2;
+        var toAim = new[] { aimX - prevPos.X, aimY - prevPos.Y, aimZ - prevPos.Z };
+        int remaining = MechMath.NormalizeGetLength(toAim);
+        Assert.True(dist < remaining);
+        var expectedDir = prevDir.ToArray();
+        MechMath.EaseVectorQuarter(toAim, expectedDir);
+        MechMath.Normalize(expectedDir);
+        Assert.NotEqual(prevDir, expectedDir);
+        int ex = prevPos.X + (int)(((long)expectedDir[0] * dist) >> 16);
+        int ey = prevPos.Y + (int)(((long)expectedDir[1] * dist) >> 16);
+        int ez = prevPos.Z + (int)(((long)expectedDir[2] * dist) >> 16);
+
+        var shot1 = Assert.Single(fire.ShotViews, v => v.ModelId == slot.Definition.ResolvedW20 && v.Age == 2 * RetailClock.LocomotionTicks);
+        Assert.Equal((expectedDir[0], expectedDir[1], expectedDir[2]), (shot1.DirX, shot1.DirY, shot1.DirZ));
+        Assert.Equal((ex, ey, ez), (shot1.X, shot1.Y, shot1.Z));
+    }
+
+    /// <summary>
+    /// TODO 362: exercises remaining gGuidedProjectileUpdate.c paths served by LevelEnemyFire:
+    /// (a) state-2 climb for shipped CW/M4A1.MIS key 13 / action 0x13 (0x1d73e0, W12=8, W14=174),
+    /// (b) state-1 pursuit speed-halving decay at unkDA = 0x5DC (1500 ticks) on shipped key 11 / action 3
+    /// (0x1d396c, W12=5, W14=174) lowering both Speed and SpeedWord so acceleration cannot ramp back up.
+    /// </summary>
+    [MissionFact("CW/M4A1.MIS")]
+    public void AcceleratedEnemyBolt_M4a1PursuitClampDecayAndAction13ClimbMatchC()
+    {
+        string path = RetailMissions.Find("CW/M4A1.MIS")!;
+        var scene = new LevelScene(path);
+        var bytes = File.ReadAllBytes(path);
+        var table = AttackDefinitionLoader.LoadFromMission(bytes);
+        var def13 = Assert.Single(table.Entries, d => d.Key == 13);
+        Assert.Equal(0x13, def13.Type);
+        Assert.Equal(8, unchecked((short)def13.W12));
+        Assert.Equal(174, unchecked((short)def13.W14));
+
+        var fire = new LevelEnemyFire(bytes, scene.Map, table);
+        var world = new EntityWorld();
+        var player = new PlayerUnit(1, 0, -0x100000, -0x100000, 1000);
+        world.Spawn(player);
+        var target = new EnemyEntity { Id = 42, Mode16 = 1, Vec5CX = 0x100000, Vec5CY = 0x8000, Vec5CZ = 0 };
+        var slot = new AttackSlot { Definition = def13 };
+        fire.World.DirectShots.Add(new DirectSpawnArgs(
+            slot, def13, 0, 0x1000, 0, 0x10000, 0, 0, 1u, 0x13, 1, 1, 0, 0, target)
+        { ShooterRecordId = 399, Kind = 3 });
+        var farPlayer = new CollisionCoord(-0x100000, 0, -0x100000, 64, 64, 64);
+
+        // Step 1 (delta=8): speed = 16 + 87 = 103, DirY = 0x6000 normalized.
+        fire.Tick(8, player, farPlayer, world);
+        var climbExpectedDir = new[] { 0x10000, 0x6000, 0 };
+        MechMath.Normalize(climbExpectedDir);
+        var s1 = Assert.Single(fire.ShotViews);
+        Assert.Equal((climbExpectedDir[0], climbExpectedDir[1], climbExpectedDir[2]), (s1.DirX, s1.DirY, s1.DirZ));
+        Assert.Equal((int)(((long)climbExpectedDir[0] * (8 * 103)) >> 16), s1.X);
+        Assert.Equal(0x1000 + (int)(((long)climbExpectedDir[1] * (8 * 103)) >> 16), s1.Y);
+
+        // Step 2 (delta=8): speed clamps to 8<<4 = 128.
+        fire.Tick(8, player, farPlayer, world);
+        var s2 = Assert.Single(fire.ShotViews);
+        var climbDir2 = new[] { climbExpectedDir[0], (climbExpectedDir[1] * 3 + 0x18000) / 4, climbExpectedDir[2] };
+        MechMath.Normalize(climbDir2);
+        Assert.Equal((climbDir2[0], climbDir2[1], climbDir2[2]), (s2.DirX, s2.DirY, s2.DirZ));
+        Assert.Equal(s1.X + (int)(((long)climbDir2[0] * (8 * 128)) >> 16), s2.X);
+
+        // State-1 pursuit decay at tick 1500 on shipped key 11 / action 3.
+        fire.ClearShots();
+        var def11 = Assert.Single(table.Entries, d => d.Key == 11);
+        Assert.Equal(3, def11.Type);
+        Assert.Equal(5, unchecked((short)def11.W12));
+        Assert.Equal(174, unchecked((short)def11.W14));
+        var orbitTarget = new EnemyEntity { Id = 99, Mode16 = 1, Vec5CX = 0x18000, Vec5CY = 0x1000, Vec5CZ = 0 };
+        fire.World.DirectShots.Add(new DirectSpawnArgs(
+            new AttackSlot { Definition = def11 }, def11, 0, 0x1000, 0, 0x10000, 0, 0, 1u, 3, 1, 1, 0, 0, orbitTarget)
+        { ShooterRecordId = 162, Kind = 6 });
+
+        for (int f = 0; f < 187; f++)
+        {
+            var cur = fire.ShotViews.FirstOrDefault();
+            if (cur is not null) orbitTarget.Vec5CX = cur.X + (f % 2 == 0 ? 0x6000 : -0x6000);
+            fire.Tick(8, player, farPlayer, world);
+        }
+        var beforeDecay = Assert.Single(fire.ShotViews);
+        Assert.Equal(1496, beforeDecay.Age);
+        orbitTarget.Vec5CX = beforeDecay.X + 0x6000;
+        orbitTarget.Vec5CY = beforeDecay.Y;
+        orbitTarget.Vec5CZ = beforeDecay.Z;
+        fire.Tick(8, player, farPlayer, world);
+        var onDecay = Assert.Single(fire.ShotViews);
+        orbitTarget.Vec5CX = onDecay.X + 0x6000;
+        orbitTarget.Vec5CY = onDecay.Y;
+        orbitTarget.Vec5CZ = onDecay.Z;
+        fire.Tick(8, player, farPlayer, world);
+        var afterDecay = Assert.Single(fire.ShotViews);
+        long dxAfter = afterDecay.X - onDecay.X, dyAfter = afterDecay.Y - onDecay.Y, dzAfter = afterDecay.Z - onDecay.Z;
+        double stepLen = Math.Sqrt(dxAfter * dxAfter + dyAfter * dyAfter + dzAfter * dzAfter);
+        Assert.InRange(stepLen, 310, 330); // 8 * 40 = 320 (would be 640 if SpeedWord weren't lowered)
+    }
+
+    /// <summary>
+    /// TODO 362 direct-shot message-4 radial blast (gHandleDirectShotProjectile.c:163-174, asm
+    /// 0x80036824-0x8003690C): CW/M2C.MIS Cact type-8 turret record 217 fires key 12 / action 2
+    /// (0x1ca514: raw W0C=85, W0E=409 -> unkD0=(409&lt;&lt;4)&gt;&gt;8=25 -> blast radius 25&lt;&lt;8=6400,
+    /// W12=6144->20, W14=122->104 accelerating, slot flags 0x26 so unkE4&amp;1==0). Verifies live
+    /// acceleration (speed 40->92->144) and exact independent QEMU-MIPS func_800410BC radial falloff
+    /// on impact: 57 at dx=0x800 (2048) and 30 at dx=0x1000 (4096), attributed to turret 217.
+    /// </summary>
+    [MissionFact("CW/M2C.MIS")]
+    public void AcceleratedEnemyBolt_M2cTurret217Key12BlastsOnImpactWithRetailFalloff()
+    {
+        var path = RetailMissions.Find("CW/M2C.MIS")!;
+        var bytes = File.ReadAllBytes(path);
+        Assert.Equal((byte)12, bytes[0x1ca514]);
+        Assert.Equal((byte)2, bytes[0x1ca515]);
+        Assert.Equal(85, BitConverter.ToUInt16(bytes, 0x1ca514 + 0x0C));
+        Assert.Equal(409, BitConverter.ToInt16(bytes, 0x1ca514 + 0x0E));
+        Assert.Equal(6144, BitConverter.ToInt16(bytes, 0x1ca514 + 0x12));
+        Assert.Equal(122, BitConverter.ToInt16(bytes, 0x1ca514 + 0x14));
+
+        var scene = new LevelScene(path) { EnableCsacSpawner = true };
+        scene.EnableMechMovement();
+        scene.EnableFiring();
+        var turret = scene.Entities!.Units.OfType<CactLinkedPropEntity>().Single(e => e.RecordId == 217);
+        var slot = turret.Placement.Slot;
+        Assert.Equal(12, slot.Definition!.Key);
+        Assert.Equal(2, slot.Definition.Type);
+        Assert.Equal(20, unchecked((short)slot.Definition.W12));
+        Assert.Equal(104, unchecked((short)slot.Definition.W14));
+
+        var fire = scene.EnemyFire!;
+        var army = scene.ArmyAttackWorld!;
+        var requests = new List<DirectSpawnArgs>();
+        var realSpawn = army.OnSpawnDirectShot!;
+        army.OnSpawnDirectShot = args => { requests.Add(args); return realSpawn(args); };
+
+        DirectSpawnArgs? fired = null;
+        EnemyShotView? after0 = null;
+        (int Dx, int Dz)[] offsets = { (0, 0x3000), (0, -0x3000), (0x3000, 0), (-0x3000, 0), (0, 0x6000), (0, -0x6000) };
+        for (int f = 0; f < 360 && fired is null; f++)
+        {
+            var (ox, oz) = offsets[(f / 60) % offsets.Length];
+            PutWalker(scene, scene.Walker!, turret.X + ox, turret.Y, turret.Z + oz);
+            scene.PlayerUnit!.Health = 1000;
+            int before = requests.Count;
+            scene.AdvanceSoloFrame(RetailClock.LocomotionTicks, 1, 0, AnalogPad.Digital);
+            var req = requests.Skip(before).FirstOrDefault(r => ReferenceEquals(r.Slot, slot));
+            if (req is null) continue;
+            var view = fire.ShotViews.Zip(fire.Shots).FirstOrDefault(p =>
+                p.Second.MuzzleX == req.MuzzleX && p.Second.MuzzleY == req.MuzzleY && p.Second.MuzzleZ == req.MuzzleZ
+                && p.First.ModelId == req.Def.ResolvedW20);
+            if (view.First is null) continue;
+            fired = req;
+            after0 = view.First;
+        }
+        Assert.NotNull(fired);
+        Assert.NotNull(after0);
+        // Frame 0 step: speed0 = (20<<1) + (104*8)/16 = 40 + 52 = 92; dist0 = 8 * 92 = 736.
+        Assert.Equal(fired!.MuzzleX + (int)(((long)fired.AimX * (8 * 92)) >> 16), after0!.X);
+        Assert.Equal(fired.MuzzleY + (int)(((long)fired.AimY * (8 * 92)) >> 16), after0.Y);
+        Assert.Equal(fired.MuzzleZ + (int)(((long)fired.AimZ * (8 * 92)) >> 16), after0.Z);
+
+        // Frame 1 step: speed1 = 92 + 52 = 144; dist1 = 8 * 144 = 1152. Place receiver at exact
+        // predicted frame-1 position to trigger contact impact & message-4 radial blast, and two
+        // RadialListeners at dx=0x800 (2048) and dx=0x1000 (4096) from that exact impact centre.
+        int ix = after0.X + (int)(((long)after0.DirX * (8 * 144)) >> 16);
+        int iy = after0.Y + (int)(((long)after0.DirY * (8 * 144)) >> 16);
+        int iz = after0.Z + (int)(((long)after0.DirZ * (8 * 144)) >> 16);
+        var receiver = new Receiver();
+        receiver.Place(ix, iy, iz, 0x200);
+        var bystanderNear = new RadialListener(0x3FF5);
+        var bystanderFar = new RadialListener(0x3FF6);
+        bystanderNear.Place(ix + 0x800, iy, iz);
+        bystanderFar.Place(ix + 0x1000, iy, iz);
+        scene.Entities.Spawn(receiver);
+        scene.Entities.Spawn(bystanderNear);
+        scene.Entities.Spawn(bystanderFar);
+
+        PutWalker(scene, scene.Walker!, turret.X + 0x10000, turret.Y, turret.Z + 0x10000);
+        scene.PlayerUnit!.Health = 1000;
+        scene.AdvanceSoloFrame(RetailClock.LocomotionTicks, 1, 0, AnalogPad.Digital);
+
+        Assert.Single(receiver.Hits, h => h.Record == 217 && h.Shot.Position == (ix, iy, iz));
+        Assert.Equal(1, bystanderNear.RadialHits);
+        Assert.Equal(1, bystanderFar.RadialHits);
+        Assert.Equal(217u, bystanderNear.LastAreaHit!.SourceWord);
+        Assert.Same(turret, bystanderNear.LastAreaHit.Source);
+        Assert.Equal((ushort)57, bystanderNear.LastAreaHit.Amount); // QEMU-MIPS func_800410BC(85, 6400, d=2048)
+        Assert.Equal((ushort)30, bystanderFar.LastAreaHit!.Amount);  // QEMU-MIPS func_800410BC(85, 6400, d=4096)
+    }
+
+    /// <summary>
+    /// TODO 362 movement tail: when gTraceMapRay returns 0 and shot.Y &lt; gGetGroundHeight(cur, 0, 0, 0),
+    /// gGuidedProjectileUpdate.c:540-550 sets unk1C = -1 and pulls position halfway back toward the
+    /// pre-step position: (cur + prev) &gt;&gt; 1 per axis. Drives real CW/M2C.MIS Cact turret record 213
+    /// (key 2 / action 2, W12=13, W14=34) into real terrain at fixed ground elevation -16384 (-0x4000),
+    /// asserting fixed QEMU-MIPS func_8001ACA4 pre-step and midpoint coordinates without calling port
+    /// motion/ground helpers to compute expectations.
+    /// </summary>
+    [MissionFact("CW/M2C.MIS")]
+    public void AcceleratedEnemyBolt_BelowGroundClipAveragesWithPrevPositionAndRetires()
+    {
+        var scene = new LevelScene(RetailMissions.Find("CW/M2C.MIS")!) { EnableCsacSpawner = true };
+        scene.EnableMechMovement();
+        scene.EnableFiring();
+        var turret213 = scene.Entities!.Units.OfType<CactLinkedPropEntity>().Single(t => t.RecordId == 213);
+        var turret223 = scene.Entities.Units.OfType<CactLinkedPropEntity>().Single(t => t.RecordId == 223);
+        var slot = turret223.Placement.Slot;
+        Assert.Equal(2, slot.Definition!.Key);
+        Assert.Equal(2, slot.Definition.Type);
+
+        var fire = scene.EnemyFire!;
+        var requests = new List<DirectSpawnArgs>();
+        var army = scene.ArmyAttackWorld!;
+        var realSpawn = army.OnSpawnDirectShot!;
+        army.OnSpawnDirectShot = args => { requests.Add(args); return realSpawn(args); };
+
+        // Frame 0: turret 223 fires key-2 accelerating bolt from fixed muzzle (866752, -7568, 549632)
+        // along aim (-64681, -8937, -5057) toward the walker parked near turret 213.
+        PutWalker(scene, scene.Walker!, turret213.X + 0x2000, turret213.Y, turret213.Z);
+        scene.PlayerUnit!.Health = 400;
+        scene.AdvanceSoloFrame(RetailClock.LocomotionTicks, 1, 0, AnalogPad.Digital);
+        var req = Assert.Single(requests, r => ReferenceEquals(r.Slot, slot));
+        Assert.Equal((866752, -7568, 549632), (req.MuzzleX, req.MuzzleY, req.MuzzleZ));
+        Assert.Equal((-64681, -8937, -5057), (req.AimX, req.AimY, req.AimZ));
+        var launchHome = (X: req.MuzzleX, Y: req.MuzzleY, Z: req.MuzzleZ);
+        int modelId = req.Def.ResolvedW20;
+
+        // Advance 42 further frames with the walker well clear of the bolt to reach exact QEMU-MIPS
+        // func_8001ACA4 step-42 position (803093, -16368, 544631), 16 units above ground -16384.
+        for (int step = 1; step <= 42; step++)
+        {
+            PutWalker(scene, scene.Walker!, 866752, -7568, 549632 + 0x10000);
+            scene.PlayerUnit!.Health = 400;
+            scene.AdvanceSoloFrame(RetailClock.LocomotionTicks, 1, 0, AnalogPad.Digital);
+        }
+        var preClip = Assert.Single(fire.ShotViews.Zip(fire.Shots),
+            p => p.Second.MuzzleX == launchHome.X && p.Second.MuzzleY == launchHome.Y
+                && p.Second.MuzzleZ == launchHome.Z && p.First.ModelId == modelId).First;
+        Assert.Equal((803093, -16368, 544631), (preClip.X, preClip.Y, preClip.Z));
+
+        // Step 43 (QEMU-MIPS func_8001ACA4 unclipped = (801450, -16595, 544502) < ground -16384):
+        // gGuidedProjectileUpdate.c:540-550 averages ((unclipped + prev) >> 1) = (802271, -16482, 544566).
+        // Receiver radius 0x180 (384) covers the midpoint but NOT unclipped (dx = 821 > 384).
+        var receiver = new Receiver();
+        receiver.Place(802271, -16482, 544566, 0x180);
+        scene.Entities.Spawn(receiver);
+        PutWalker(scene, scene.Walker!, 802271, -16482, 544566 + 0x10000);
+        scene.PlayerUnit!.Health = 400;
+        scene.AdvanceSoloFrame(RetailClock.LocomotionTicks, 1, 0, AnalogPad.Digital);
+
+        Assert.Single(receiver.Hits, h => h.Record == 223 && h.Shot.Position == (802271, -16482, 544566));
+        Assert.DoesNotContain(fire.Shots, s => s.MuzzleX == launchHome.X && s.MuzzleY == launchHome.Y && s.MuzzleZ == launchHome.Z);
+    }
+
+    /// <summary>
+    /// TODO 362 movement tail: gGuidedProjectileUpdate.c:536-539 traces gTraceMapRay(prev, cur,
+    /// sp50, 0, 0) on every direct-shot step; on a wall hit it sets unk1C = -1 and snaps position
+    /// to sp50 (delivered to contacts at sp50 and retired on the same frame). Drives real
+    /// PA/JOKE.MIS Sky Captain Slot0 (key 8 / action 3) into a real map wall, asserting fixed
+    /// pre-step, QEMU-MIPS unclipped-vs-snapped separation, and fixed wall-snap coordinate
+    /// (1382100, 14571, 1015808) without calling port motion/ray helpers to compute expectations.
+    /// </summary>
+    [MissionFact("PA/JOKE.MIS")]
+    public void AcceleratedEnemyBolt_MapRayCollisionSnapsToHitPointAndRetires()
+    {
+        var scene = new LevelScene(RetailMissions.Find("PA/JOKE.MIS")!) { EnableCsacSpawner = true };
+        scene.EnableMechMovement();
+        scene.EnableFiring();
+        var sky = scene.SkyCaptain!;
+        var drone = Assert.IsType<StrategicDrone>(sky.Drone);
+        var slot = drone.Slot0;
+        Assert.Equal(8, slot.Definition!.Key);
+        Assert.Equal(3, slot.Definition.Type);
+
+        var captured = new List<DirectSpawnArgs>();
+        var realSpawn = sky.AttackEnv.OnSpawnDirectShot!;
+        sky.AttackEnv.OnSpawnDirectShot = args => { captured.Add(args); return realSpawn(args); };
+
+        var walker = scene.Walker!;
+        walker.AxisX = walker.AxisY = walker.AxisZ = walker.VelocityY = 0;
+        void ParkAhead()
+        {
+            var f = drone.Body.BasisRows[2];
+            walker.X = drone.Body.Pos[0] + (int)((long)f[0] * 0x8000 >> 16);
+            walker.Y = drone.Body.Pos[1];
+            walker.Z = drone.Body.Pos[2] + (int)((long)f[2] * 0x8000 >> 16);
+        }
+        scene.AdvanceSoloFrame(RetailClock.LocomotionTicks, 1, 0, AnalogPad.Digital);
+        ParkAhead();
+        scene.AttachWalker(walker);
+
+        var fire = scene.EnemyFire!;
+        DirectSpawnArgs? req = null;
+        for (int f = 0; f < 120 && req is null; f++)
+        {
+            ParkAhead();
+            scene.PlayerUnit!.Health = 1000;
+            captured.Clear();
+            scene.AdvanceSoloFrame(RetailClock.LocomotionTicks, 1, 0, AnalogPad.Digital);
+            req = captured.FirstOrDefault(r => ReferenceEquals(r.Slot, slot));
+        }
+        Assert.NotNull(req);
+        Assert.Equal((1401360, 22832, 1003360), (req!.MuzzleX, req.MuzzleY, req.MuzzleZ));
+        var launchHome = (X: req.MuzzleX, Y: req.MuzzleY, Z: req.MuzzleZ);
+        int modelId = slot.Definition.ResolvedW20;
+
+        // Steps 0..1: steer slightly down toward the wall edge, then drop pursuit via DamageTimer324 = 200
+        // (gGuidedProjectileUpdate.c:481-486). Steps 2..7 fly straight toward the map wall.
+        for (int step = 0; step < 8; step++)
+        {
+            var cur = Assert.Single(fire.ShotViews.Zip(fire.Shots),
+                p => p.Second.MuzzleX == launchHome.X && p.Second.MuzzleY == launchHome.Y
+                    && p.Second.MuzzleZ == launchHome.Z && p.First.ModelId == modelId).First;
+            scene.PlayerUnit!.Health = 1000;
+            if (step <= 1)
+            {
+                walker.X = cur.X + (int)((long)cur.DirX * 0x4000 >> 16);
+                walker.Y = 0;
+                walker.Z = cur.Z + (int)((long)cur.DirZ * 0x4000 >> 16);
+                if (step == 1) scene.PlayerUnit.DamageTimer324 = 200;
+            }
+            else
+            {
+                scene.PlayerUnit.DamageTimer324 = 200;
+                walker.X = cur.X + 0x10000;
+                walker.Y = cur.Y;
+                walker.Z = cur.Z + 0x10000;
+            }
+            scene.AdvanceSoloFrame(RetailClock.LocomotionTicks, 1, 0, AnalogPad.Digital);
+        }
+
+        var preWall = Assert.Single(fire.ShotViews.Zip(fire.Shots),
+            p => p.Second.MuzzleX == launchHome.X && p.Second.MuzzleY == launchHome.Y
+                && p.Second.MuzzleZ == launchHome.Z && p.First.ModelId == modelId).First;
+        Assert.Equal((1384359, 15612, 1014348), (preWall.X, preWall.Y, preWall.Z));
+        Assert.Equal((-51296, -23640, 33179), (preWall.DirX, preWall.DirY, preWall.DirZ));
+
+        // Step 8: QEMU-MIPS func_8001ACA4 unclipped step is (1381653, 14365, 1016097); wall ray
+        // snaps to fixed shipped-map hit point (1382100, 14571, 1015808). Receiver radius 0x100 (256)
+        // covers the snapped hit point but NOT the unclipped position (dx = 447 > 256).
+        var receiver = new Receiver();
+        receiver.Place(1382100, 14571, 1015808, 0x100);
+        scene.Entities!.Spawn(receiver);
+        scene.PlayerUnit!.Health = 1000;
+        scene.PlayerUnit.DamageTimer324 = 200;
+        walker.X = preWall.X + 0x10000;
+        walker.Y = preWall.Y;
+        walker.Z = preWall.Z + 0x10000;
+        scene.AdvanceSoloFrame(RetailClock.LocomotionTicks, 1, 0, AnalogPad.Digital);
+
+        Assert.Single(receiver.Hits, h => h.Shot.Position == (1382100, 14571, 1015808));
+        Assert.DoesNotContain(fire.Shots, s => s.MuzzleX == launchHome.X && s.MuzzleY == launchHome.Y && s.MuzzleZ == launchHome.Z);
     }
 
     private sealed class Decoy : LiveEntity

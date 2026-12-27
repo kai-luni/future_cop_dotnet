@@ -91,10 +91,20 @@ public sealed class LevelEnemyFire
         /// <summary>The shooter's +0x17 group byte at the launch (gSpawnDirectShot.c:76 / gSpawnLobShot.c:82).</summary>
         public byte Group;
         /// <summary>
-        /// The live +0x84 speed word with its acceleration +0xD2 and limit +0xD4 &lt;&lt; 4
-        /// (gProjectileInit.c:198-200). The flight below still uses the constant <see cref="Scale"/>.
+        /// The live +0x84 speed word with its acceleration +0xD2, limit word +0xD4 (limit = SpeedWord &lt;&lt; 4)
+        /// and pursuit countdown +0xDA (gProjectileInit.c:198-200,237; gGuidedProjectileUpdate.c:441-468).
         /// </summary>
-        public int Speed, Accel, SpeedLimit;
+        public int Speed, Accel, SpeedWord;
+        public int PursuitState;
+        public int Countdown;
+        public EnemyEntity? PursuitTarget;
+        public int PursuitTargetId;
+        /// <summary>Kind-2 <c>+0xD0</c> radial blast word <c>(rawW0E &lt;&lt; 4) &gt;&gt; 8</c> (gSpawnDirectShot.c:110 -> gProjectileInit.c:236 -> gHandleDirectShotProjectile.c:163).</summary>
+        public short DirectBlastWord;
+        /// <summary>Kind-2 <c>+0xE4</c> mask word (bit 0 = slot flag 0x1000 distance attenuation, gFireEntityWeapon.c:409-413 -> gHandleDirectShotProjectile.c:164).</summary>
+        public int DirectMask;
+        /// <summary>Kind-2 <c>+0xA6</c> leash halfword <c>(W16 &lt;&lt; 4) &gt;&gt; 8</c> (gProjectileInit.c:234 -> gHandleDirectShotProjectile.c:168).</summary>
+        public short LeashWord;
         public byte SlotIndex;
         public int Leash;
         public int Age;
@@ -466,7 +476,7 @@ public sealed class LevelEnemyFire
         if (environment.DirectShots.Count > 0)
         {
             foreach (var args in environment.DirectShots)
-                SpawnShot(args, ResolveShooterEntity(args.Slot, args.ShooterRecordId, world)?.Group17 ?? 0);
+                SpawnShot(args, ResolveShooterEntity(args.Slot, args.ShooterRecordId, world));
             environment.DirectShots.Clear();
         }
         if (environment.LobShotRequests.Count > 0)
@@ -612,13 +622,21 @@ public sealed class LevelEnemyFire
         });
     }
 
-    private void SpawnShot(DirectSpawnArgs args, byte group)
+    private void SpawnShot(DirectSpawnArgs args, LiveEntity? shooterEntity)
     {
-        int speed = unchecked((short)args.Def.W12);
-        if (args.Def.W14 != 0) speed <<= 1; else speed <<= 4;   // func_8005E47C.c:96-97 step scale
+        int speedWord = unchecked((short)args.Def.W12);
+        int accel = unchecked((short)args.Def.W14);
+        int speed = accel != 0 ? speedWord << 1 : speedWord << 4;   // gSpawnDirectShot.c:92-99
         int leash = unchecked((short)args.Def.W16) << 4;
+        short leashWord = unchecked((short)(leash >> 8));           // gProjectileInit.c:234: unkA6 = unk3C >> 8
+        short rawW0E = _blastRadiusByKey.TryGetValue(args.Def.Key, out var r) ? r : (short)0;
+        short directBlastWord = unchecked((short)((rawW0E << 4) >> 8)); // gSpawnDirectShot.c:110 -> gProjectileInit.c:236: unkD0 = (obj->unk02 << 4) >> 8
+        // gSpawnDirectShot.c:108-109 sets unk30=1 iff target != 0; gProjectileInit.c:187,218-220
+        // copies unkE0=unk30 and promotes class 0x13 with live target from state 1 to state 2 climb.
+        int pursuitState = args.Target is not null ? (args.ShotType == 0x13 ? 2 : 1) : 0;
         _shots.Add(new Shot
         {
+            ActionType = (byte)args.ShotType,
             X = args.MuzzleX,
             Y = args.MuzzleY,
             Z = args.MuzzleZ,
@@ -627,16 +645,24 @@ public sealed class LevelEnemyFire
             DirZ = args.AimZ,
             Scale = speed,
             Speed = speed,
-            Accel = unchecked((short)args.Def.W14),
-            SpeedLimit = unchecked((short)args.Def.W12) << 4,
+            Accel = accel,
+            SpeedWord = speedWord,
+            PursuitState = pursuitState,
+            Countdown = ShotMotion.DecayCountdownStart,
+            PursuitTarget = args.Target,
+            PursuitTargetId = args.Target?.Id ?? 0,
+            DirectBlastWord = directBlastWord,
+            DirectMask = args.Mask,
+            LeashWord = leashWord,
             Damage = args.Def.W0C,                                  // weapon obj+0x00, 8005F6E8.c:414
             // The kind-2 projectile's own model: the definition's +0x20 aRSL entry resolved at
             // load (80060838.c:85-95), passed to gSpawnDirectShot as its second argument
             // (8005F6E8.c:415) and drawn while the shot flies.
             ModelId = args.Def.ResolvedW20,
             ShooterRecordId = args.ShooterRecordId,
+            ShooterEntity = shooterEntity,
             Kind = args.Kind,
-            Group = group,
+            Group = shooterEntity?.Group17 ?? 0,
             SlotIndex = (byte)args.Def.W1A,
             HomeX = args.MuzzleX, HomeY = args.MuzzleY, HomeZ = args.MuzzleZ,
             Leash = leash > 0 ? leash & ~0xFF : int.MaxValue,
@@ -652,12 +678,131 @@ public sealed class LevelEnemyFire
         {
             var shot = _shots[i];
             shot.Age += delta;
-            shot.Speed = ShotMotion.AdvanceSpeed(shot.Speed, shot.SpeedLimit, shot.Accel, delta);
-            for (int step = 0; step < delta; step++)
+            // gGuidedProjectileUpdate.c:363-366: drop stale shooter link unkC8 when retired.
+            if (shot.ShooterEntity is { RuntimeId: 0 } shooterEntity
+                && !world.ExtraRadialRecipients.Contains(shooterEntity))
             {
-                shot.X = unchecked(shot.X + (int)(((long)shot.DirX * shot.Scale) >> 16));
-                shot.Y = unchecked(shot.Y + (int)(((long)shot.DirY * shot.Scale) >> 16));
-                shot.Z = unchecked(shot.Z + (int)(((long)shot.DirZ * shot.Scale) >> 16));
+                shot.ShooterEntity = null;
+            }
+            // gGuidedProjectileUpdate.c:369-372,434-436: check octagonal distance against quantized
+            // home << 8 before entering the movement block; expiry sets unk1C = -1 (deferred msg 4).
+            int homeX = unchecked((short)(shot.HomeX >> 8)) << 8;
+            int homeY = unchecked((short)(shot.HomeY >> 8)) << 8;
+            int homeZ = unchecked((short)(shot.HomeZ >> 8)) << 8;
+            int leashDist = Octagonal(shot.X - homeX, shot.Y - homeY, shot.Z - homeZ);
+            if (leashDist > shot.Leash)
+            {
+                DetonateDirectShot(shot, player, world);
+                _shots.RemoveAt(i);
+                continue;
+            }
+            // gGuidedProjectileUpdate.c:437: snapshot pre-step position into unkA8..unkB0 before
+            // movement for the map-ray segment and below-ground midpoint average at :536-550.
+            int prevX = shot.X, prevY = shot.Y, prevZ = shot.Z;
+            // gGuidedProjectileUpdate.c:441-450: accelerate live Speed toward SpeedWord << 4, then
+            // take step distance = delta * Speed once before any state-1/3 speed halving.
+            shot.Speed = ShotMotion.AdvanceSpeed(shot.Speed, shot.SpeedWord << 4, shot.Accel, delta);
+            int distance = unchecked(delta * shot.Speed);
+            bool decayKilled = false;
+            switch (shot.PursuitState)
+            {
+                case 2: // gGuidedProjectileUpdate.c:453-458: climb state (action 0x13)
+                    if (unchecked(shot.Y - homeY) >= 0x4001)
+                        shot.PursuitState = 1;
+                    shot.DirY = unchecked(shot.DirY * 3 + 0x18000) / 4;
+                    var climbDir = new[] { shot.DirX, shot.DirY, shot.DirZ };
+                    MechMath.Normalize(climbDir);
+                    shot.DirX = climbDir[0];
+                    shot.DirY = climbDir[1];
+                    shot.DirZ = climbDir[2];
+                    break;
+                case 1:
+                case 3: // gGuidedProjectileUpdate.c:459-515: decay countdown + target pursuit
+                    decayKilled = !ShotMotion.DecaySpeed(ref shot.Speed, ref shot.SpeedWord, ref shot.Countdown, delta);
+                    if (shot.PursuitTarget is { } target && target.Id > 0 && target.Id == shot.PursuitTargetId)
+                    {
+                        // The target is fixed at spawn and its id must still match the saved id.
+                        // Shipped direct-shot definitions contain no action 0x12/0x15 re-acquisition.
+                        var toAim = new[]
+                        {
+                            unchecked(target.Vec5CX - shot.X),
+                            unchecked(target.Vec5CY - shot.Y),
+                            unchecked(target.Vec5CZ - shot.Z),
+                        };
+                        int remaining = MechMath.NormalizeGetLength(toAim);
+                        if (remaining <= 0x7FFF && ((target.Mode16 == 1 && target.Timer324 > 0)
+                            || (target.Mode16 == 0x12 && target.TimerB4Sub324 > 0)))
+                        {
+                            shot.PursuitState = 0;
+                        }
+                        if (shot.PursuitState == 3)
+                        {
+                            toAim[1] = unchecked(toAim[1] + 0xA000);
+                            remaining = MechMath.NormalizeGetLength(toAim);
+                        }
+                        if (distance >= remaining)
+                        {
+                            distance = remaining;
+                            if (distance < 8)
+                            {
+                                shot.PursuitState = 0;
+                            }
+                            else
+                            {
+                                shot.DirX = toAim[0];
+                                shot.DirY = toAim[1];
+                                shot.DirZ = toAim[2];
+                            }
+                        }
+                        else
+                        {
+                            var dir = new[] { shot.DirX, shot.DirY, shot.DirZ };
+                            MechMath.EaseVectorQuarter(toAim, dir);
+                            MechMath.Normalize(dir);
+                            shot.DirX = dir[0];
+                            shot.DirY = dir[1];
+                            shot.DirZ = dir[2];
+                        }
+                    }
+                    else
+                    {
+                        shot.PursuitState = 0;
+                    }
+                    break;
+            }
+            // gGuidedProjectileUpdate.c:522-523: single gVectorAddScaled integration.
+            shot.X = unchecked(shot.X + (int)(((long)shot.DirX * distance) >> 16));
+            shot.Y = unchecked(shot.Y + (int)(((long)shot.DirY * distance) >> 16));
+            shot.Z = unchecked(shot.Z + (int)(((long)shot.DirZ * distance) >> 16));
+            // gGuidedProjectileUpdate.c:536-550: per-step map-ray collision (floors = 0) snapping
+            // to sp50, else ground-height check pulling position halfway back to unkA8..unkB0.
+            bool mapClipped = false;
+            var ray = MechCollision.Ray(
+                _map,
+                new Vec3(prevX, prevY, prevZ),
+                new Vec3(shot.X, shot.Y, shot.Z),
+                floors: false,
+                callerS1: 0);
+            if (ray.Result != 0)
+            {
+                mapClipped = true;
+                if (ray.Hit is { } hitPos)
+                {
+                    shot.X = hitPos.X;
+                    shot.Y = hitPos.Y;
+                    shot.Z = hitPos.Z;
+                }
+            }
+            else
+            {
+                int ground = LevelGround.Height(_map, shot.X, shot.Y, shot.Z, out _);
+                if (shot.Y < ground)
+                {
+                    mapClipped = true;
+                    shot.X = unchecked(shot.X + prevX) >> 1;
+                    shot.Y = unchecked(shot.Y + prevY) >> 1;
+                    shot.Z = unchecked(shot.Z + prevZ) >> 1;
+                }
             }
             // The bolt's own pair coordinate: the 3DBB box of its model at the shot's position with
             // the flight basis of its direction (the player-weapon path's shot coordinate,
@@ -666,9 +811,15 @@ public sealed class LevelEnemyFire
                 ? CollisionCoord.FromModel(shot.X, shot.Y, shot.Z, boltModel, basis: ShotMotion.FlightBasis(new[] { shot.DirX, shot.DirY, shot.DirZ }))
                 : new CollisionCoord(shot.X, shot.Y, shot.Z, 0, 0, 0);
             bool hit = DeliverContacts(shot, shotCoord, player, playerCoord, world, active);
-            int leashX = shot.X - shot.HomeX, leashY = shot.Y - shot.HomeY, leashZ = shot.Z - shot.HomeZ;
-            int dist = Octagonal(leashX, leashY, leashZ);
-            if (hit || dist > shot.Leash || shot.Age > 0x5DC) _shots.RemoveAt(i);
+            if (hit || decayKilled || mapClipped)
+            {
+                DetonateDirectShot(shot, player, world);
+                _shots.RemoveAt(i);
+            }
+            else if (shot.Leash == int.MaxValue && shot.Age > 0x5DC)
+            {
+                _shots.RemoveAt(i);
+            }
         }
         List<Shot>? burstChildren = null;
         for (int i = _lobShots.Count - 1; i >= 0; i--)
@@ -679,6 +830,44 @@ public sealed class LevelEnemyFire
         }
         if (burstChildren is not null)
             _lobShots.AddRange(burstChildren);
+    }
+
+    /// <summary>
+    /// Kind-2 message 4 (<c>gHandleDirectShotProjectile.c:163-174</c>, asm <c>0x80036824-0x8003690C</c>):
+    /// when <c>self->unkD0 &gt; 0</c> (<c>(rawW0E &lt;&lt; 4) &gt;&gt; 8</c>), optionally attenuates
+    /// <c>self->unk1A</c> by distance from quantized home (<c>unkA0..A4 &lt;&lt; 8</c>) over
+    /// <c>unkA6</c> when <c>unkE4 &amp; 1</c> is set, and calls
+    /// <c>gApplyRadialContactDamage(pos, amount, unkD0 &lt;&lt; 8, unkC8)</c> for positive amount.
+    /// </summary>
+    private static void DetonateDirectShot(Shot shot, PlayerUnit player, EntityWorld world)
+    {
+        if (shot.DirectBlastWord <= 0) return;
+        short baseDamage = unchecked((short)shot.Damage);
+        short amount;
+        if ((shot.DirectMask & 1) != 0 && shot.LeashWord != 0)
+        {
+            int hx = unchecked((short)(shot.HomeX >> 8)) << 8;
+            int hy = unchecked((short)(shot.HomeY >> 8)) << 8;
+            int hz = unchecked((short)(shot.HomeZ >> 8)) << 8;
+            int vx = unchecked(hx - shot.X);
+            int vy = unchecked(hy - shot.Y);
+            int vz = unchecked(hz - shot.Z);
+            int dist8 = (MechMath.Sqrt12(MechMath.SumSquares3(vx, vy, vz)) << 2) >> 8;
+            amount = unchecked((short)(baseDamage - (dist8 * baseDamage) / shot.LeashWord));
+        }
+        else
+        {
+            amount = baseDamage;
+        }
+        if (amount <= 0) return;
+        bool shooterLive = shot.ShooterEntity is { } se
+            && (se.RuntimeId > 0 || world.ExtraRadialRecipients.Contains(se));
+        uint sourceWord = shooterLive ? (uint)(shot.ShooterRecordId ?? 0) : 0u;
+        LiveEntity? source = shooterLive ? shot.ShooterEntity : null;
+        RadialContactDamage.Apply(world, new[] { shot.X, shot.Y, shot.Z },
+            amount, shot.DirectBlastWord << 8, sourceWord, source);
+        if (player.Health < 0 && !player.Dead)
+            player.HandleMessage(4, world, null);
     }
 
     /// <summary>

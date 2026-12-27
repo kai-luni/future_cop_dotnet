@@ -229,7 +229,9 @@ public sealed partial class LevelScene
             view.Id = id;       // re-attached: valid candidate again
         }
         // The unit behind the view, which a contacted type-26 actor takes as its target.
-        view.Source = _playerEntitySlots.FirstOrDefault(unit => unit is not null && unit.RecordId == id);
+        var playerUnit = _playerEntitySlots.FirstOrDefault(unit => unit is not null && unit.RecordId == id);
+        view.Source = playerUnit;
+        view.Timer324 = playerUnit?.DamageTimer324 ?? 0;
         view.PositionX = target.X;
         view.PositionY = target.Y;
         view.PositionZ = target.Z;
@@ -334,6 +336,8 @@ public sealed partial class LevelScene
         int team = ResolvePlayerTeam(id);
         view.Type18 = unchecked((byte)team);
         view.Team14 = unchecked((ushort)team);
+        var playerUnit = _playerEntitySlots.FirstOrDefault(unit => unit is not null && unit.RecordId == id);
+        view.Timer324 = playerUnit?.DamageTimer324 ?? 0;
         view.PositionX = target.X;
         view.PositionY = target.Y;
         view.PositionZ = target.Z;
