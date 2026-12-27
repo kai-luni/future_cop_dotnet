@@ -24,6 +24,9 @@ public interface IProfileOptionTarget : IProfileOptionSource
     void SetStereoSoundMode(int mode);
     void SetPadRumbleEnabled(int port, int enabled);
     void ApplyControllerPreset(int port, int preset);
+    bool VagmStreamActive { get; }            // func_8002A58C, D_8009F6DC != 0
+    void ShutdownVagmAudioStream(int defer);  // func_80024630
+    void StartVagmAudioStream(int arg0);      // func_8002A16C
 }
 
 /// <summary>
@@ -36,8 +39,8 @@ public interface IProfileOptionTarget : IProfileOptionSource
 /// words unchanged rather than claiming an unbound hardware effect.
 /// </summary>
 /// <remarks>
-/// Not ported: the VAGM start/stop arms of the loaded audio settings, the atlas sprites and quads
-/// of gDrawProfileDetailScreen and the cursor quad of the label grid.
+/// Not ported: the atlas sprites and quads of gDrawProfileDetailScreen and the cursor quad of the
+/// label grid.
 /// </remarks>
 public sealed class ProfileSaveSystem
 {
@@ -423,7 +426,12 @@ public sealed class ProfileSaveSystem
         target.SetPadRumbleEnabled(1, block[0xB]);
         target.ApplyControllerPreset(0, (sbyte)block[8]);
         target.ApplyControllerPreset(1, (sbyte)block[9]);
-        // func_80024630/func_8002A16C are not bound by this host yet; the stream start/stop arms stay open.
+        // gApplySavedAudioSettings.c:51-59: the clamped word decides the stream state last.
+        if (target.VagmVolume == 0)
+        {
+            if (target.VagmStreamActive) target.ShutdownVagmAudioStream(0);
+        }
+        else if (!target.VagmStreamActive) target.StartVagmAudioStream(1);
     }
 
     /// <summary>

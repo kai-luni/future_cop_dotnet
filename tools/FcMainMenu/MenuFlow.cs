@@ -181,8 +181,9 @@ public sealed class MenuFlow : IProfileOptionTarget
     /// and the panel. This host attaches a mixer after the boot profile transfer and replaces it around
     /// a level, so attaching writes the stereo flag D_8009F730 and the three volume words into the new
     /// mixer, and detaching takes them back from the old one. Without a mixer no preview starts.
-    /// Deviation: the VAGM start/stop arms of func_80080984 (func_8002A16C/func_80024630) are not bound;
-    /// attaching never starts or stops a stream (todo 322).
+    /// Each attached mixer stands for a freshly loaded front-end module, so attaching also makes the
+    /// gSetAudioPlaybackEnabled(1) call that ends the load (gPrepareAndSubmitFrame.c:144): it starts the
+    /// VAGM stream unless the VAGM word is 0.
     /// </summary>
     public SoundMixer? FrontEndMixer
     {
@@ -196,17 +197,30 @@ public sealed class MenuFlow : IProfileOptionTarget
                 _sfxVolumeWord = previous.MusicVolume;
                 _vagmVolumeWord = previous.VagmVolumeSetting;
                 _voiceVolumeWord = previous.VoiceVolumeBase;
+                previous.MarkVagmReaderStopped = null;
             }
             _frontEndMixer = value;
             if (value is null) return;
-            // Setter order of gApplySavedAudioSettings.c:42-45.
-            value.SetStereoSoundMode(_stereoSoundMode ? 1 : 0);
-            value.SetSfxVolume(_sfxVolumeWord);
-            value.SetVagmVolumeSetting(_vagmVolumeWord);
-            value.SetVoiceVolume(_voiceVolumeWord);
+            new AudioSettingWords(_stereoSoundMode, _sfxVolumeWord, _vagmVolumeWord, _voiceVolumeWord).ApplyTo(value);
+            _moduleStream.ModuleLoaded(value);
+            EnableStreamPlayback(value);
         }
     }
     private SoundMixer? _frontEndMixer;
+
+    /// <summary>The D_800A0B70 reader words of the front-end module.</summary>
+    private FrontEndModuleStream _moduleStream = new(Array.Empty<byte>());
+
+    /// <summary>The enable arm of func_80047690 (gSetAudioPlaybackEnabled.c:34-35).</summary>
+    private void EnableStreamPlayback(SoundMixer mixer)
+    {
+        mixer.SetAudioPlaybackEnabled(true);
+        _moduleStream.Start(mixer, 1);
+    }
+
+    /// <summary>The live sound option words, with or without an attached mixer.</summary>
+    private AudioSettingWords AudioWords =>
+        new(((IProfileOptionSource)this).StereoSoundMode != 0, VolumeWord(1), VolumeWord(2), VolumeWord(3));
 
     /// <summary>D_8009F468 +0x00 of the audio panel D_800A3778: the selected item index the volume
     /// switches of gHandleMusicPreviewMenu read (gHandleMusicPreviewMenu.c:87-115). Items 0 (accept),
@@ -435,6 +449,7 @@ public sealed class MenuFlow : IProfileOptionTarget
         try
         {
             byte[] archive = File.ReadAllBytes(_frontEndPath);
+            _moduleStream = new FrontEndModuleStream(archive);
             FrontEnd.Panels.Fonts.Load(archive);
             // gLoadQueuedAssets hands the "Cmic" record to gUploadSaveProfileIcon (func_80082358).
             if (FrontEndBackdrop.ReadStreamedResource(archive, "Cmic", 1) is { } icon) Saves.LoadIcon(icon);
@@ -495,6 +510,13 @@ public sealed class MenuFlow : IProfileOptionTarget
     {
         _stereoSoundMode = mode != 0;
         FrontEndMixer?.SetStereoSoundMode(mode);
+    }
+    // Without a mixer no front-end module is running, so its stream words read as inactive and unarmed.
+    bool IProfileOptionTarget.VagmStreamActive => FrontEndMixer?.VagmStreamActive == true;
+    void IProfileOptionTarget.ShutdownVagmAudioStream(int defer) => FrontEndMixer?.ShutdownVagmAudioStream(defer);
+    void IProfileOptionTarget.StartVagmAudioStream(int arg0)
+    {
+        if (FrontEndMixer is { } mixer) _moduleStream.Start(mixer, arg0);
     }
     void IProfileOptionTarget.ApplyControllerPreset(int port, int preset) => ApplyControllerPreset(port, preset);
     void IProfileOptionTarget.SetPadRumbleEnabled(int port, int enabled) =>
@@ -1170,7 +1192,11 @@ public sealed class MenuFlow : IProfileOptionTarget
     private void SetAudioPlaybackEnabled(bool enabled)
     {
         AudioPlaybackEnabled = enabled;
-        if (!enabled) FrontEndMixer?.StopAll();
+        if (FrontEndMixer is { } mixer)
+        {
+            if (enabled) EnableStreamPlayback(mixer);
+            else mixer.SetAudioPlaybackEnabled(false);
+        }
         AudioPlaybackEnabledChanged?.Invoke(enabled);
     }
 
@@ -1229,20 +1255,23 @@ public sealed class MenuFlow : IProfileOptionTarget
         _previewVoice = null;      // :63 - the C clears the word without stopping the voice
         PreviewTrack = 0x47;       // :64
         AudioStoredValue = 0;      // :66
+        // :67-69: argument 0 starts the stream even with the VAGM word at 0, so row 2 is audible once
+        // the player raises it.
+        if (FrontEndMixer is { VagmStreamActive: false } mixer) _moduleStream.Start(mixer, 0);
         AudioMenuState = 0;        // gInitMenuDescriptor.c:61
         AudioRow = 1;
     }
 
     /// <summary>
     /// The accepted exit of the audio panel: gExitOptionsRestoreSound stops the preview voice
-    /// (gExitOptionsRestoreSound.c:53-56) and leaves the three words as the player set them. The restore
-    /// branch at :47-52 belongs to the cancel path, which this host does not port.
+    /// (gExitOptionsRestoreSound.c:53-56), leaves the three words as the player set them and stops the
+    /// VAGM stream when its word is 0 (:57-61). The restore branch at :47-52 belongs to the cancel path,
+    /// which this host does not port.
     /// </summary>
     private void LeaveAudioPanel()
     {
-        if (_previewVoice is null) return;
-        FrontEndMixer?.StopVoiceHandle(_previewVoice);
-        _previewVoice = null;
+        StopPreviewVoice();
+        if (FrontEndMixer is { VagmVolumeSetting: 0, VagmStreamActive: true } mixer) mixer.ShutdownVagmAudioStream(0);
     }
 
     /// <summary>
@@ -1405,7 +1434,13 @@ public sealed class MenuFlow : IProfileOptionTarget
                 // is still attached: the host stops and detaches it on SceneEntered (Program.cs),
                 // and a mixer-free host keeps the word in this flow's own option storage, which
                 // VolumeWord falls back to.
-                var level = new LevelScene(mission, VolumeWord(3)) { EnableCsacSpawner = _enableLevelMovement };
+                // The other sound words outlive the transition the same way (AudioSettingWords); the
+                // scene hands all of them to the mixer the host attaches.
+                var level = new LevelScene(mission, VolumeWord(3))
+                {
+                    EnableCsacSpawner = _enableLevelMovement,
+                    AudioWords = AudioWords,
+                };
                 LevelCreated?.Invoke(level);
                 if (_enableLevelMovement) level.EnableMechMovement();
                 if (_enableLevelMovement) level.EnableFiring(FrontEnd.Session);

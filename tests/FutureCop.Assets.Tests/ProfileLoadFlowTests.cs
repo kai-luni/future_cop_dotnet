@@ -133,6 +133,18 @@ public sealed class ProfileLoadFlowTests
         return image;
     }
 
+    /// <summary>The rich card with its own VAGM bytes (block +5) in the global options and in slot 2.</summary>
+    internal static string WriteCardWithVagmWords(string directory, byte global, byte slot2)
+    {
+        byte[] image = BuildRichValidCardBytes(directory);
+        image[GlobalOptionsOffset + 5] = global;
+        image[Slot2RecordOffset + 0x55] = slot2;
+        WriteChecksums(image);
+        string path = Path.Combine(directory, $"vagm-{global:X2}-{slot2:X2}.mcr");
+        File.WriteAllBytes(path, image);
+        return path;
+    }
+
     private static byte[] BuildFormattedCard(params (int Slot, string Name)[] files)
     {
         byte[] image = new byte[MemoryCardImage.SizeBytes];
@@ -648,6 +660,7 @@ public sealed class ProfileLoadFlowTests
                 "rumble:1:1",
                 "preset:0:3",
                 "preset:1:2",
+                "vagm-start:1",   // gApplySavedAudioSettings.c:55-58, volume 0x40 and no active stream
             }, recorder.Calls);
         }
         finally { Directory.Delete(directory, true); }
@@ -931,8 +944,7 @@ public sealed class ProfileLoadFlowTests
     /// <summary>
     /// Boot transfer of a card with a muted global VAGM word (0x00), with the retail FE.MIS and its sound
     /// bank: the word reaches the mixer the host attaches after boot (Program.cs startup order).
-    /// Covers the audio words only. The VAGM start/stop arms of gApplySavedAudioSettings
-    /// (func_8002A16C/func_80024630) are not bound in this host and stay open in todo 322.
+    /// <see cref="SavedAudioSettingsTests"/> covers the VAGM stream arms, including the unmuted card.
     /// </summary>
     [RetailFact]
     public void BootProfileTransferCarriesMutedGlobalVagmWordIntoMixerAttachedAfterBoot()
@@ -964,8 +976,8 @@ public sealed class ProfileLoadFlowTests
             Assert.Equal(0x3F, mixer.MusicVolume);
             Assert.Equal(0x3D, mixer.VoiceVolumeBase);
             Assert.False(mixer.StereoSoundMode);
-            // Attaching starts no stream: the call gate D_8009F6DC keeps its initial 0. This does not
-            // show the mute deciding it, because no start arm exists here for any volume.
+            // The module-load start refuses a zero volume word (gStartVagmAudioStream.c:58), so the call
+            // gate D_8009F6DC keeps its initial 0.
             Assert.Equal(0, mixer.VagmCallGate);
             // gApplySavedAudioSettings never calls gSetAudioPlaybackEnabled (func_80047690), so the
             // movie-guard flag keeps its boot value.
@@ -1046,6 +1058,9 @@ public sealed class ProfileLoadFlowTests
         public void SetVoiceVolume(int volume) => Calls.Add($"voice:{volume}");
         public void SetPadRumbleEnabled(int port, int enabled) => Calls.Add($"rumble:{port}:{enabled}");
         public void ApplyControllerPreset(int port, int preset) => Calls.Add($"preset:{port}:{preset}");
+        public bool VagmStreamActive => false;
+        public void ShutdownVagmAudioStream(int defer) => Calls.Add($"vagm-stop:{defer}");
+        public void StartVagmAudioStream(int arg0) => Calls.Add($"vagm-start:{arg0}");
     }
 
     private sealed class DelayedCardBios : IMemoryCardBios

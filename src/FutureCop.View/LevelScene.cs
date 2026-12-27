@@ -243,9 +243,16 @@ public sealed partial class LevelScene
         set
         {
             _sfxMixer = value;
+            if (value is not null) AudioWords?.ApplyTo(value);
             WirePortraitAudio();
         }
     }
+
+    /// <summary>
+    /// The global sound option words at this module's load. MenuFlow sets them from the front end;
+    /// assigning <see cref="SfxMixer"/> writes them into that mixer. Null leaves the mixer's own boot words.
+    /// </summary>
+    public AudioSettingWords? AudioWords { get; set; }
 
     private SoundMixer? _sfxMixer;
 

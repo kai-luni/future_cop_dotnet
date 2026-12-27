@@ -117,12 +117,16 @@ internal sealed class MenuApp : NUIApplication
         StopAudio();
         audio = MenuAudio.TryCreate(Path.Combine(AssetDir, "FE.MIS"), true);
         frontEndMixer = audio?.Mixer ?? frontEndMixer;
+        // As on the desktop host: the options row and the loaded audio words drive this mixer, and
+        // attaching it starts the menu music stream (MenuFlow.FrontEndMixer).
+        flow.FrontEndMixer = frontEndMixer;
         audio?.Start();
     }
 
     private void StartLevelAudio()
     {
         StopAudio();
+        flow.FrontEndMixer = null;
         if (flow.Level == null) return;
         audio = MenuAudio.TryCreate(flow.Level.MissionPath, false);
         // Todo 86 and the positional world sfx: the scene's world-sound producers (enemy fire, elevator end sounds), the pad

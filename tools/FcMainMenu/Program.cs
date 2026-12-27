@@ -266,16 +266,15 @@ sealed class MenuAudio : IDisposable
 {
     private const int ChunkFrames = 285; // ~20 ms at 14260 Hz
     private readonly Process process;
-    private readonly short[] musicSamples;
+    private readonly MenuMusicLoop music;
     private readonly SoundMixer? sfxMixer;
     private readonly CancellationTokenSource cts = new();
     private readonly Task writer;
-    private volatile bool _playbackEnabled = true;
 
     private MenuAudio(Process process, short[] musicSamples, SoundMixer? sfxMixer)
     {
         this.process = process;
-        this.musicSamples = musicSamples;
+        this.music = new MenuMusicLoop(musicSamples, sfxMixer);
         this.sfxMixer = sfxMixer;
         this.writer = Task.Run(WriteLoop);
     }
@@ -327,35 +326,17 @@ sealed class MenuAudio : IDisposable
     /// resumes at its current position - the C evidence does not show a rewind - and the pipe keeps
     /// receiving silence while halted, like the SPU outputs silence with its voices keyed off.
     /// </summary>
-    public void SetPlaybackEnabled(bool enabled) => _playbackEnabled = enabled;
+    public void SetPlaybackEnabled(bool enabled) => music.Enabled = enabled;
 
     private void WriteLoop()
     {
         var pcm = new short[ChunkFrames * 2];
         var bytes = new byte[pcm.Length * 2];
-        int musicPos = 0;
         try
         {
             while (!cts.IsCancellationRequested && !process.HasExited)
             {
-                if (_playbackEnabled && musicSamples.Length >= 2)
-                {
-                    int remaining = pcm.Length;
-                    int dst = 0;
-                    while (remaining > 0)
-                    {
-                        int avail = Math.Min(remaining, musicSamples.Length - musicPos);
-                        Array.Copy(musicSamples, musicPos, pcm, dst, avail);
-                        dst += avail;
-                        remaining -= avail;
-                        musicPos += avail;
-                        if (musicPos >= musicSamples.Length) musicPos = 0;
-                    }
-                }
-                else
-                {
-                    Array.Clear(pcm, 0, pcm.Length);
-                }
+                music.Fill(pcm);
                 sfxMixer?.MixAdditive(pcm);
                 Buffer.BlockCopy(pcm, 0, bytes, 0, bytes.Length);
                 process.StandardInput.BaseStream.Write(bytes);
