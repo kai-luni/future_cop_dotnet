@@ -62,7 +62,9 @@ internal sealed class MenuApp : NUIApplication
             Log($"start clr={Environment.Version} pid={Environment.ProcessId}");
             var log = new LogWriter();
             string fe = Path.Combine(AssetDir, "FE.MIS");
-            flow = TvLevelControl.CreateFlow(fe, Path.Combine(AssetDir, "PA"), log, log,
+            // gGameMain.c:222-235 loads the saved options before the front end; StartAudio below hands
+            // them to the menu mixer.
+            flow = TvLevelControl.StartFlow(fe, Path.Combine(AssetDir, "PA"), log, log,
                 Path.Combine(DirectoryInfo.Data, "card1.mcr"));
             gamepad = new EvdevGamepadAdapter(new LinuxEvdevSystem(), Stopwatch.GetTimestamp, Stopwatch.Frequency, Log);
             control = new TvLevelControl(flow, gamepad: gamepad, log: Log);

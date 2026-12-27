@@ -7,7 +7,8 @@ namespace FutureCop.Assets.Tests;
 
 /// <summary>
 /// The saved sound options on the production menu path: the VAGM stream arms of func_80080984
-/// (gApplySavedAudioSettings.c:51-59) and of the options panel, and the words handed to a level mixer.
+/// (gApplySavedAudioSettings.c:51-59) and of the options panel, the words handed to a level mixer, and
+/// the boot transfer of the TV host.
 /// </summary>
 public sealed class SavedAudioSettingsTests
 {
@@ -234,6 +235,29 @@ public sealed class SavedAudioSettingsTests
         Assert.Equal(3, menu.VagmCallGate);                 // the front-end module was loaded again
     });
 
+    // gGameMain.c:222-235: the transfer ends before the front-end module is loaded (:248).
+    [RetailFact]
+    public void TvStartLoadsTheSavedOptionsBeforeTheMenuMixerIsAttached() => WithDirectory(directory =>
+    {
+        string disc = LevelTerrainTests.FindDisc()!;
+        string card = ProfileLoadFlowTests.WriteCardWithVagmWords(directory, 0, 0x3E);
+        var flow = TvLevelControl.StartFlow(FrontEndPath(), Path.Combine(disc, "PA"), TextWriter.Null, TextWriter.Null, card);
+        Assert.True(flow.Saves.IsBootProfileTransferDone);
+        Assert.Equal(MenuFlow.BootProfileTransferMinTicks, flow.FrameTickCounter);
+        Assert.Equal((0x3F, 0, 0x3D), (flow.VolumeWord(1), flow.VolumeWord(2), flow.VolumeWord(3)));
+        Assert.Equal(3, flow.ControllerPresetIndex(0));
+        Assert.Equal(MenuScreen.Main, flow.Screen);
+        Assert.Equal(0, Attach(flow).VagmCallGate);
+
+        // The NUI application itself cannot run here; pin that it starts through this path and attaches
+        // its menu mixer, in this order.
+        string source = File.ReadAllText(RepoFile("tools", "FcMainMenu.Tizen", "Program.cs"));
+        int start = source.IndexOf("TvLevelControl.StartFlow(", StringComparison.Ordinal);
+        int audio = source.IndexOf("            StartAudio();", StringComparison.Ordinal);
+        Assert.InRange(start, 0, audio);
+        Assert.Contains("flow.FrontEndMixer = frontEndMixer;", source);
+        Assert.Contains("flow.FrontEndMixer = null;", source);
+    });
 
     /// <summary>The clips are missing from the given directory, so no frame ever arrives.</summary>
     private sealed class NoFrames : IMovieFrameSink
