@@ -4,7 +4,15 @@ An accelerating enemy bolt updates its live speed word but continues to integrat
 
 ## Evidence
 
-Status: partial — pkg 1230 rework on `task/1230-rework-1` makes radial blasts reach players and preserves deferred retirement; radial recipient ordering (TODO 375), Kai playtest and map-dead impact effects remain open.
+Status: partial — pkg 1230 round-2 retains the enemy direct-shot message-4 blast semantics; its scene scheduling remains open (TODO 377), alongside radial ordering (TODO 375), direct player map/leash blast (TODO 376), Kai playtest and map-dead impact effects.
+
+Carrier audit: `LevelEnemyFire.DetonateDirectShot` follows
+`gHandleDirectShotProjectile.c:163-174` message 4; `DetonateLob` follows
+`jtbl_80011380` message 4 and `gUpdateLinkedDamageSource.c:62-64`. These functions
+implement message-4 blast semantics, but `LevelEnemyFire.Tick` runs after the deferred walk
+in the production scene rather than within it; the scheduling and shared-list ordering gap is
+recorded in TODO 377. Player direct-contact splash now carries the companion; map/leash
+retirement remains open in TODO 376.
 
 The same-frame direct/lob blast deferred-retirement regression remains green after the slot walk was
 changed. `PlayerUnit` now runs the base countdown before restoring and applying the hit, per

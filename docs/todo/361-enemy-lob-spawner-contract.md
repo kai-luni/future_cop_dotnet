@@ -4,7 +4,17 @@ The enemy weapon dispatcher can reach a lob-attack action whose spawn callback i
 
 ## Evidence
 
-Status: partial — pkg 1230 rework on `task/1230-rework-1` makes enemy lob blasts damage players; full radial recipient ordering (TODO 375), Kai playtest, mission census, burst-child call and map-death effects remain open.
+Status: partial — pkg 1230 round-2 fixes player-lob message-4 timing; shared projectile-list and enemy blast scheduling (TODO 377), radial ordering (TODO 375), Kai playtest, mission census, burst-child call and map-death effects remain open.
+
+The player and enemy kind-7 blast carrier is message 4, not message 6:
+`jtbl_80011380` entries 3/5 at `asm/us/main.s:1548-1560` route to `0x80036FCC`
+(`gUpdateLinkedDamageSource.c:62-64`) and `0x80036EE0` (motion), respectively.
+The player shot moves once after contact, blasts in the deferred walk, and is retired
+without a blast on the direct 0x58000 leash exit. Beam radial calls are in the beam
+update (`gBeamPartUpdate.c:352-365`); kind-0xF and direct blasts are message 4
+(`gHandleProjectileMessage.c:89-93`, `gHandleDirectShotProjectile.c:163-174`).
+The port's enemy-shot tick runs after its deferred phase, and the player weapon blocks retire
+outside the shared entity walk; exact scheduling and mixed-shot order remain open in TODO 377.
 
 The scheduler-fired `CW/M3A.MIS` record-267 lob now reaches the player; the regression checks
 116 damage at distance 4096 against the existing QEMU-MIPS oracle. Suppressing the separate player
