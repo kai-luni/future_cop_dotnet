@@ -460,20 +460,45 @@ public sealed class BaseEntityShotQueryTests
         Assert.True(hits > 0, "no turret bolt reached the receiver clear of both players");
     }
 
-    private static (LevelScene Scene, Receiver Receiver, Shot Shot) Fire(byte id)
+    private static (LevelScene Scene, Receiver Receiver, Shot Shot) Fire(byte id, bool specialSlot = false)
     {
         var scene = new LevelScene(RetailMissions.Find("PA/CONFT.MIS")!);
         scene.EnableMechMovement();
-        scene.EnableFiring();
+        if (specialSlot)
+        {
+            var session = new PrecinctAssaultSession { PlayerOption = 0, Split = 0 };
+            session.Loadout[0] = 0x00; session.Loadout[1] = 0x10; session.Loadout[2] = id;
+            scene.EnableFiring(session);
+            var body = scene.Walker!;
+            var pickup = scene.Pickups!.Items.Single(i => i.SectionId == 294);
+            for (int i = 0; i < 40 && scene.Weapons!.Slots.Reserve[2] <= 0; i++)
+            {
+                (body.X, body.Y, body.Z) = (pickup.X, pickup.Y, pickup.Z);
+                scene.AttachWalker(body);
+                scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital);
+            }
+            Assert.True(scene.Weapons!.Slots.Reserve[2] > 0);
+            // The resupply reserve selects half B. Fire it through the normal frame path until
+            // half A becomes active; weapon 0x20's B action is 0x14, its A action is 4.
+            scene.Weapons.LockedTarget = () => null;
+            for (int i = 0; i < 3000 && scene.Weapons.Slots.Reserve[2] > 0; i++)
+                scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, WeaponInput.WeaponMask, AnalogPad.Digital);
+            Assert.Equal(0, scene.Weapons.Slots.Reserve[2]);
+            for (int i = 0; i < 600 && scene.Weapons.Shots.Count != 0; i++)
+                scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital);
+            Assert.Empty(scene.Weapons.Shots);
+        }
+        else scene.EnableFiring();
         var walker = scene.Walker!;
         var outpost = scene.Objectives!.Objectives.Single(o => o.Id == 113);
         (walker.X, walker.Y, walker.Z, walker.Angle) = (outpost.X, outpost.Y, outpost.Z - 0xE000, 0x400);
         (walker.AxisX, walker.AxisY, walker.AxisZ) = (0x10000, 0, 0);
         scene.AdvanceWalker(1, 0, AnalogPad.Digital);
         scene.Weapons!.LockedTarget = () => null;
-        scene.Weapons.Equip(new byte[] { id, 1, 0 });
+        if (!specialSlot) scene.Weapons.Equip(new byte[] { id, 1, 0 });
+        uint fireMask = specialSlot ? WeaponInput.WeaponMask : WeaponInput.PrimaryMask;
         for (int i = 0; i < 6 && scene.Weapons.Shots.Count == 0; i++)
-            scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, WeaponInput.PrimaryMask, AnalogPad.Digital);
+            scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, fireMask, AnalogPad.Digital);
         var shot = scene.Weapons.Shots.First();
         var receiver = new Receiver();
         scene.Entities!.Spawn(receiver);
@@ -631,32 +656,118 @@ public sealed class BaseEntityShotQueryTests
     }
 
     /// <summary>
-    /// TODO 363: action 9 (weapon 0x24, gSpawnJitterProjectile -> kind-15 handler func_80037708)
-    /// is also a kind-15 entity whose +0x2C matrix is built once from its launch vector
-    /// (gInitKind15Projectile.c:146-155) and retained while arcing (gStepProjectileMotion.c:215-217).
+    /// CONFT's special-slot weapon 0x22 reaches column 0xA7 on contact. Its kind-59 record has flag 4,
+    /// so gBuildNodePlacement.c:283-305 copies the retiring projectile holder's basis into the
+    /// effect placement. This observes the spawned actor, not the projectile metadata itself.
     /// </summary>
     [ConftFact]
-    public void JitterLob_Action9RetainsLaunchBasisInDrawAndQueryWhileArcing()
+    public void StaticLob_ImpactActorReceivesRetainedBasis()
     {
-        var (scene, receiver, shot) = Fire(0x24);
-        Assert.Equal(9, shot.Definition.Action);
-        int[] launchBasis = ShotMotion.FlightBasis(shot.Direction);
-        int[] launchDir = shot.Direction.ToArray();
+        var scene = new LevelScene(RetailMissions.Find("PA/CONFT.MIS")!);
+        scene.EnableMechMovement();
+        var session = new PrecinctAssaultSession { PlayerOption = 0, Split = 0 };
+        session.Loadout[0] = 0x00;
+        session.Loadout[1] = 0x10;
+        session.Loadout[2] = 0x22;
+        scene.EnableFiring(session);
+        var walker = scene.Walker!;
+        var pickup = scene.Pickups!.Items.Single(i => i.SectionId == 294);
+        for (int i = 0; i < 40 && scene.Weapons!.Slots.Reserve[2] <= 0; i++)
+        {
+            (walker.X, walker.Y, walker.Z) = (pickup.X, pickup.Y, pickup.Z);
+            scene.AttachWalker(walker);
+            scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital);
+        }
+        Assert.True(scene.Weapons!.Slots.Reserve[2] > 0);
+        scene.Weapons.LockedTarget = () => null;
+        for (int i = 0; i < 6 && scene.Weapons.Shots.Count == 0; i++)
+            scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, WeaponInput.WeaponMask, AnalogPad.Digital);
+        var shot = Assert.Single(scene.Weapons.Shots);
+        Assert.Equal(5, shot.Definition.Action);
+        for (int i = 0; i < 6; i++)
+            scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital);
+        Assert.Contains(shot, scene.Weapons.Shots);
+        Assert.True(shot.Direction[1] < 0);
+        var receiver = new Receiver();
+        scene.Entities!.Spawn(receiver);
+        Assert.Equal((-16, 36, 0), (shot.Model.FrameBounds[0][0], shot.Model.FrameBounds[0][1], shot.Model.FrameBounds[0][2]));
+        Meet(scene, receiver, shot);
+        scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital);
+        Assert.DoesNotContain(shot, scene.Weapons!.Shots);
+        Assert.Equal(0xA7, shot.Definition.ObjWord0E);
+        var fx = Assert.Single(scene.Weapons.EffectSpawns.Where(e => e.Column == 0xA7));
+        var actor = Assert.IsType<Kind59GlowActor>(fx.GlowActor);
+        Assert.Contains(actor, scene.GlowActors);
+        Assert.Equal(4, actor.Flags1A & 0x104);
+        // func_800193F8 (+z), from the original-C unit-movers basis_axis_posz vector.
+        Assert.Equal(new[] { 65504, 0, 0, 0, 65504, 0, 0, 0, 65536 }, actor.Matrix[..9]);
+    }
 
+    /// <summary>
+    /// A shot fired by player two must be drawn with the matrix owned by that player's
+    /// weapon block. The retail +Z matrix is the original-C unit-movers basis_axis_posz vector.
+    /// </summary>
+    [ConftFact]
+    public void SecondPlayerStaticLob_DrawUsesItsRetainedBasis()
+    {
+        var flow = SplitScreenFrameDriverTests.StartConftLevel(menuDowns: 3, beforeStart: frontEnd =>
+        {
+            Assert.InRange(2, frontEnd.LoadoutTable[2].Min, frontEnd.LoadoutTable[2].Max);
+            frontEnd.LoadoutSelection[2, 1] = 2;
+        });
+        var scene = flow.Level!;
+        var weapons = scene.SecondWeapons!;
+        Assert.Equal(0x22, weapons.Slots.SlotIds[2]);
+        var walker = scene.SecondPlayer!;
+        var pickup = scene.Pickups!.Items.Single(i => i.SectionId == 294);
+        for (int i = 0; i < 40 && weapons.Slots.Reserve[2] <= 0; i++)
+        {
+            (walker.X, walker.Y, walker.Z) = (pickup.X, pickup.Y, pickup.Z);
+            scene.AdvanceSplitFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital, 0, AnalogPad.Digital);
+        }
+        Assert.True(weapons.Slots.Reserve[2] > 0);
+        for (int i = 0; i < 40; i++)
+            scene.AdvanceSplitFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital, 0, AnalogPad.Digital);
+        weapons.LockedTarget = () => null;
+        for (int i = 0; i < 6 && weapons.Shots.Count == 0; i++)
+            scene.AdvanceSplitFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital,
+                WeaponInput.WeaponMask, AnalogPad.Digital);
+        var shot = Assert.Single(weapons.Shots);
+        Assert.Equal(5, shot.Definition.Action);
+        scene.AdvanceSplitFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital, 0, AnalogPad.Digital);
+        Assert.Contains(shot, weapons.Shots);
+        Assert.True(shot.Direction[1] < 0);
+        int[] retailLaunchBasis = { 65504, 0, 0, 0, 65504, 0, 0, 0, 65536 };
+        Assert.Equal(retailLaunchBasis, scene.ShotDrawBasis(shot));
+        scene.RenderSplit(flow.Camera, flow.SecondCamera);
+        var withShot = (byte[])scene.Rgb.Clone();
+        weapons.Shots.Remove(shot);
+        scene.RenderSplit(flow.Camera, flow.SecondCamera);
+        Assert.NotEqual(withShot, scene.Rgb);
+    }
+
+    /// <summary>
+    /// Unlike kind-0xF, action 4's kind-7 handler rebuilds the matrix from the live direction
+    /// each step (gHandleProjectileMsg.c:146-157). The fixture fires the shipped weapon 0x20.
+    /// FlightBasis itself has separate original-C vector coverage in ShotFlightBasisFixedPointTests;
+    /// this regression distinguishes the live direction from the previously captured launch direction.
+    /// </summary>
+    [ConftFact]
+    public void PlayerKind7_UsesLiveFlightBasisAfterItsArcChanges()
+    {
+        var (scene, receiver, shot) = Fire(0x20, specialSlot: true);
+        Assert.Equal(4, shot.Definition.Action);
+        int[] launch = ShotMotion.FlightBasis(shot.Direction);
         for (int i = 0; i < 6; i++)
             scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital);
         Assert.Contains(shot, scene.Weapons!.Shots);
-        Assert.NotEqual(launchDir, shot.Direction);
-        Assert.Null(scene.Weapons.ShotBasis(shot));
-        Assert.Equal(launchBasis, scene.ShotDrawBasis(shot));
-        Assert.NotEqual(ShotMotion.FlightBasis(shot.Direction), scene.ShotDrawBasis(shot));
+        var live = ShotMotion.FlightBasis(shot.Direction);
+        Assert.NotEqual(launch, live);
+        Assert.Equal(live, scene.ShotDrawBasis(shot));
 
         var (hit, _, _) = Meet(scene, receiver, shot);
-        var expectedCoord = CollisionCoord.FromModel(hit.Shot.Position.X, hit.Shot.Position.Y, hit.Shot.Position.Z,
-            shot.Model, basis: launchBasis);
-        Assert.Equal(Words(expectedCoord), Words(hit.Shot.QueryCoord));
         Assert.NotNull(hit.Shot.QueryCoord.PartPose);
-        Assert.Equal(launchBasis, hit.Shot.QueryCoord.PartPose!.Value.Matrix.W);
+        Assert.Equal(ShotMotion.FlightBasis(shot.Direction), hit.Shot.QueryCoord.PartPose!.Value.Matrix.W);
     }
 
     /// <summary>
