@@ -73,6 +73,13 @@ public sealed class Shot
     public ShotDefinition Definition { get; }
     public Model Model { get; }
 
+    /// <summary>
+    /// Entity-world counter at projectile creation. gSpawnQueuedEntity.c:57-59 appends each
+    /// numbered entity, so later runtime ids identify entries newer than this shot.
+    /// Null for viewer shots created without an entity world.
+    /// </summary>
+    internal int? LastOlderId { get; set; }
+
     /// <summary>Viewer cadence multiplier of the retail step; 1 is the plain reading of the mover.</summary>
     public double SpeedMultiplier { get; }
 

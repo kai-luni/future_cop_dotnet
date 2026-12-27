@@ -630,7 +630,7 @@ public sealed class BaseEntityShotQueryTests
             bool expected = EntityPairCollision.ReachesPartTest(target, retail)
                 && EntityPairCollision.PartHitMask(target, retail) != 0;
             if (expected) expectedHits++;
-            Assert.Equal(expected, receiver.Hits.Any(h => h.Shot.RecordId == (scene.Actor.Id | 0x8000)));
+            Assert.Equal(expected, receiver.Hits.Any(h => h.Shot.RecordId == (scene.Actor.Id | 0xC000)));
         }
         Assert.True(expectedHits > 0, "no target tested the shipped static-lob pose");
     }
@@ -817,7 +817,7 @@ public sealed class BaseEntityShotQueryTests
                 && EntityPairCollision.PartHitMask(target, identityLaunch) != 0;
             if (expected) expectedHits++;
             if (expected != ifIdentity) launchDiffs++;
-            Assert.Equal(expected, receiver.Hits.Any(h => h.Shot.RecordId == (scene.Actor.Id | 0x8000)));
+            Assert.Equal(expected, receiver.Hits.Any(h => h.Shot.RecordId == (scene.Actor.Id | 0xC000)));
         }
         Assert.True(expectedHits > 0, "no receiver tested the spinning static-lob pose");
         Assert.True(launchDiffs > 0, "receiver grid did not distinguish spinning pose from launch pose");

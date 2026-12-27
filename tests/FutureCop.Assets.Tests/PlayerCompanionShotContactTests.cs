@@ -472,6 +472,78 @@ public sealed class PlayerCompanionShotContactTests
 
     // ---- TODO 357: Player-weapon fire in 2P split-screen (companion-only, player-only, both) ---
 
+    private sealed class PlayerShotOrderReceiver : LiveEntity
+    {
+        private readonly int _recordId;
+        public PlayerShotOrderReceiver(int recordId) => _recordId = recordId;
+        public int GateCalls;
+        public readonly List<int> ContactHealth = new();
+        public override int RecordId => _recordId;
+        public override int DispatchType => 11;
+        public override (int X, int Z) GroundPosition => Coord is { } c ? (c.X, c.Z) : (0, 0);
+        public void Place(int x, int y, int z, int radius) =>
+            Coord = new CollisionCoord(x, y, z, radius, 0x2000, 0x2000);
+        public override int HandleMessage(int message, EntityWorld world, object? data)
+        {
+            if (message == 10 && data is ProjectileContact) { GateCalls++; return 1; }
+            if (message == 11 && data is ProjectileContact shot) ContactHealth.Add(shot.Health);
+            return 0;
+        }
+    }
+
+    /// <summary>
+    /// Same-cell LIFO: gSpawnQueuedEntity.c:57-59 appends the shot, then the cell builder prepends;
+    /// gProcessCellCollisionPairs.c:50-52 and gTestEntityPairCollision.c:99-100 call the newer first.
+    /// An owner-tag veto proves gate order; a permitted contact observes the shot's health at msg 11.
+    /// </summary>
+    [ConftTheory]
+    [InlineData(true, true, false, 1, -1)]
+    [InlineData(true, false, false, 1, 0x28)]
+    [InlineData(true, true, true, 0, 0)]
+    [InlineData(true, false, true, 1, 0)]
+    [InlineData(false, true, false, 1, -1)]
+    [InlineData(false, false, false, 1, 0x28)]
+    [InlineData(false, true, true, 0, 0)]
+    [InlineData(false, false, true, 1, 0)]
+    public void PlayerShotContact_OrdersGatesAndMessage11ByListAge(bool lob, bool receiverOlder, bool ownerVeto,
+        int expectedGateCalls, int expectedHealth)
+    {
+        var scene = CreateSoloConft();
+        var world = scene.Entities!;
+        var receiver = new PlayerShotOrderReceiver(ownerVeto ? scene.Actor.Id : 0x3FF0)
+        {
+            Flags = LiveEntity.AlwaysActiveFlag | LiveEntity.PairGateFlag
+        };
+        receiver.Place(0, 0, 0, 0);
+        if (receiverOlder) world.Spawn(receiver);
+
+        var walker = scene.Walker!;
+        var outpost = scene.Objectives!.Objectives.Single(o => o.Id == 113);
+        (walker.X, walker.Y, walker.Z, walker.Angle) = (outpost.X, outpost.Y, outpost.Z - 0xE000, 0x400);
+        (walker.AxisX, walker.AxisY, walker.AxisZ) = (0x10000, 0, 0);
+        scene.AdvanceWalker(1, 0, AnalogPad.Digital);
+        scene.Weapons!.LockedTarget = () => null;
+        scene.Weapons.Equip(lob ? new byte[] { 0x20, 1, 0 } : WeaponSlots.DefaultSlotIds);
+        uint fire = lob ? WeaponInput.PrimaryMask : WeaponInput.SecondaryMask;
+        for (int i = 0; i < 10 && scene.Weapons.Shots.Count == 0; i++)
+            scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, fire, AnalogPad.Digital);
+        var shot = scene.Weapons.Shots.First();
+        if (lob) Assert.Equal(4, shot.Definition.Action);
+        else Assert.Contains(shot.Definition.Action, new[] { 1, 2, 3, 0x12, 0x13, 0x15 });
+        Assert.Empty(receiver.ContactHealth);
+        receiver.GateCalls = 0; // Ignore the fire-frame gate on the distant receiver.
+        if (!receiverOlder) world.Spawn(receiver);
+        receiver.Place(shot.X, shot.Y, shot.Z, 0x3000);
+        scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital);
+
+        // Both centres must occupy the same 0x8000 cell; adjacent-cell order is a separate limit.
+        Assert.Equal((receiver.PairCoord!.Value.X >> 15, receiver.PairCoord.Value.Z >> 15),
+            (shot.X >> 15, shot.Z >> 15));
+        Assert.Equal(expectedGateCalls, receiver.GateCalls);
+        if (ownerVeto) Assert.Empty(receiver.ContactHealth);
+        else Assert.Equal(expectedHealth, Assert.Single(receiver.ContactHealth));
+    }
+
     [ConftFact]
     public void PlayerWeaponFire_CompanionOnly_PlayerOnly_AndBothHulls_FollowLifoOrderAndVetoSelf()
     {
@@ -554,13 +626,15 @@ public sealed class PlayerCompanionShotContactTests
             Assert.Equal(p1Start, p1.Health);
 
             var contact = Assert.Single(scene.Entities!.Units.OfType<ProjectileContact>());
-            Assert.Equal((p1.RecordId | 0x8000) & 0xFFFF, contact.RecordId);
+            // gWeaponFireDispatch.c:230-231 passes the type-0x12 companion to the direct spawner.
+            Assert.Contains(shot.Definition.Action, new[] { 1, 2, 3, 0x12, 0x13, 0x15 });
+            Assert.Equal((p1.RecordId | 0xC000) & 0xFFFF, contact.RecordId);
             Assert.Equal(p1.RecordId & 0x3FFF, contact.RecordId & 0x3FFF);
             Assert.Equal(-1, contact.Health);
 
             if (mode.Player && mode.Comp)
             {
-                // Player hull was hit BEFORE companion, and projectile msg 11 ran BEFORE target msg 11.
+                // Player hull was hit before companion, and its contact has retired the projectile.
                 Assert.Equal((short)(p2Start - damage), p2HealthWhenCompVisited);
                 Assert.Equal((short)-1, projectileHealthWhenCompVisited);
             }

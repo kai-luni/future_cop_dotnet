@@ -193,8 +193,12 @@ public sealed class PlayerCompanionCollisionTests
         uint playerFlags = player.Flags;
         uint companionFlags = companion.Flags;
         companion.HandleMessage(11, world, new Partner { Word1A = 3 });
+        Assert.Equal((997, 997), (player.Health, companion.Health));
 
         Assert.Equal(1, player.HandleMessage(4, world, null));
+        // gRetirePlayerUnit.c:110-112 copies the player's max to both health words.
+        Assert.Equal(1000, player.Health);
+        Assert.Equal(1000, companion.Health);
         Assert.Equal(playerFlags | LiveEntity.DamagedFlag | LiveEntity.RetireFlags | 0xA5u, player.Flags);
         Assert.Equal(playerId | PlayerUnit.DeadIdBit, player.RuntimeId);
         Assert.Equal(companionFlags | LiveEntity.DamagedFlag | 0xA5u, companion.Flags);

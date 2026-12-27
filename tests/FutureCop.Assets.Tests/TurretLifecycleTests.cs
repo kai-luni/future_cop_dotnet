@@ -264,7 +264,8 @@ public sealed class TurretLifecycleTests
         var damage = calls.Where(c => c.Script == 1585).ToList();
         Assert.Equal(21, damage.Count);
         Assert.Equal(Enumerable.Repeat(0, 20), damage.Take(20).Select(c => c.Arg1));
-        Assert.Equal(((LiveEntity)turret, 1585, 1, unchecked((int)((uint)scene.Actor.Id & 0x7FFF))), damage[^1]); // :96-98
+        // gWeaponFireDispatch.c:230-231 / gSpawnDirectShot.c:73-74: +0x4000 identifies the companion.
+        Assert.Equal(((LiveEntity)turret, 1585, 1, unchecked((int)(((uint)scene.Actor.Id | 0x4000) & 0x7FFF))), damage[^1]); // :96-98
         Assert.DoesNotContain(calls, c => c.Arg2 == -1 && c.Script is 1585 or 1578);
 
         // The deferred message 4 retires the gun: exactly one retire script, credited once.
@@ -405,7 +406,7 @@ public sealed class TurretLifecycleTests
         var world = scene.Entities!;
         var sky = scene.SkyCaptain!;
         int skyRecordId = sky.Record!.Id;
-        int playerRecordId = unchecked((int)((uint)scene.Actor.Id & 0x7FFF));
+        int playerRecordId = unchecked((int)(((uint)scene.Actor.Id | 0x4000) & 0x7FFF));
         var lobDef = Assert.Single(sky.AttackEnv.Table!.Entries, d => d.Key == 9);
         Assert.Equal(4, lobDef.Type);
         Assert.Equal(200, lobDef.W0C);
