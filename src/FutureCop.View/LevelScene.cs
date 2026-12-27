@@ -1162,8 +1162,10 @@ public sealed partial class LevelScene
             .ToDictionary(r => r.HeaderOffset);
         // Script event ring gates (D_800A0BC0 producers, gAppendScriptEvent.c:52-53): the live
         // screen state word D_8009FA00 (5 while loading, 4 in the running loop) and the voice
-        // volume D_8009F338, which sound init sets to 0x40 (gInitSoundState.c:50) and only the
-        // options screen or saved settings rewrite (the port has neither).
+        // volume word D_8009F338 this module loaded with (see ScriptVoiceVolume). Retail keeps one
+        // global across the front-end -> module transition and gGetVoiceVolume (func_800452C8)
+        // reads it live at every producer call, so the probe reads the carried word, not the boot
+        // constant.
         vmState.EventRing = new ScriptEventRing(
             () => unchecked((uint)ObjectRegistry.ScreenState),
             () => ScriptVoiceVolume);
@@ -2301,9 +2303,16 @@ public sealed partial class LevelScene
     }
 
     /// <summary>
-    /// Voice volume word D_8009F338 (gVoiceVolumeBase): 0x40 from sound init (gInitSoundState.c:50).
+    /// Voice volume word D_8009F338 (gVoiceVolumeBase) this module loaded with: 0x40 from sound
+    /// init (gInitSoundState.c:50) unless the front-end options screen rewrote it before the load
+    /// (gHandleMusicPreviewMenu.c:92-116; MenuFlow passes its accepted VolumeWord(3) at creation,
+    /// while the front-end mixer is still attached, and a mixer-free host passes the word of its
+    /// own option storage). Retail keeps one global across the front-end -> module transition and
+    /// gGetVoiceVolume.c:26-29 reads it live at every gAppendScriptEvent/gQueueScriptEvent call,
+    /// so the ring probe reads this word rather than a constant: a muted word keeps a script voice
+    /// event out of the request queue instead of only silencing its samples.
     /// </summary>
-    private const int ScriptVoiceVolume = 0x40;
+    public int ScriptVoiceVolume { get; }
 
     /// <summary>
     /// Sink for the stream start of one serviced script event ring entry (RPNS ops 12/13, the value
@@ -5026,8 +5035,9 @@ public sealed partial class LevelScene
     /// <summary>Model of the loaded mission by record id (CONFT.MIS model table).</summary>
     internal Model? ModelById(int id) => _modelsById.TryGetValue(id, out var model) ? model : null;
 
-    public LevelScene(string misPath)
+    public LevelScene(string misPath, int scriptVoiceVolume = 0x40)
     {
+        ScriptVoiceVolume = scriptVoiceVolume;
         MissionPath = misPath;
         _file = new MisFile(misPath);
         foreach (var model in _file.Models)
