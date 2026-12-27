@@ -650,10 +650,15 @@ public sealed class ProjectileContact : LiveEntity
     /// <param name="flightAxis">The normalized 16.16 flight direction (obj+0x78/+0x7C/+0x80) the shot
     /// flies along; gInitKind15Projectile.c:147-152 stores it to unk78. The retire record lends these
     /// words (8002A810.c:118-124). Null leaves them zero.</param>
+    /// <param name="fromCompanion">
+    /// True when the firing entity is a type-0x12 companion (<c>gWeaponFireDispatch.c:231</c> passes
+    /// <c>owner-&gt;unkDC</c>): <c>gSpawnDirectShot.c:73-74</c> sets bit <c>0x4000</c> alongside
+    /// <c>0x8000</c> on <c>+0x14</c> (<c>&amp; 0x3FFF</c> still equals the owner tag).
+    /// </param>
     public ProjectileContact(int shooterRecordId, short damage, byte slotIndex, int x, int z,
-        int y = 0, ProjectileBlast blast = default, int[]? flightAxis = null)
+        int y = 0, ProjectileBlast blast = default, int[]? flightAxis = null, bool fromCompanion = false)
     {
-        _recordId = (shooterRecordId | 0x8000) & 0xFFFF;
+        _recordId = (shooterRecordId | 0x8000 | (fromCompanion ? 0x4000 : 0)) & 0xFFFF;
         Word1A = damage;
         SlotIndex = slotIndex;
         Health = MaxHealth = SpawnHealth;
