@@ -960,7 +960,8 @@ public sealed class ProfileLoadFlowTests
             var mixer = new SoundMixer(SoundBank.FromMisFile(fePath), MenuMusic.SampleRate);
             flow.FrontEndMixer = mixer;
             Assert.Equal(0, mixer.VagmVolumeSetting);
-            Assert.False(mixer.IsVagmAudioStreamActive);
+            // gIsVagmAudioStreamActive (func_8002A58C) is D_8009F6DC != 0; the base SoundMixer exposes
+            // that word as VagmCallGate, so the next assertion is the same check.
             Assert.Equal(0, mixer.VagmCallGate);
             Assert.False(flow.AudioPlaybackEnabled);
         }
