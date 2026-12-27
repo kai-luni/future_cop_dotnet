@@ -23,11 +23,13 @@ internal static class X11PanelLayout
         yield return "python3 scripts/fc_extract.py \"<disc>.bin\" build/disc/files";
     }
 
-    /// <summary>The panel raster below the X11 strings: backdrop, then the retail-positioned text.</summary>
+    /// <summary>The panel raster below the X11 strings: backdrop, quads, then the text of ordering link 0.</summary>
     public static void RenderFrame(byte[] rgb, FrontEndBackdrop? backdrop, MenuPanel? panel)
     {
         FrontEndBackdrop.RenderMenuFrame(rgb, backdrop);
-        if (panel != null) TextGlyphRaster.Draw(rgb, panel.TextSprites);
+        if (panel == null) return;
+        FrontEndQuadRaster.Draw(rgb, panel.Quads);
+        TextGlyphRaster.Draw(rgb, panel.TextSprites);
     }
 
     private const string Marker = "> ";

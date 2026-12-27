@@ -59,12 +59,27 @@ public sealed class PlayerCompanionEntity : LiveEntity
     /// <summary>obj+0x84: the player's speed (gSlewEntityAim.c:117).</summary>
     public override int Word84 => Owner.Word84;
 
-    /// <summary>gRetirePlayerUnit.c:103, :107. Flag 4 of 0xA5 takes it out of the sweep with the player.</summary>
-    internal void RetireWithOwner()
-    {
-        RuntimeId |= DeadIdBit;
-        Flags |= PlayerUnit.DeadFlags;
-    }
+    /// <summary>
+    /// True once a non-session retirement (<c>gGameSession-&gt;active != 1</c>) replaced the companion's
+    /// handler with <c>gDispatchRetiredPlayerChildMessage</c> (func_800578E4, gRetirePlayerUnit.c:137).
+    /// </summary>
+    public bool RetiredHandlerActive { get; private set; }
+
+    /// <summary>
+    /// True once <c>gSweepRetiredEntities</c> unlinked a retired (<c>RuntimeId == 0</c>) companion
+    /// from <c>D_8009FA40</c> at frame end (gSweepRetiredEntities.c:50). Until swept, retail's
+    /// <c>gSendMessageByTag</c> still visits the companion in list order without filtering on id.
+    /// </summary>
+    public bool SweptFromList { get; set; }
+
+    /// <summary>gRetirePlayerUnit.c:103: sets bit 0x800000 on +0x08 id.</summary>
+    internal void MarkRetiredIdBit() => RuntimeId |= DeadIdBit;
+
+    /// <summary>gRetirePlayerUnit.c:107: flag 4 of 0xA5 takes it out of the sweep with the player.</summary>
+    internal void ApplySessionDeadFlags() => Flags |= PlayerUnit.DeadFlags;
+
+    /// <summary>gRetirePlayerUnit.c:137: installs gDispatchRetiredPlayerChildMessage.</summary>
+    internal void InstallRetiredHandler() => RetiredHandlerActive = true;
 
     /// <summary>gUpdatePlayerEntity.c:233, then gRespawnPlayerEntity.c:132 and :163.</summary>
     internal void RespawnWithOwner()
@@ -72,6 +87,7 @@ public sealed class PlayerCompanionEntity : LiveEntity
         Flags &= ~PlayerUnit.DeadFlags;                                           // -0xA6 is ~0xA5
         RuntimeId &= ~DeadIdBit;
         Flags &= 0xFCFFFFFFu;
+        RetiredHandlerActive = false;
     }
 
     /// <summary>
@@ -82,6 +98,9 @@ public sealed class PlayerCompanionEntity : LiveEntity
     /// </summary>
     public override int HandleMessage(int message, EntityWorld world, object? data)
     {
+        // gDispatchRetiredPlayerChildMessage (func_800578E4, gRetirePlayerUnit.c:137): forwards
+        // only message 5 to gEntityBaseHandler(5) (which returns 0) and returns 0 otherwise.
+        if (RetiredHandlerActive) return 0;
         switch (message)
         {
             case 1: return 0xB8;

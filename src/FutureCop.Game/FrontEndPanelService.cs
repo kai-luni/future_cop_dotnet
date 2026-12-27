@@ -76,13 +76,15 @@ public sealed class FrontEndPanelService
     {
         foreach (uint panel in new[] { PrecinctAssaultMenus.MainMenu, PrecinctAssaultMenus.PlayerSetup,
             PrecinctAssaultMenus.PlayerSetup2P, PrecinctAssaultMenus.Hub1P, PrecinctAssaultMenus.Hub2PSplit,
-            PrecinctAssaultMenus.SetupNoSplit, PrecinctAssaultMenus.LevelSelect, PrecinctAssaultMenus.Loadout1P })
+            PrecinctAssaultMenus.SetupNoSplit, PrecinctAssaultMenus.LevelSelect, PrecinctAssaultMenus.Loadout1P,
+            PrecinctAssaultMenus.ControllerSetup })
             _frontEnd.SetMenuByte(panel + 8, 1);
+        _frontEnd.SetMenuByte(PrecinctAssaultMenus.PlayerSetup + 5, 1);  // gSetupFrontEndMenus.c:167
         _frontEnd.SetMenuByte(PrecinctAssaultMenus.Loadout2P + 8, 2);   // gSetupFrontEndMenus.c:228
         _frontEnd.SetMenuByte(PrecinctAssaultMenus.AudioOptions + 8, 2);// gSetupFrontEndMenus.c:216
         foreach (uint panel in new[] { PrecinctAssaultMenus.MainMenu, PrecinctAssaultMenus.PlayerSetup,
             PrecinctAssaultMenus.Hub1P, PrecinctAssaultMenus.Hub2PSplit, PrecinctAssaultMenus.SetupNoSplit,
-            PrecinctAssaultMenus.AudioOptions, PrecinctAssaultMenus.LevelSelect })
+            PrecinctAssaultMenus.AudioOptions, PrecinctAssaultMenus.ControllerSetup, PrecinctAssaultMenus.LevelSelect })
             _frontEnd.SetMenuByte(panel + 3, 1);
         _frontEnd.SetMenuByte(PrecinctAssaultMenus.PlayerSetup2P + 3, 3); // gSetupFrontEndMenus.c:173
         _frontEnd.SetMenuByte(PrecinctAssaultMenus.Loadout1P + 3, 2);      // gSetupFrontEndMenus.c:220

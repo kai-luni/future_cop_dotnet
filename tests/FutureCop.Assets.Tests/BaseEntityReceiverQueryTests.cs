@@ -85,10 +85,21 @@ public sealed class BaseEntityReceiverQueryTests
                 if (entity is PlayerUnit or SkyCaptainTarget)
                 {
                     // Op 47 reaches them by tag although the port lists them outside the entity world.
+                    // For a player tag, gSpawnCompanionEntity.c:95 copies the tag to the companion and
+                    // gSpawnQueuedEntity.c:54-59 appends the companion before the player in D_8009FA40,
+                    // so gSendMessageByTag.c:44-46 answers from the companion first.
                     var ask = scene.PurchasePads!.VmState.OnQueryMessageByTag!;
                     Assert.DoesNotContain(world.Units, u => (u.RecordId & 0xFFFF) == entity.RecordId);
+                    var expectedReceiver = entity is PlayerUnit playerUnit
+                        ? Assert.IsType<PlayerCompanionEntity>(playerUnit.ChildDC)
+                        : entity;
                     Assert.All(new[] { 0, 1, 2, 3, 4, 7, 8 }, s =>
-                        Assert.Equal(entity.HandleMessage(FieldQueryMessage, world, s), ask(entity.RecordId, s)));
+                        Assert.Equal(expectedReceiver.HandleMessage(FieldQueryMessage, world, s), ask(entity.RecordId, s)));
+                    if (entity is PlayerUnit p)
+                    {
+                        // Confirm the companion's elevated model-point-0 Y word differs from the player's own Y.
+                        Assert.NotEqual(p.HandleMessage(FieldQueryMessage, world, 2), ask(entity.RecordId, 2));
+                    }
                     Assert.NotEqual(0, ask(entity.RecordId, 0));
                     Assert.Equal(0, ask(0xBEEF, 0));
                 }

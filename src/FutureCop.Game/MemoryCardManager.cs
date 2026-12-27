@@ -45,6 +45,7 @@ public sealed class MemoryCardManager : IProfileCardQueue
     private static readonly byte[] EmptyLabel = { 0x45, 0x6D, 0x70, 0x74, 0x79, 0 };   // D_8009F260 "Empty"
 
     private readonly IMemoryCardBios _bios;
+    private readonly Action? _savedVSyncCallback; // +0x8CC: savedCallback installed by gAcquireMcCallback (func_80020530)
     private readonly byte[] _sectorBuffer = new byte[SectorBytes];    // +0x914
     private readonly byte[] _systemArea = new byte[0x1200];           // +0x9B0: header, 15 directory frames, 20 replacement frames
     private int _callbackLocks;    // +0x8C4
@@ -64,10 +65,14 @@ public sealed class MemoryCardManager : IProfileCardQueue
     private int _fileSlot;         // +0x1BB4
 
     /// <param name="channel">gInitMcState (func_80020618) argument; retail opens channel 0, slot 1.</param>
-    public MemoryCardManager(IMemoryCardBios bios, int channel = 0)
+    /// <param name="savedVSyncCallback">Previous VSync slot-4 callback (<c>D_8009DD30[4]</c>, retail
+    /// <c>gFrameCallback</c> <c>func_8001EFF8</c>) captured into +0x8CC by <c>gAcquireMcCallback</c>
+    /// (<c>func_80020530</c>) and chained at the end of <c>gMcWatchdogTick</c> (<c>func_80020024</c>).</param>
+    public MemoryCardManager(IMemoryCardBios bios, int channel = 0, Action? savedVSyncCallback = null)
     {
         _bios = bios ?? throw new ArgumentNullException(nameof(bios));
         _channel = channel << 4;
+        _savedVSyncCallback = savedVSyncCallback;
     }
 
     /// <summary>func_800207B4 gReadCardOperationResult, +0x900: the channel (0) when a card is ready,
@@ -117,8 +122,11 @@ public sealed class MemoryCardManager : IProfileCardQueue
     /// One vblank: the BIOS events of an operation that finished, then the watchdog callback. The BIOS
     /// raises the SwCARD event of an operation from inside its HwCARD completion, so it arrives first;
     /// <see cref="OnTransferDone"/> relies on that order. Handlers follow gAcquireMcEvents.c:71-78.
+    /// When <paramref name="invokeSavedVSyncCallback"/> is true (default), <c>gMcWatchdogTick</c>
+    /// (<c>func_80020024</c>) chains to <c>savedCallback</c> (+0x8CC = <c>gFrameCallback</c>); callers
+    /// that already ran <c>gFrameCallback</c> earlier in the same vblank pass <c>false</c>.
     /// </summary>
-    public void VBlank()
+    public void VBlank(bool invokeSavedVSyncCallback = true)
     {
         var (software, hardware) = _bios.CompleteOperation();
         if (_eventLocks > 0)
@@ -138,7 +146,7 @@ public sealed class MemoryCardManager : IProfileCardQueue
                 case 0x2000: OnTransferAborted(); break;
             }
         }
-        if (_callbackLocks > 0) OnWatchdog();
+        if (_callbackLocks > 0) OnWatchdog(invokeSavedVSyncCallback);
     }
 
     /// <summary>func_8001F180 gIsMcManagerBusy.</summary>
@@ -435,13 +443,17 @@ public sealed class MemoryCardManager : IProfileCardQueue
         Fail();
     }
 
-    // func_80020024 gMcWatchdogTick.
-    private void OnWatchdog()
+    // func_80020024 gMcWatchdogTick (gMcWatchdogTick.c:48-61, asm/us/main.s:19363-19400):
+    // increments +0x1BB0 against 0x3D, resets on timeout, then unconditionally chains to savedCallback (+0x8CC).
+    private void OnWatchdog(bool invokeSavedVSyncCallback)
     {
-        if (_watchdog++ < 0x3D) return;
-        _watchdog = 0;
-        OperationResult = -3;
-        PendingFlag = 1;
-        Fail();
+        if (_watchdog++ >= 0x3D)
+        {
+            _watchdog = 0;
+            OperationResult = -3;
+            PendingFlag = 1;
+            Fail();
+        }
+        if (invokeSavedVSyncCallback) _savedVSyncCallback?.Invoke();
     }
 }

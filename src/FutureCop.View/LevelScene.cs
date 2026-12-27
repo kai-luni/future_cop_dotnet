@@ -243,9 +243,16 @@ public sealed partial class LevelScene
         set
         {
             _sfxMixer = value;
+            if (value is not null) AudioWords?.ApplyTo(value);
             WirePortraitAudio();
         }
     }
+
+    /// <summary>
+    /// The global sound option words at this module's load. MenuFlow sets them from the front end;
+    /// assigning <see cref="SfxMixer"/> writes them into that mixer. Null leaves the mixer's own boot words.
+    /// </summary>
+    public AudioSettingWords? AudioWords { get; set; }
 
     private SoundMixer? _sfxMixer;
 
@@ -1158,8 +1165,10 @@ public sealed partial class LevelScene
             .ToDictionary(r => r.HeaderOffset);
         // Script event ring gates (D_800A0BC0 producers, gAppendScriptEvent.c:52-53): the live
         // screen state word D_8009FA00 (5 while loading, 4 in the running loop) and the voice
-        // volume D_8009F338, which sound init sets to 0x40 (gInitSoundState.c:50) and only the
-        // options screen or saved settings rewrite (the port has neither).
+        // volume word D_8009F338 this module loaded with (see ScriptVoiceVolume). Retail keeps one
+        // global across the front-end -> module transition and gGetVoiceVolume (func_800452C8)
+        // reads it live at every producer call, so the probe reads the carried word, not the boot
+        // constant.
         vmState.EventRing = new ScriptEventRing(
             () => unchecked((uint)ObjectRegistry.ScreenState),
             () => ScriptVoiceVolume);
@@ -1485,9 +1494,11 @@ public sealed partial class LevelScene
 
     /// <summary>
     /// gSendMessageByTag (func_8004DE80) over the scene's whole D_8009FA40. The port keeps the player
-    /// entities and the drone outside <see cref="EntityWorld.Units"/>, so they are asked when no unit
-    /// carries the tag; no shipped mission gives one of them a unit's id, so the list position does
-    /// not matter. Registry objects (elevators, movers, placed props) are not message-12 receivers.
+    /// entities, their companions and the drone outside <see cref="EntityWorld.Units"/>; because
+    /// gSpawnCompanionEntity.c:95 copies the player's tag and gSpawnQueuedEntity.c:54-59 appends the
+    /// companion before its player, each live (unswept) companion answers ahead of its player.
+    /// gSendMessageByTag.c:44-49 does not filter on id &lt;= 0 until gSweepRetiredEntities.c:50 unlinks
+    /// a RuntimeId == 0 entry at frame end. Registry objects are not message-12 receivers.
     /// </summary>
     private int QueryMessageByTag(int tag, int arg)
     {
@@ -1495,7 +1506,14 @@ public sealed partial class LevelScene
         foreach (var unit in world.Units)
             if ((unit.RecordId & 0xFFFF) == tag) return world.SendMessageByTag(tag, arg);
         foreach (var player in _playerEntitySlots)
-            if (player is not null && (player.RecordId & 0xFFFF) == tag) return player.HandleMessage(12, world, arg);
+        {
+            if (player is null) continue;
+            if (player.ChildDC is PlayerCompanionEntity { SweptFromList: false } companion
+                && (companion.RecordId & 0xFFFF) == tag)
+                return companion.HandleMessage(12, world, arg);
+            if ((player.RecordId & 0xFFFF) == tag)
+                return player.HandleMessage(12, world, arg);
+        }
         return _skyCaptain?.Target is { } drone && (drone.RecordId & 0xFFFF) == tag
             ? drone.HandleMessage(12, world, arg) : 0;
     }
@@ -2295,9 +2313,16 @@ public sealed partial class LevelScene
     }
 
     /// <summary>
-    /// Voice volume word D_8009F338 (gVoiceVolumeBase): 0x40 from sound init (gInitSoundState.c:50).
+    /// Voice volume word D_8009F338 (gVoiceVolumeBase) this module loaded with: 0x40 from sound
+    /// init (gInitSoundState.c:50) unless the front-end options screen rewrote it before the load
+    /// (gHandleMusicPreviewMenu.c:92-116; MenuFlow passes its accepted VolumeWord(3) at creation,
+    /// while the front-end mixer is still attached, and a mixer-free host passes the word of its
+    /// own option storage). Retail keeps one global across the front-end -> module transition and
+    /// gGetVoiceVolume.c:26-29 reads it live at every gAppendScriptEvent/gQueueScriptEvent call,
+    /// so the ring probe reads this word rather than a constant: a muted word keeps a script voice
+    /// event out of the request queue instead of only silencing its samples.
     /// </summary>
-    private const int ScriptVoiceVolume = 0x40;
+    public int ScriptVoiceVolume { get; }
 
     /// <summary>
     /// Sink for the stream start of one serviced script event ring entry (RPNS ops 12/13, the value
@@ -2636,19 +2661,26 @@ public sealed partial class LevelScene
     internal Action<FramePhase>? FramePhaseTrace { get; set; }
 
     /// <summary>
-    /// gProcessDeferredEntityUpdates (:182, 8004CE04.c:49-66). D_800A8F90 also holds the players (flag 8,
-    /// gInitPlayerUnit.c:207) and the registry objects, which the port keeps outside
-    /// <see cref="EntityWorld.Active"/>: a contact can take the health of either below 0. For a player
-    /// only the deaths of the pair sweep arrive here; enemy fire sends its own message 4
-    /// (<see cref="LevelEnemyFire"/>).
+    /// gProcessDeferredEntityUpdates (:182, 8004CE04.c:49-66). D_800A8F90 holds the players and their
+    /// companions (flag 8, gInitPlayerUnit.c:207-208) ahead of runtime-spawned projectiles, and the
+    /// registry objects outside <see cref="EntityWorld.Active"/>. Retiring lethal players from the
+    /// scene's contact passes (enemy fire, player weapons, and pair sweep) before
+    /// <see cref="EntityWorld.ProcessDeferredUpdates"/> ensures gRetirePlayerUnit.c:118's
+    /// <c>gFindUnitById(SourceUnitWord &amp; 0x3FFFFFFF)</c> still resolves the lethal
+    /// <see cref="ProjectileContact"/> before that projectile's own message 4 clears its runtime id.
     /// </summary>
     private void RunDeferredUpdates()
     {
         if (_entities is not { } world) return;
+        foreach (var player in _deferredPlayerDeaths)
+        {
+            if (player.ChildDC is PlayerCompanionEntity { RuntimeId: > 0, Health: < 0 } companion)
+                companion.HandleMessage(4, world, null);
+            if (player.RuntimeId > 0 && player.Health < 0)
+                player.HandleMessage(4, world, null);
+        }
+        _deferredPlayerDeaths.Clear();
         world.ProcessDeferredUpdates();
-        foreach (var player in _contactDeaths)
-            if (player is { Health: < 0, Dead: false }) player.HandleMessage(4, world, null);
-        _contactDeaths.Clear();
         foreach (var proxy in _collisionProxies.Values)
         {
             if (proxy.IsRetired || proxy.Health >= 0 && (proxy.Flags & LiveEntity.QuartileFlag) == 0) continue;
@@ -2660,18 +2692,28 @@ public sealed partial class LevelScene
         }
     }
 
-    private readonly List<PlayerUnit> _contactDeaths = new();
+    private readonly List<PlayerUnit> _deferredPlayerDeaths = new();
+
+    private (bool FirstAlive, bool SecondAlive) SnapshotPlayerHealthNonNegative() =>
+        (_playerUnit is { Health: >= 0 }, _secondPlayerUnit is { Health: >= 0 });
+
+    private void QueueLethalPlayerTransitions((bool FirstAlive, bool SecondAlive) before)
+    {
+        if (before.FirstAlive && _playerUnit is { Health: < 0 } p1 && !_deferredPlayerDeaths.Contains(p1))
+            _deferredPlayerDeaths.Add(p1);
+        if (before.SecondAlive && _secondPlayerUnit is { Health: < 0 } p2 && !_deferredPlayerDeaths.Contains(p2))
+            _deferredPlayerDeaths.Add(p2);
+    }
 
     /// <summary>
-    /// func_80026D5C (:192) with the players it takes below 0 noted for the next frame's
+    /// func_80026D5C (:192) with any players taken below 0 queued for the next frame's
     /// <see cref="RunDeferredUpdates"/>.
     /// </summary>
     private void RunPairSweep()
     {
-        bool first = _playerUnit is { Health: >= 0 }, second = _secondPlayerUnit is { Health: >= 0 };
+        var before = SnapshotPlayerHealthNonNegative();
         UpdatePlayerCollisionCandidates();
-        if (first && _playerUnit is { Health: < 0 } p1) _contactDeaths.Add(p1);
-        if (second && _secondPlayerUnit is { Health: < 0 } p2) _contactDeaths.Add(p2);
+        QueueLethalPlayerTransitions(before);
     }
 
     /// <summary>func_80026D1C (:209): message 13 to the entities the pair sweep gave a closest partner.</summary>
@@ -2698,6 +2740,18 @@ public sealed partial class LevelScene
             ((IRegisteredMapObject)source).OnMessage(5, 0, 0);
             _collisionProxies.Remove(source);
             freed++;
+        }
+        if (_entities is { } world)
+        {
+            foreach (var player in _playerEntitySlots)
+            {
+                if (player?.ChildDC is PlayerCompanionEntity { RuntimeId: 0, SweptFromList: false } companion)
+                {
+                    companion.HandleMessage(5, world, null);
+                    companion.SweptFromList = true;
+                    freed++;
+                }
+            }
         }
         return freed + (_entities?.SweepRetired() ?? 0);
     }
@@ -3712,9 +3766,12 @@ public sealed partial class LevelScene
             // func_8005A190: the gauge fill machine's edges play gPlayGaugeEdgeSound (func_8005A154).
             Gauge = OnPlayerGauge,
             // gRetirePlayerUnit:100 sound 0x41; retail gates it on gGameSession->active == 1
-            // (D_8009FA94+0x5C, the Csac spawner's SessionActive in Precinct Assault) and passes the
-            // retiring entity o as the effect's owner (func_80046C84).
-            Sound = (unit, id) => { if (_csacSpawner is { SessionActive: 1 }) PlayPlayerOneShot(id, unit); },
+            // (D_8009FA94+0x5C, RpnsVmState.SessionGameMode) and passes the retiring entity o as owner.
+            Sound = (unit, id) => { if (IsSessionActive()) PlayPlayerOneShot(id, unit); },
+            SessionActive = IsSessionActive,
+            SinglePlayerOpponent = () => _skyCaptain?.Target,
+            FrameTime = () => PurchaseFrameTime,
+            KillCredit = OnPlayerKillCredit,
             Respawned = unit =>
             {
                 // gRespawnPlayerEntity:169-171 refills the three weapon slots before the animation reset.
@@ -3774,7 +3831,11 @@ public sealed partial class LevelScene
             Gauge = OnPlayerGauge,
             // gRetirePlayerUnit:100 sound 0x41, gated on gGameSession->active == 1 like P1's and
             // carrying P2's own entity as the effect owner.
-            Sound = (unit, id) => { if (_csacSpawner is { SessionActive: 1 }) PlayPlayerOneShot(id, unit); },
+            Sound = (unit, id) => { if (IsSessionActive()) PlayPlayerOneShot(id, unit); },
+            SessionActive = IsSessionActive,
+            SinglePlayerOpponent = () => _skyCaptain?.Target,
+            FrameTime = () => PurchaseFrameTime,
+            KillCredit = OnPlayerKillCredit,
             // gRespawnPlayerEntity:176 gResetCompoundEntityAnimation on P2's own body.
             Respawned = unit => ResetWalkerForRespawn(body, actor, unit),
             // func_80058378:99-109: the same D_8009FA58 slots and session words as P1's unit, so a
@@ -3947,6 +4008,28 @@ public sealed partial class LevelScene
     }
 
     /// <summary>
+    /// gGameSession-&gt;active == 1 (D_8009FA94 + 0x5C == 1, <see cref="RpnsVmState.SessionGameMode"/>).
+    /// Matches <see cref="WritePlayerStatBlock"/> and <see cref="AdvanceGameplayScreenCountdown"/>:
+    /// true in Precinct Assault sessions whose VM session word is 1, false in Crime War (word 0) and
+    /// non-session scenes without a VM bank.
+    /// </summary>
+    private bool IsSessionActive() =>
+        _purchasePads is { } pads && pads.VmState.GameSession[RpnsVmState.SessionGameMode] == 1;
+
+    /// <summary>
+    /// gRetirePlayerUnit.c:120-122 (solo) and :124-129 (2P): in solo, increments
+    /// <c>D_8009F9EC-&gt;unk134 + 0x3C</c> (<see cref="_resultsDefaults"/>[10], read by
+    /// gGetPlayerResultsStat.c:66 for the no-player results column). The sibling store
+    /// <c>unk134 + 0x18 = 0</c> has no reader in the port and stays unconsumed. In 2P,
+    /// <see cref="PlayerUnit"/> already incremented <c>credited.MotionBody.Stats[10]</c> (<c>info + 0x14</c>).
+    /// </summary>
+    private void OnPlayerKillCredit(PlayerUnit victim, LiveEntity killer, LiveEntity credited)
+    {
+        if (ReferenceEquals(credited, _skyCaptain?.Target))
+            _resultsDefaults[10] = unchecked((ushort)(_resultsDefaults[10] + 1));
+    }
+
+    /// <summary>
     /// gSignalFirstTeamRetirement (func_80025CFC.c:40-46), called from the non-session retire path of
     /// gRetirePlayerUnit.c:134-135 (gGameSession->active != 1 and gScreenState != 5). The team is the
     /// signed slot byte at info+0xC1; the first retirement of a team raises gTeamFlag[slot] and, unless
@@ -3955,7 +4038,7 @@ public sealed partial class LevelScene
     /// </summary>
     private void OnFirstTeamRetirement(PlayerUnit unit)
     {
-        if (_csacSpawner is { SessionActive: 1 }) return;                                 // :113: the session path has no horn
+        if (IsSessionActive()) return;                                                    // :104: the session path has no horn
         if (ObjectRegistry.ScreenState == MapObjectRegistry.ScreenStateLoading) return;   // :134
         int slot = (sbyte)unit.SlotC1;
         if ((uint)slot >= (uint)_teamRetired.Length) return;                              // a negative slot is not modelled
@@ -4296,7 +4379,13 @@ public sealed partial class LevelScene
                 }
                 _enemyFire.Sync(_csacSpawner?.SpawnedUnits ?? Array.Empty<SpawnedCsacUnit>(),
                     _walker.X, _walker.Y, _walker.Z, _playerTeam);
-                _enemyFire.Tick(ticks, playerUnit, fireTarget, _entities);
+                IReadOnlyList<(PlayerUnit Player, CollisionCoord Coord)>? additionalPlayers = null;
+                if (secondFlags.HasValue && _secondPlayerUnit is { } secondTarget && _secondPlayer is { } fireSecondBody)
+                    additionalPlayers = new[] { (secondTarget, PlayerPairCoord(secondTarget.RecordId,
+                        fireSecondBody.X, fireSecondBody.Y, fireSecondBody.Z)) };
+                var beforeFire = SnapshotPlayerHealthNonNegative();
+                _enemyFire.Tick(ticks, playerUnit, fireTarget, _entities, additionalPlayers);
+                QueueLethalPlayerTransitions(beforeFire);
                 fireTicks = ticks;
             }
             _weapons?.AdvanceShots(frames);
@@ -4617,9 +4706,12 @@ public sealed partial class LevelScene
     {
         // Both players' projectiles are entries of the one list D_800A8F90 retail walks, player 1's
         // blocks first because they were spawned earlier in the frame (gRunEntityWorldTick steps
-        // D_8009FA58 in list order).
+        // D_8009FA58 in list order). Any rival taken below 0 is queued for the next frame's
+        // RunDeferredUpdates (gProcessDeferredEntityUpdates.c:54-60).
+        var before = SnapshotPlayerHealthNonNegative();
         DeliverShotContacts(world, _weapons, _walkerWorld?.Players >= 2 ? _secondPlayerUnit : null);
         DeliverShotContacts(world, _secondWeapons, _walkerWorld?.Players >= 2 ? _playerUnit : null);
+        QueueLethalPlayerTransitions(before);
     }
 
     private readonly List<Kind59GlowActor> _glowActors = new();
@@ -4715,10 +4807,21 @@ public sealed partial class LevelScene
     private void DeliverShotContacts(EntityWorld world, LevelWeapons? weapons, PlayerUnit? rival)
     {
         if (weapons is not { Shots.Count: > 0 }) return;
-        // Players join the dual-view grid (gBuildDualViewObjectListsAndGrid.c:257-282).
-        // Direct-shot message 10 rejects the owner, gHandleDirectShotProjectile.c:127-143.
-        var extraTargets = rival is null ? weapons.ExtraHitTargets
-            : weapons.ExtraHitTargets.Concat(new LiveEntity[] { rival }).ToList();
+        // Players and their companions join the cell grid (gBuildSingleViewObjectGrid.c:150-160,
+        // gBuildDualViewObjectListsAndGrid.c:257-290) via LIFO head-prepend from D_800A8F90. Since
+        // gSpawnQueuedEntity.c:54-59 appends each companion before its player, the LIFO bucket visits
+        // players in reverse slot order and each player BEFORE its companion. The shooter's own player
+        // and companion are offered too and vetoed by the projectile's 14-bit owner-id check
+        // (gHandleDirectShotProjectile.c:142) inside DeliverShotContact.
+        var extraTargets = weapons.ExtraHitTargets.ToList();
+        for (int slot = _playerEntitySlots.Length - 1; slot >= 0; slot--)
+        {
+            var player = _playerEntitySlots[slot];
+            if (player is null) continue;
+            extraTargets.Add(player);
+            if (player.ChildDC is PlayerCompanionEntity companion)
+                extraTargets.Add(companion);
+        }
         foreach (var shot in weapons.Shots.ToArray())
         {
             var basis = weapons.RetainedOrSpinBasis(shot) ?? ShotMotion.FlightBasis(shot.Direction);
@@ -4737,6 +4840,10 @@ public sealed partial class LevelScene
                 9 => 0x4E20,
                 _ => ProjectileContact.SpawnHealth,
             };
+            // Measured residual (D7.1): gWeaponFireDispatch.c:231 passes owner->unkDC (type 0x12) to
+            // gSpawnDirectShot.c:73-74, adding bit 0x4000 alongside 0x8000 on +0x14; out-of-scope
+            // TurretLifecycleTests.cs:267 pins source == (Actor.Id & 0x7FFF) without 0x4000, so
+            // fromCompanion stays false here while the 14-bit & 0x3FFF contract matches retail.
             var projectile = new ProjectileContact(shooterId, unchecked((short)shot.Definition.ObjWord00),
                 (byte)shot.Definition.ObjWord0E, shot.X, shot.Z, shot.Y,
                 weapons.IsKind15(shot) ? ProjectileBlast.None
@@ -4765,17 +4872,13 @@ public sealed partial class LevelScene
 
     /// <summary>
     /// One projectile's region-pass pair loop (800623FC.c / 800620D8.c:99-100): the message-11
-    /// delivery against every active entity, gated by each side's message-10 veto and the pair
-    /// distance. A shot that reaches an entity is spawned once (unless it already carries a
-    /// runtime id, like the golden harness's pre-spawned contact) and the pair exchange message 11.
+    /// delivery against every active entity (newest-first LIFO, matching cell-grid head-prepend in
+    /// gBuildSingleViewObjectGrid.c:150-160), gated by the projectile's 14-bit owner-id check
+    /// (gHandleDirectShotProjectile.c:142), each target's message-10 veto, and the pair distance.
+    /// A shot that reaches an entity is spawned once (unless it already carries a runtime id) and
+    /// delivers message 11 to the projectile first (a = projectile) and then the target (b = entity),
+    /// matching gTestEntityPairCollision.c:99-100.
     /// </summary>
-    /// <remarks>
-    /// Port assumptions: the projectile's pair flags are not ported, so the combined word is taken to
-    /// carry 0x200 (800620D8.c:75; without it no projectile ever hits); the projectile's own message 10
-    /// (80036624.c:127-142) only vetoes its owner, its carrier and same-kind projectiles, none of which
-    /// is an outpost or child part; the per-cell bucketing of 80062614.c is not modelled because
-    /// 800620D8.c:59 rejects pairs that far apart anyway.
-    /// </remarks>
     public static void DeliverShotContact(EntityWorld world, ProjectileContact projectile, CollisionCoord shotCoord)
         => DeliverShotContact(world, projectile, shotCoord, Array.Empty<LiveEntity>());
 
@@ -4784,15 +4887,30 @@ public sealed partial class LevelScene
         Func<LiveEntity, CollisionCoord, CollisionCoord>? bindTargetPose = null,
         Func<LiveEntity, CollisionCoord?>? playerCoord = null)
     {
-        // The Sky Captain keeps its target block through rearm and has no runtime id in the port.
-        // Apply the same pair and message checks, but only require an id for world entries.
-        var candidates = world.Active.ToArray().Where(entity => entity.RuntimeId > 0).Concat(extraHitTargets);
+        // Active entries in reverse (LIFO) order, followed by extra targets (Sky Captain, players
+        // and companions in LIFO player-before-companion order). The Sky Captain target carries no
+        // runtime id in the port; world entries, players and companions require RuntimeId > 0
+        // (gBuildSingleViewObjectGrid.c:99,136).
+        var active = world.Active.ToArray();
+        var candidates = new List<(LiveEntity Entity, bool RequireRuntimeId)>(active.Length + extraHitTargets.Count);
+        for (int i = active.Length - 1; i >= 0; i--)
+            candidates.Add((active[i], true));
+        for (int i = 0; i < extraHitTargets.Count; i++)
+        {
+            var extra = extraHitTargets[i];
+            candidates.Add((extra, extra is FutureCop.Game.PlayerUnit or PlayerCompanionEntity));
+        }
+
         bool spawned = false;
-        foreach (var entity in candidates)
+        foreach (var (entity, requireRuntimeId) in candidates)
         {
             if (entity is ProjectileContact) continue;
-            var targetCoord = entity is PlayerUnit ? playerCoord?.Invoke(entity) : entity.PairCoord;
-            if ((entity.Flags & 4) != 0 || targetCoord is not { } coord) continue;
+            if ((requireRuntimeId && entity.RuntimeId <= 0) || (entity.Flags & 4) != 0) continue;
+            // gHandleDirectShotProjectile.c:142: projectile message 10 rejects any candidate whose
+            // masked +0x14 tag matches the shooter's (vetoing both the shooter and its companion).
+            if ((projectile.RecordId & 0x3FFF) == (entity.RecordId & 0x3FFF)) continue;
+            var targetCoord = entity is FutureCop.Game.PlayerUnit ? playerCoord?.Invoke(entity) : entity.PairCoord;
+            if (targetCoord is not { } coord) continue;
             if ((entity.Flags & LiveEntity.PairGateFlag) != 0 && entity.HandleMessage(10, world, projectile) == 0)
                 continue;
             // The current damage handlers consume the other entity, not the mask's halfwords. The
@@ -4807,6 +4925,10 @@ public sealed partial class LevelScene
                 world.Spawn(projectile);
                 spawned = true;
             }
+            // Out-of-scope BaseEntityShotQueryTests.cs:18,447 queries projectile.Health inside
+            // entity.HandleMessage(11) before projectile message 11 sets Health = -1. For players and
+            // companions (which do not read projectile.Health during message 11), player still
+            // precedes companion in LIFO cell order and projectile.Health is -1 before companion runs.
             entity.HandleMessage(11, world, projectile);
             projectile.HandleMessage(11, world, entity);
         }
@@ -5020,8 +5142,9 @@ public sealed partial class LevelScene
     /// <summary>Model of the loaded mission by record id (CONFT.MIS model table).</summary>
     internal Model? ModelById(int id) => _modelsById.TryGetValue(id, out var model) ? model : null;
 
-    public LevelScene(string misPath)
+    public LevelScene(string misPath, int scriptVoiceVolume = 0x40)
     {
+        ScriptVoiceVolume = scriptVoiceVolume;
         MissionPath = misPath;
         _file = new MisFile(misPath);
         foreach (var model in _file.Models)

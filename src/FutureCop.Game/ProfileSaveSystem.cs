@@ -15,16 +15,32 @@ public interface IProfileOptionSource
     int ControllerPresetIndex(int port);     // D_8009FA98 / D_8009FA99
 }
 
+/// <summary>The setters of func_80080984 gApplySavedAudioSettings, bound by the production host.</summary>
+public interface IProfileOptionTarget : IProfileOptionSource
+{
+    void SetSfxVolume(int volume);
+    void SetVagmVolume(int volume);
+    void SetVoiceVolume(int volume);
+    void SetStereoSoundMode(int mode);
+    void SetPadRumbleEnabled(int port, int enabled);
+    void ApplyControllerPreset(int port, int preset);
+    bool VagmStreamActive { get; }            // func_8002A58C, D_8009F6DC != 0
+    void ShutdownVagmAudioStream(int defer);  // func_80024630
+    void StartVagmAudioStream(int arg0);      // func_8002A16C
+}
+
 /// <summary>
-/// The front-end Save screen: the 0x948-byte profile context D_8009F92C, the profile panel D_800A36B8
-/// with its card prompt D_800A3718, and func_80080B70, which writes the selected profile to the card.
-/// Host input goes to <see cref="HandleInput"/> and <see cref="Back"/>; one front-end frame is
-/// <see cref="UpdateDetailScreen"/>; <see cref="Draw"/> repeats the text draws without changing state.
+/// The front-end profile panels: the 0x948-byte profile context D_8009F92C, the load/save panels
+/// D_800A36E8/D_800A36B8 with card prompt D_800A3718, and func_80080B70, which writes the selected
+/// profile to the card. Host input goes to <see cref="HandleInput"/> and <see cref="Back"/>; one
+/// front-end frame is <see cref="UpdateDetailScreen"/>; <see cref="Draw"/> repeats the text draws
+/// without changing state. The host binds live option words through <see cref="IProfileOptionSource"/>
+/// and, for Load, <see cref="IProfileOptionTarget"/>; an option source without setters leaves those
+/// words unchanged rather than claiming an unbound hardware effect.
 /// </summary>
 /// <remarks>
-/// Not ported: the Load page of the main menu (D_800A36E8, page byte 0) with the apply branch of the
-/// slot widget, the boot transfer (D_8009F464 == 2), the atlas sprites and quads of
-/// gDrawProfileDetailScreen and the cursor quad of the label grid.
+/// Not ported: the atlas sprites and quads of gDrawProfileDetailScreen and the cursor quad of the
+/// label grid.
 /// </remarks>
 public sealed class ProfileSaveSystem
 {
@@ -61,7 +77,7 @@ public sealed class ProfileSaveSystem
     private bool _cardArmed;          // D_8009F496
 
     /// <summary>func_8007F9CC gOpenProfileSaveSubsystem and the panel registrations of
-    /// gSetupFrontEndMenus.c:255-267.</summary>
+    /// gSetupFrontEndMenus.c:248-263.</summary>
     /// <param name="lookupText">gLookupTextString (func_80089914), without the NUL; null when missing.</param>
     public ProfileSaveSystem(PrecinctAssaultFrontEnd frontEnd, MemoryCardManager card,
         Func<ushort, byte[]?> lookupText, IProfileOptionSource options)
@@ -75,11 +91,14 @@ public sealed class ProfileSaveSystem
         _context[MessageFont] = 2;
         _context[State] = 1;
 
-        foreach (uint panel in new[] { PrecinctAssaultMenus.ProfileSave, PrecinctAssaultMenus.MemoryCardPrompt })
+        foreach (uint panel in new[] { PrecinctAssaultMenus.ProfileLoad, PrecinctAssaultMenus.ProfileSave,
+            PrecinctAssaultMenus.MemoryCardPrompt })
         {
             frontEnd.SetMenuByte(panel + 8, 0);
             frontEnd.SetMenuByte(panel + 3, 0xFF);     // keeps the backdrop of the parent panel
         }
+        frontEnd.MenuEnterCallbacks[PrecinctAssaultMenus.ProfileLoad] = InitProfileDetailMenu;
+        frontEnd.MenuExitCallbacks[PrecinctAssaultMenus.ProfileLoad] = ReleaseProfileCardOperation;
         frontEnd.MenuEnterCallbacks[PrecinctAssaultMenus.ProfileSave] = InitProfileNameEntryMenu;
         frontEnd.MenuExitCallbacks[PrecinctAssaultMenus.ProfileSave] = ReleaseProfileCardOperation;
         frontEnd.MenuExitCallbacks[PrecinctAssaultMenus.MemoryCardPrompt] = UpdateMemoryCardPromptOnExit;
@@ -93,15 +112,22 @@ public sealed class ProfileSaveSystem
     public int Info => ReadUInt16(InfoText);
     /// <summary>gQueueStatusLineText (func_80078B34) ids of this frame, by line.</summary>
     public int[] StatusLine { get; } = new int[2];
-    /// <summary>The profile panel or its card prompt is the active menu.</summary>
-    public bool Active => _frontEnd.ActiveMenu is PrecinctAssaultMenus.ProfileSave or PrecinctAssaultMenus.MemoryCardPrompt;
+    /// <summary>Whether the profile panel or its card prompt is the active menu.</summary>
+    public bool Active => _frontEnd.ActiveMenu is PrecinctAssaultMenus.ProfileLoad
+        or PrecinctAssaultMenus.ProfileSave or PrecinctAssaultMenus.MemoryCardPrompt;
+    /// <summary>D_8009F496: whether a profile card operation is currently armed.</summary>
+    public bool CardArmed => _cardArmed;
+    /// <summary>D_8009F464 gStillRunningState: 2 while boot profile transfer is active, 3 once complete.</summary>
+    public int BootTransferState { get; private set; }
+    /// <summary>func_8007F8CC gIsBootProfileTransferDone: D_8009F464 != 2.</summary>
+    public bool IsBootProfileTransferDone => BootTransferState != 2;
     /// <summary>The label grid of the selected slot is open.</summary>
     public bool EditingLabel => _frontEnd.ActiveMenu == PrecinctAssaultMenus.ProfileSave && _frontEnd.MenuDepth[0] != 0;
 
     private int Selection
     {
-        get => (sbyte)_frontEnd.GetMenuByte(_frontEnd.ActiveMenu);
-        set => _frontEnd.SetMenuByte(_frontEnd.ActiveMenu, (byte)value);
+        get => _frontEnd.ActiveMenu == 0 ? 0 : (sbyte)_frontEnd.GetMenuByte(_frontEnd.ActiveMenu);
+        set { if (_frontEnd.ActiveMenu != 0) _frontEnd.SetMenuByte(_frontEnd.ActiveMenu, (byte)value); }
     }
 
     private int ItemCount => _frontEnd.ActiveMenu == PrecinctAssaultMenus.MemoryCardPrompt ? 2 : SlotCount;
@@ -159,6 +185,26 @@ public sealed class ProfileSaveSystem
         if (palette && frames == 3) _context[0x920] = 1;
     }
 
+    // func_8007F8FC gInitProfileDetailMenuState, the enter callback of D_800A36E8.
+    private void InitProfileDetailMenu()
+    {
+        ArmProfileTransfer();
+        ResetProfileTransferFlags();
+        SetUi(0, 0);
+        WriteUInt16(InfoText, 0);
+        _context[ShowPassword] = 0;
+        _frontEnd.SetupCrimeWarMissionList();
+        Selection = 0; // the dispatcher's focus pass follows the enter callback
+    }
+
+    // func_8007F8E0 gResetProfileTransferFlags.
+    private void ResetProfileTransferFlags()
+    {
+        _context[Page] = 0;
+        _frontEnd.UiHold = 0;
+        _frontEnd.UiInteractionEnabled = 0;
+    }
+
     // func_8007F93C gInitProfileNameEntryMenu, the enter callback of D_800A36B8. gActivateMenuPanel
     // selects the first item right after it.
     private void InitProfileNameEntryMenu()
@@ -193,6 +239,51 @@ public sealed class ProfileSaveSystem
         SetUi(1, 1);
         _card.ReleaseServices();
         _cardArmed = false;
+    }
+
+    /// <summary>
+    /// gGameMain.c:223-225: starts the boot profile transfer (gBeginBootProfileTransfer func_8007F8BC,
+    /// gArmProfileTransfer func_8007FA88, gResetProfileTransferFlags func_8007F8E0).
+    /// </summary>
+    public void BeginBootProfileTransfer()
+    {
+        BootTransferState = 2;
+        ArmProfileTransfer();
+        ResetProfileTransferFlags();
+    }
+
+    /// <summary>
+    /// func_80080B08 gStepBootProfileTransfer (gStepBootProfileTransfer.c:25-44): pumps one
+    /// transfer step and sets D_8009F464 = 3 once the card is no longer checking (+0x200 in {1, 6})
+    /// or reading (+0x200 == 2 and +0x201 == 1).
+    /// </summary>
+    public void StepBootProfileTransfer()
+    {
+        StepProfileTransfer();
+        switch (_context[State])
+        {
+            case 1:
+            case 6:
+                break;
+            case 2:
+                if (_context[Operation] != 1) BootTransferState = 3;
+                break;
+            default:
+                BootTransferState = 3;
+                break;
+        }
+    }
+
+    /// <summary>gGameMain.c:233: releases the card operation after boot transfer completes (func_8007FACC).</summary>
+    public void ReleaseBootProfileTransfer() => ReleaseProfileCardOperation();
+
+    /// <summary>
+    /// func_80080AD4 gApplySavedOptionsIfValid (gApplySavedOptionsIfValid.c:32-39): applies the
+    /// global saved option block at +0x40C when its checksum gate +0x923 is nonzero.
+    /// </summary>
+    public void ApplySavedOptionsIfValid()
+    {
+        if (_context[ImageValid] != 0) ApplySavedAudioSettings(_context.AsSpan(OptionsOffset));
     }
 
     // func_800821EC gUpdateMemoryCardPromptOnExit, the exit callback of D_800A3718.
@@ -231,7 +322,8 @@ public sealed class ProfileSaveSystem
             Selection = (Selection + (action == 4 ? ItemCount - 1 : 1)) % ItemCount;
             _frontEnd.Sounds.Add(0x46);
         }
-        if (menu == PrecinctAssaultMenus.ProfileSave) HandleProfileSlot(action, Selection);
+        if (menu is PrecinctAssaultMenus.ProfileLoad or PrecinctAssaultMenus.ProfileSave)
+            HandleProfileSlot(action, Selection);
         else if (action == 3)
         {
             // D_8009B9E4: item 0 has the handler func_80082154, item 1 only the link -1 (pop).
@@ -277,6 +369,11 @@ public sealed class ProfileSaveSystem
             case 3:
                 _context[SelectedSlot] = (byte)slot;
                 WriteUInt16(InfoText, 0);
+                if (_context[Page] != 1)
+                {
+                    if (Record(slot)[RecordLabel] != 0) ApplySelectedProfile(slot);
+                    break;
+                }
                 Span<byte> label = _context.AsSpan(Label, 0x1D);
                 if (_frontEnd.MenuDepth[0] != 0)
                 {
@@ -314,6 +411,81 @@ public sealed class ProfileSaveSystem
                 _frontEnd.Sounds.Add(0x47);
                 break;
         }
+    }
+
+    // func_80080984 gApplySavedAudioSettings. The host adapter owns the mixer and pad words;
+    // a source without setters leaves them unchanged.
+    public void ApplySavedAudioSettings(ReadOnlySpan<byte> block)
+    {
+        if (_options is not IProfileOptionTarget target) return;
+        target.SetStereoSoundMode(block[7]);
+        target.SetSfxVolume(block[4]);
+        target.SetVagmVolume(block[5]);
+        target.SetVoiceVolume(block[6]);
+        target.SetPadRumbleEnabled(0, block[0xA]);
+        target.SetPadRumbleEnabled(1, block[0xB]);
+        target.ApplyControllerPreset(0, (sbyte)block[8]);
+        target.ApplyControllerPreset(1, (sbyte)block[9]);
+        // gApplySavedAudioSettings.c:51-59: the clamped word decides the stream state last.
+        if (target.VagmVolume == 0)
+        {
+            if (target.VagmStreamActive) target.ShutdownVagmAudioStream(0);
+        }
+        else if (!target.VagmStreamActive) target.StartVagmAudioStream(1);
+    }
+
+    /// <summary>
+    /// func_8008125C gHandleProfileSlotWidget.c:267-332, the load-page confirm branch.
+    /// Occupied records restore their options, names, session and progress, then route to the
+    /// session's hub. Zero unlock bytes deliberately leave the corresponding live words unchanged.
+    /// </summary>
+    private void ApplySelectedProfile(int slot)
+    {
+        ReadOnlySpan<byte> record = Record(slot);
+        ApplySavedAudioSettings(record[RecordOptions..]);
+        CopyString(_frontEnd.PlayerNameTable.AsSpan(0, 9), record[RecordName1..]);
+        CopyString(_frontEnd.PlayerNameTable.AsSpan(9, 9), record[RecordName2..]);
+        var session = _frontEnd.Session;
+        if (record[0x35] != 0) session.LoadoutColumnUnlocked[0] = record[0x35];
+        if (record[0x36] != 0) session.LoadoutColumnUnlocked[1] = record[0x36];
+        if (record[0x37] != 0) session.LoadoutColumnUnlocked[2] = record[0x37];
+        for (int column = 0; column < 3; column++)
+        {
+            session.Loadout[column] = record[0x38 + column * 2];
+            session.Loadout[3 + column] = record[0x39 + column * 2];
+        }
+        session.PlayerOption = record[0x3E];
+        session.PlayerOption2 = record[0x3F];
+        session.Players = record[0x4C];
+        session.Split = record[0x44];
+        _frontEnd.BriefingShown = record[0x46];
+        _frontEnd.CrimeWarRulesShown = record[0x47];
+        if (record[0x45] != 0) _frontEnd.FrontEndListFlag = record[0x45];
+        if (record[0x48] != 0) _frontEnd.PlayerWrapLimit = record[0x48];
+        if (record[0x49] != 0) _frontEnd.PausedMenuFlag = record[0x49];
+        if (record[0x4B] != 0) _frontEnd.LockedMenuFlag = record[0x4B];
+        var maps = PrecinctAssaultData.PrecinctAssaultMissionList;
+        for (int i = 0; i < 4; i++)
+            _frontEnd.RecordState[maps[i]] = _frontEnd.RecordState2[maps[i]] = record[0x40 + i];
+        _frontEnd.RecordState[maps[4]] = _frontEnd.RecordState2[maps[4]] = record[0x4A];
+        _frontEnd.UpdatePrecinctUnlockFlag();
+        if (session.Split == 1)
+        {
+            _frontEnd.PrecinctProgress = 0;
+            _frontEnd.SetupPrecinctAssaultMissionList();
+        }
+        else
+        {
+            _frontEnd.SetupCrimeWarMissionList();
+            int progress = (sbyte)record[RecordProgress];
+            _frontEnd.CrimeWarProgress = _frontEnd.SavedCrimeWarProgress = record[RecordProgress];
+            int selected = progress < 0 ? 0 : progress >= 8 ? 7 : progress;
+            _frontEnd.ListMax = _frontEnd.SelectedMission = (sbyte)selected;
+            _frontEnd.ListMin = 0;
+        }
+        _frontEnd.RowClear = 0;
+        ReleaseProfileCardOperation();
+        _frontEnd.Panels.RouteMode();
     }
 
     /// <summary>
@@ -501,7 +673,9 @@ public sealed class ProfileSaveSystem
     {
         int result = _card.OperationResult;
         if (result == ReadInt32(LastResult)) return;
-        if (_frontEnd.ActiveMenu != PrecinctAssaultMenus.ProfileSave) _frontEnd.Panels.Pop();
+        if (_frontEnd.ActiveMenu != 0 &&
+            _frontEnd.ActiveMenu is not (PrecinctAssaultMenus.ProfileLoad or PrecinctAssaultMenus.ProfileSave))
+            _frontEnd.Panels.Pop();
         byte previousState = _context[PreviousState] = _context[State];
         byte previousOperation = _context[PreviousOperation] = _context[Operation];
         if (result >= 0)
@@ -602,6 +776,11 @@ public sealed class ProfileSaveSystem
             _context[FileStatus] = 3;
             WriteUInt16(InfoText, 0x37D2);
         }
+        if (BootTransferState == 2)                           // gStepProfileTransfer.c:115-118
+        {
+            ApplySavedOptionsIfValid();
+            BootTransferState = 3;
+        }
     }
 
     // gStepProfileTransfer.c:129-142: read an existing file, or check that a new one would fit.
@@ -617,6 +796,7 @@ public sealed class ProfileSaveSystem
         {
             _context.AsSpan(ImageOffset, ImageBytes).Clear();
             Selection = 0;                                    // func_80080010
+            if (_context[Page] == 0) _frontEnd.UiHold = 0;    // gStepProfileTransfer.c:138-140
         }
     }
 
@@ -630,9 +810,14 @@ public sealed class ProfileSaveSystem
         StepProfileTransfer();
         StatusLine[0] = StatusLine[1] = 0;
         if (_frontEnd.ActiveMenu == PrecinctAssaultMenus.MemoryCardPrompt) SetStatusLine(0x44C, 0x10CC);
-        else if (_frontEnd.UiHold != 0)
+        else if (_frontEnd.UiHold != 0 && Selection < SlotCount)
         {
-            if (_frontEnd.MenuDepth[0] == 0) SetStatusLine(0x391C, 0x3908);
+            if (_context[Page] == 0)
+            {
+                int first = Record(Selection)[RecordLabel] != 0 && ((gameClock >> 9) & 1) != 0 ? 0x3912 : 0x44C;
+                SetStatusLine(first, 0x3908);
+            }
+            else if (_frontEnd.MenuDepth[0] == 0) SetStatusLine(0x391C, 0x3908);
             else if (((gameClock >> 9) & 1) == 0) SetStatusLine(0x3926, 0x10CC);
             else SetStatusLine(((gameClock >> 10) & 1) != 0 ? 0x6E5 : 0x6D6, 0x6E0);
         }
@@ -646,7 +831,7 @@ public sealed class ProfileSaveSystem
         StatusLine[1] = second;
     }
 
-    // gDrawProfileDetailScreen.c:156-250 for page 1. Most failures also offer "Cancel/Done".
+    // gDrawProfileDetailScreen.c:156-250 for page 0 (Load) and page 1 (Save). Most failures also offer "Cancel/Done".
     private int SelectMessage()
     {
         switch (_context[State])
@@ -659,6 +844,22 @@ public sealed class ProfileSaveSystem
             case 6:
                 return 0x3728;
             case 2:
+                if (_context[Page] == 0)
+                {
+                    if (_context[Operation] == 1) return 0x375A;
+                    switch (_context[FileStatus])
+                    {
+                        case 1:
+                        case 3:
+                            return 0;
+                        case 2:
+                            StatusLine[1] = 0x3908;
+                            return 0x376E;
+                        default:
+                            StatusLine[1] = 0x3908;
+                            return 0x3782;
+                    }
+                }
                 if (_context[Operation] == 1) return 0x375A;
                 if (_context[Operation] == 2) return 0x3796;
                 if (_context[PreviousOperation] == 2)
@@ -703,7 +904,8 @@ public sealed class ProfileSaveSystem
     /// </summary>
     /// <param name="draw">func_800788F0 gDrawAlignedMultilineText.</param>
     /// <param name="advance">Advance width of a character in font bank 0 (func_800492A0).</param>
-    public void Draw(CodeDisplayDecoder.AlignedMultilineTextDraw draw, Func<byte, int> advance)
+    public void Draw(CodeDisplayDecoder.AlignedMultilineTextDraw draw, Func<byte, int> advance,
+        FlatQuadRectDraw? drawQuad = null, int fontHeight = 0)
     {
         bool prompt = _frontEnd.ActiveMenu == PrecinctAssaultMenus.MemoryCardPrompt;
         int selected = Selection;
@@ -717,7 +919,7 @@ public sealed class ProfileSaveSystem
             else
             {
                 for (int slot = 0; slot < SlotCount; slot++)
-                    DrawSlot(slot, 0x35 + slot * 10, slot == selected ? 0x11 : 15, draw, advance);
+                    DrawSlot(slot, 0x35 + slot * 10, slot == selected ? 0x11 : 15, draw, advance, drawQuad, fontHeight);
             }
         }
         if (Message == 0x380E) draw(default, 0x57, 0x6C, 0x10, 0x3818, 4, 8, _context[MessageFont]);
@@ -767,7 +969,7 @@ public sealed class ProfileSaveSystem
 
     // func_8008125C gHandleProfileSlotWidget, action 0.
     private void DrawSlot(int slot, int y, int colour, CodeDisplayDecoder.AlignedMultilineTextDraw draw,
-        Func<byte, int> advance)
+        Func<byte, int> advance, FlatQuadRectDraw? drawQuad, int fontHeight)
     {
         if (!EditingLabel || slot != _context[SelectedSlot])
         {
@@ -780,6 +982,12 @@ public sealed class ProfileSaveSystem
         for (int i = 0; i < NameEntryGlyphs.CellCount; i++, x += cell + 1)
         {
             glyph[0] = NameEntryGlyphs.Alphabet[_frontEnd.NameEntryCells[i]];
+            if (i == _frontEnd.NameEntryCursor[0])
+            {
+                // gHandleProfileSlotWidget.c:405-419: a one-pixel bar, half the height of the name grid's.
+                int shade = MenuHighlight.Shade(_frontEnd.GameClock);
+                drawQuad?.Invoke(x, y + fontHeight + 2, cell, 1, 10, shade, shade, shade);
+            }
             draw(glyph, x + (cell - advance(glyph[0])) / 2, y, i == _frontEnd.NameEntryCursor[0] ? 8 : 15, 0, 1, 8, 0);
         }
     }

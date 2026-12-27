@@ -112,9 +112,10 @@ public sealed class Shot
     /// The guard of gGuidedProjectileUpdate.c:482-485: a type-1 target whose info block (+0xAC)
     /// holds a positive +0x324 word, or a type-0x12 target whose owner (+0xB4) does. The +0x324
     /// word is the 0x34BC countdown gApplyPlayerResupply.c:179 writes and gUpdatePlayerEntity.c:294-296
-    /// steps (<see cref="FutureCop.Game.PlayerUnit.DamageTimer324"/>). The type-0x12 companion is not
-    /// a port entity and is never a player lock (its +0x24 carries 0x20000, gInitCompanionEntity.c:99,
-    /// which gFindNearestOpposingEntity.c:79 rejects), so only the type-1 arm has a block to read.
+    /// steps (<see cref="FutureCop.Game.PlayerUnit.DamageTimer324"/>). The type-0x12 companion is
+    /// never a player lock (its +0x24 carries 0x20000, gInitCompanionEntity.c:99, which
+    /// gFindNearestOpposingEntity.c:79 rejects), so the type-0x12 arm is unreachable from the lock
+    /// search and only the type-1 arm has a block to read.
     /// </summary>
     private static bool TargetComplete(FutureCop.Game.LiveEntity? target) =>
         target is FutureCop.Game.PlayerUnit { DispatchType: 1 } player && player.DamageTimer324 > 0;

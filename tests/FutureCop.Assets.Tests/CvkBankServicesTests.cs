@@ -10,7 +10,8 @@ namespace FutureCop.Assets.Tests;
 /// gRegisterPendingCvkPair), :552 (func_8002385C gPollCvkBankSlots) and :596 (func_80022654
 /// gPollAudioStreamStop). Every expectation is worked from the C unit bodies and the harness
 /// fixtures, not from the port's output; the hardware callees are the same recording stand-ins
-/// the harness binds (one ordered call log per callee).
+/// the harness binds (one ordered call log per callee). The band under test is the one the
+/// <see cref="SoundMixer"/> constructor builds; CvkProductionBindingTests covers its shipped producer.
 /// </summary>
 public class CvkBankServicesTests
 {
@@ -49,7 +50,7 @@ public class CvkBankServicesTests
 
         public Rig()
         {
-            Services = new CvkBankServices(Mixer);
+            Services = Mixer.CvkServices;
             Services.BankUpload = (entry, arg1, callback, context) =>
             {
                 Uploads.Add((entry, arg1, callback, context));
@@ -347,20 +348,21 @@ public class CvkBankServicesTests
     {
         var rig = new Rig();
         var services = rig.Services;
-        rig.Mixer.CvkServices = services;               // the func_8002441C dispatch binding
-        services.FrameTickCounter = 50;
+        // The harness runs every case at tick 50. The mixer takes the absolute counter from the
+        // frame's func_80023D78 call; an update with delta 0 then polls at that same tick.
+        rig.Mixer.UpdateTrackedSoundVoice(50);
 
         // Inactive stream: nothing runs even with a stop request and a deadline set (:46).
         services.StreamActive = 0;
         services.StreamStopRequest = 1;
         services.StreamDeadline = 1;
-        rig.Mixer.UpdateVoiceAssignments(1, 0, 0, 0);
+        rig.Mixer.UpdateVoiceAssignments(0, 0, 0, 0);
         Assert.Equal(0, rig.StreamStops);
         Assert.Empty(rig.RestartDeadlines);
 
         // Active stream with a stop request: the stop wins and the deadline is untouched (:47-48).
         services.StreamActive = 1;
-        rig.Mixer.UpdateVoiceAssignments(1, 0, 0, 0);
+        rig.Mixer.UpdateVoiceAssignments(0, 0, 0, 0);
         Assert.Equal(1, rig.StreamStops);
         Assert.Equal(1, services.StreamDeadline);
         Assert.Empty(rig.RestartDeadlines);
@@ -368,14 +370,14 @@ public class CvkBankServicesTests
         // No stop request: the deadline tick itself is not expired (:49, strict <).
         services.StreamStopRequest = 0;
         services.StreamDeadline = 50;
-        rig.Mixer.UpdateVoiceAssignments(1, 0, 0, 0);
+        rig.Mixer.UpdateVoiceAssignments(0, 0, 0, 0);
         Assert.Equal(1, rig.StreamStops);
         Assert.Empty(rig.RestartDeadlines);
 
         // One tick past: the deadline clears to -1 before the restart runs (:50-51), so the
         // callee observes the cleared word (rec_stream_restart records W(gMixerState, 0x88)).
         services.StreamDeadline = 49;
-        rig.Mixer.UpdateVoiceAssignments(1, 0, 0, 0);
+        rig.Mixer.UpdateVoiceAssignments(0, 0, 0, 0);
         Assert.Equal(1, rig.StreamStops);
         Assert.Single(rig.RestartDeadlines);
         Assert.Equal(-1, rig.RestartDeadlines[0]);

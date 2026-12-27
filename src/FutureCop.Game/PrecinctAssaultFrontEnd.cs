@@ -16,7 +16,9 @@ public static class PrecinctAssaultMenus
     public const uint Loadout1P = 0x800A3628;         // D_800A3628
     public const uint Loadout2P = 0x800A3658;         // D_800A3658
     public const uint AudioOptions = 0x800A3778;       // D_800A3778 gAudioOptionsMenuDescriptor
+    public const uint ControllerSetup = 0x800A3748;   // D_800A3748 gControllerSetupMenuDescriptor
     public const uint Password = 0x800A35F8;          // D_800A35F8 gPasswordMenuDescriptor
+    public const uint ProfileLoad = 0x800A36E8;       // D_800A36E8 gProfileDetailMenuDescriptor
     public const uint ProfileSave = 0x800A36B8;       // D_800A36B8 gProfileNameEntryMenuDescriptor
     public const uint MemoryCardPrompt = 0x800A3718;  // D_800A3718 gMenuActivationBlock
 }
@@ -62,8 +64,7 @@ public delegate void FlatQuadRectDraw(int x, int y, int width, int height, int l
 /// <summary>
 /// The state-0 draw callees of func_8007F1F8 that stay external to the front end: gDrawAlignedString
 /// and gEmitFlatQuadRect of the ten-letter row. The font metrics the row reads come from the
-/// registered banks (FrontEndPanelService.Fonts), so they need no adapter. The current
-/// tools/FcMainMenu/MenuFlow.cs host path passes null and draws everything except the letter row.
+/// registered banks (FrontEndPanelService.Fonts), so they need no adapter.
 /// </summary>
 public sealed class PasswordScreenDrawCallees
 {
@@ -96,7 +97,7 @@ public sealed class PrecinctAssaultFrontEnd
     /// D_8009F3C1 gPlayerWrapLimit. The executable image initializes it to 0, and the image stores to it
     /// at two places only: the password commit (0x8007EE44, gApplyPasswordUnlocks.c:233), ported as
     /// <see cref="ApplyPasswordUnlocks"/>, and applying a loaded profile (0x800819C0, gHandleProfileSlotWidget.c:300),
-    /// which stays unported with the Load page.
+    /// now in <see cref="ProfileSaveSystem"/> (load confirm is within func_8008125C).
     /// </summary>
     public byte PlayerWrapLimit;
     public byte UnlockFlag;              // D_8009F3C2
@@ -352,9 +353,8 @@ public sealed class PrecinctAssaultFrontEnd
     /// D_800A35F8's item table D_8009B744 with action 0 and input_baseX = <see cref="PasswordScreenBaseX"/>.
     /// </summary>
     /// <param name="draw">The func_800788F0 adapter the heading, caption, status and code draws go through.</param>
-    /// <param name="callees">The gDrawAlignedString/gEmitFlatQuadRect adapters of the letter row. Null on
-    /// the current tools/FcMainMenu/MenuFlow.cs host path, which cannot emit those two callees yet; the
-    /// status text, prompts, heading, caption and code still draw without them.</param>
+    /// <param name="callees">The gDrawAlignedString/gEmitFlatQuadRect adapters of the letter row. When
+    /// null, only the status, prompts, heading, caption and code are emitted.</param>
     public void DrawPasswordScreen(CodeDisplayDecoder.AlignedMultilineTextDraw draw,
         PasswordScreenDrawCallees? callees = null)
     {
@@ -724,6 +724,19 @@ public sealed class PrecinctAssaultFrontEnd
         {
             if (Session.Players == 1) SetMenuByte(0x800A37AB, 1); else SetMenuByte(0x800A37DB, 8);
         }
+    }
+
+    /// <summary>
+    /// func_8007AB0C gResetNameEntryState, the +0x0C input callback of the player-setup and save
+    /// descriptors, for a frame with a fresh Square press: an open session loses all its letters.
+    /// </summary>
+    public void ResetNameEntryState(int player)
+    {
+        if (MenuDepth[player] == 0) return;
+        NameEntryCursor[player] = 0;
+        NameEntryGlyphs.Encode(new[] { (byte)' ' }, NameEntryCells.AsSpan(player * NameEntryGlyphs.CellCount, NameEntryGlyphs.CellCount),
+            NameEntryGlyphs.Alphabet);
+        Sounds.Add(0x48);
     }
 
     /// <summary>func_8007A5F0 gHandlePlayerJoinSelection (player-setup item callback).</summary>

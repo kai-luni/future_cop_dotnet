@@ -1,8 +1,73 @@
-Status: PARTIAL — the name editor (pkg 1224), `ProfileNameGlyphEncoder` (pkg 1227) and the hub Save screen with its card write (pkg 1230, below) are delivered. The vehicle schematic, HUD/results and gouraud cursor consumers, the Load page and Kai's check stay open.
+Status: PARTIAL — the name editor (pkg 1224), `ProfileNameGlyphEncoder` (pkg 1227), and in pkg 1230 the hub Save screen, the Load page, the boot transfer on both hosts, the saved sound words, the retail player-setup and controller-setup drawing and the grid cursor bars are delivered. Open: the items listed under "Open" and Kai's check.
 
 ## Scope decision (Kai, 2026-12-27, updated later the same day)
 
 Physical controller rumble actuator integration is **deferred and not required** for TODO 322 or pkg/1230; it is not an acceptance or integration blocker. The ported rumble-related plumbing (saved rumble setting bytes, the normalized per-port flag and its option setter) **stays as delivered** — do not cut it out of the Load/apply integration. Removing all rumble things later is tracked in TODO 374.
+
+## Status (2026-12-27): name screens, sound words and VAGM stream
+
+This section supersedes the older ones below where they differ.
+
+**Player setup** (`D_800A37A8`/`D_800A37D8`). `PlayerSetupScreen` ports the draw pass of
+`gUpdateAndDrawFrontEndMenu.c:308-372` with the draw actions of the Ready, Name and Skill items, the
+heading and the status line. The cursor of the name grid is an opaque flat quad (`POLY_F4` 0x28, link 10),
+not a gouraud box: 2 pixels high at `y + font height + 2`, in the shade of `D_8009F3F8`, under the glyph
+drawn in colour 8 (`gHandleNameEntryGrid.c:175-196`). The label grid of the Save screen has the same bar 1
+pixel high (`gHandleProfileSlotWidget.c:405-419`). `gResetNameEntryState` (`func_8007AB0C`), the Square
+press behind the prompt "Clear All Letters", is on the Delete key. The TV remote has no key for it.
+
+**Controller setup** (`D_800A3748`). `gDrawVehicleSchematic` (`func_8007C0F8`) draws the button layout, not a
+vehicle, and heads it with the name of the pad that opened the screen (`:119`, `D_800A6FE0 + slot * 9`).
+`ControllerSetupScreen` ports it with `gDrawProfileSlotScreen`, `gSnapshotControllerPresets` and
+`gHandleControllerSetupAction`. It opens from item 5 of the options panel, and accept applies the preset to
+the port's pad mapping. `FrontEndAtlas` loads the `Ctin`/`Ctdt` sprite atlas of `FE.MIS` for the picture.
+
+Both menu hosts draw menus in software into a 640x480 frame, so these packets are rasterised there
+(`FrontEndQuadRaster`, `TextGlyphRaster`); no menu goes through the level GPU path. Without a readable
+archive the panels keep their host text rows.
+
+**Name readers.** `asm/us/main.s` forms the address of `D_800A6FE0`/`D_800A6FE9` only in the title setup
+(`0x800779CC`-`0x80077A7C`), the name grid (`0x8007AC2C`, `0x8007AC5C`, `0x8007AF9C`), the controller setup
+(`0x8007C108`), the loadout screen (`0x8007DD6C`, `0x8007DF98`), the save (`0x80080BE4`) and the apply branch
+(`0x8008169C`). No data word holds the address. HUD and results code therefore has no direct reader, and
+nothing is left to port for them. `gShowSaveMenuReading.c` declares the symbol without using it.
+
+**Apply branch.** `ProfileSaveSystem.ApplySelectedProfile` was compared with
+`gHandleProfileSlotWidget.c:267-332` statement by statement: both names, the session words, unlocks, flags,
+map levels and the list window are written in the C order. Nothing was missing.
+
+**Boot.** The TV host runs the transfer too, before its menu mixer exists (`TvLevelControl.StartFlow`).
+
+**Sound words.** They are globals in retail. `LevelScene` writes them into every mixer the host attaches, so
+the level mixer starts with the loaded volumes and the stereo flag.
+
+**VAGM arm.** `gApplySavedAudioSettings.c:51-59` is bound: word 0 stops an active stream
+(`func_80024630`), any other word starts an inactive one (`func_8002A16C`). The other front-end callers follow
+the same primitives: module load and movie guard, options init (`gInitOptionsScreen.c:67-69`) and options exit
+(`gExitOptionsRestoreSound.c:57-61`). `FrontEndModuleStream` supplies the reader words from the `CTRL` chunk of
+`FE.MIS`. `MenuMusicLoop`, the up-front decoded menu music of both hosts, plays only while the stream gate is
+nonzero, so a muted word silences it. No VAGM block is queued into the mixer ring; the rejected producer of
+`2485f3f`/`3f5b7d7` was not revived.
+
+Evidence: `tests/host/menu-draw/menu_draw_oracle.py` runs the front end of `SLUS_007.39` and writes the
+packets of the last frame of 15 pad scripts to `tests/golden/menu-draw.vectors`. `MenuDrawTests` replays the
+scripts through `MenuFlow.HandleKey`. Fourteen of them match in every quad and glyph. On the Save screen only
+the cursor bar is compared. The two analog-pad scripts pass pad type 7 to the draw function, because the
+keyboard host always reports a digital pad. `SavedAudioSettingsTests` covers the sound words, the stream arms
+and the TV boot. No test ran on a TV or a console.
+
+## Status (2026-12-27): boot profile transfer and loaded audio words
+
+This supersedes the "Boot profile transfer: not ported" row of the pkg 1230 table below. The desktop
+host runs `gStepBootProfileTransfer` with the retail `0x5DC`-tick floor before the boot movies
+(`MenuFlow.RunBootProfileTransfer`); the TV host does not call it. The stereo flag and the three volume words that
+`gApplySavedAudioSettings` loads reach the front-end mixer, also when the host attaches it after the
+transfer or replaces it after a level (`MenuFlow.FrontEndMixer`).
+
+Open: the last branch of `gApplySavedAudioSettings` is not bound. It stops an
+active VAGM stream when the loaded VAGM volume is 0 (`func_80024630`) and starts an inactive one
+otherwise (`func_8002A16C`). Here a muted VAGM word is stored and shown, but it does not stop the menu
+music. The level mixer does not receive the words.
 
 ## Status (pkg 1230): hub Save to card file
 
@@ -201,12 +266,19 @@ Landed on `task/1224-322b` (one commit, not pushed):
 ## Open
 
 - Done in pkg 1227 and pkg 1230, kept for reference: **Round-8 parity addition (audit base `8e01ee034052e67ad08fae648d2911ea24845d9c`):** when implementing the save-to-card copy below, also port `gEncodeProfileNameGlyphs` (`func_800822CC`, `src/game/boot-frontend/gEncodeProfileNameGlyphs.c:32-47`) and transfer `tests/host/leaf_queue_r8_harness.c:919`. It clears 0x40 bytes at save-image `+4` and writes one mapped s16 glyph per source byte; this is distinct from `NameEntryGlyphs.Encode`. Preserve the C extent behavior and escalate unsafe overlong input rather than inventing different retail semantics. The card directory slot scan is tracked separately in todo 340 and should share the same production card adapter.
-- The vehicle schematic header (`gDrawVehicleSchematic.c:119`), HUD/results and the apply branch of the
-  profile slot widget (`gHandleProfileSlotWidget.c:271`, which writes the names back) are not ported.
-  When any of them lands it must read/copy both `PlayerNameTable` slots (9 bytes per player).
-- The grid draw is text-panel only (bracket-framed cursor cell); the retail gouraud box
-  and colour-8 cursor glyph (`gHandleNameEntryGrid.c:175-196`) have no GPU rendering in
-  this host.
+- Kai's check of the new screens on the desktop and the TV. The Tizen sources were not built against the
+  Tizen SDK here.
+- The menu music ignores the size of a nonzero VAGM word, and a restarted stream continues at the sample
+  where it stopped instead of the start of a block. Both need the streamed `VAGM` producer of the front end.
+- Options panel: item 0 (accept), item 4 (sound mode), the gauges and the cancel branch that restores the
+  entry volumes (`gExitOptionsRestoreSound.c:47-52`) are not ported; the volume rows stay host text.
+- Controller setup: the analog-pad drawing is ported but unreachable, because no host reports an analog pad.
+  The rumble flag and its prompts are left out (TODO 374).
+- Save screen: the two backdrop tiles, the separator and the map icons of `gDrawProfileDetailScreen` are not
+  drawn.
+- The skill row of the setup screen steps through three values; `D_8009F3C1` never opens the fourth
+  (`gStepPlayersOptionPane.c:65-71, :91-100`).
+- Names longer than the encoder's buffer still throw (pkg 1227).
 - Host conventions kept, not retail: P1 may type/backspace inside the open session (P2
   has no letter keys on the shared keyboard and edits by glyph stepping, as retail);
   Escape cancels player 0's session before player 1's (one key for both pads' back);

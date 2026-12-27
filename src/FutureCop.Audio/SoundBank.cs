@@ -66,20 +66,33 @@ public sealed class SoundBank
     private readonly Dictionary<byte, SoundBankEntry> _weaponStateTable;
     private readonly Dictionary<byte, SoundBankEntry> _effectTable;
     private readonly Dictionary<byte, SoundBankEntry> _highTable;
+    private readonly List<CvkChunkNode> _cvkChunks;
 
     private SoundBank(
         Dictionary<byte, SoundBankEntry> weaponStateTable,
         Dictionary<byte, SoundBankEntry> effectTable,
-        Dictionary<byte, SoundBankEntry> highTable)
+        Dictionary<byte, SoundBankEntry> highTable,
+        List<CvkChunkNode> cvkChunks)
     {
         _weaponStateTable = weaponStateTable;
         _effectTable = effectTable;
         _highTable = highTable;
+        _cvkChunks = cvkChunks;
     }
 
     public IReadOnlyDictionary<byte, SoundBankEntry> WeaponStateTable => _weaponStateTable;
     public IReadOnlyDictionary<byte, SoundBankEntry> EffectTable => _effectTable;
     public IReadOnlyDictionary<byte, SoundBankEntry> HighTable => _highTable;
+
+    /// <summary>
+    /// The archive's Cshd/Cvkh/Cvkb chunks in file order: the nodes retail's gLoadQueuedAssets hands
+    /// to gRegisterCvkChunk one by one (gLoadQueuedAssets.c:203-206). <see cref="SoundMixer"/>
+    /// submits them to <see cref="CvkBankServices.RegisterCvkChunk"/>. The nodes carry the reassembled
+    /// payload; a Cvkb node's source-address word (<see cref="CvkChunkNode.Value"/>) stays 0, because
+    /// the port has no address space for it. Retail loads only the banks of the chosen loadout, while
+    /// a mission archive read whole yields every pair in it.
+    /// </summary>
+    public IReadOnlyList<CvkChunkNode> CvkChunks => _cvkChunks;
 
     /// <summary>
     /// Resolves a continuous weapon state id matching gRefreshPlayerWeaponSound (80046CF0.c:78)
@@ -121,13 +134,14 @@ public sealed class SoundBank
     {
         ArgumentNullException.ThrowIfNull(misBytes);
 
+        var cvkChunks = ReadCvkChunks(misBytes);
         var cvkhs = new Dictionary<int, byte[]>();
-        foreach (var (id, payload) in EnumerateStreamedChunks(misBytes, "Cvkh"))
-            cvkhs[id] = payload;
-
         var cvkbs = new Dictionary<int, byte[]>();
-        foreach (var (id, payload) in EnumerateStreamedChunks(misBytes, "Cvkb"))
-            cvkbs[id] = payload;
+        foreach (var node in cvkChunks)
+        {
+            if (node.Tag == CvkBankServices.CvkhTag) cvkhs[node.Id] = node.Data!;
+            else if (node.Tag == CvkBankServices.CvkbTag) cvkbs[node.Id] = node.Data!;
+        }
 
         var decodedCache = new Dictionary<(int GroupId, byte SampleIndex), DecodedSoundSample>();
         var bankSamples = new Dictionary<byte, List<DecodedSoundSample>>();
@@ -136,8 +150,10 @@ public sealed class SoundBank
         var effectIds = new Dictionary<byte, byte>();
         var highIds = new Dictionary<byte, byte>();
 
-        foreach (var (_, pl) in EnumerateStreamedChunks(misBytes, "Cshd"))
+        foreach (var node in cvkChunks)
         {
+            if (node.Tag != CvkBankServices.CshdTag) continue;
+            byte[] pl = node.Data!;
             if (pl.Length < 4) continue;
             ushort groupCount = BinaryPrimitives.ReadUInt16LittleEndian(pl.AsSpan(2, 2));
             for (int gi = 0; gi < groupCount; gi++)
@@ -209,7 +225,7 @@ public sealed class SoundBank
         var weaponStateTable = BuildTable(weaponStateIds, entries);
         var effectTable = BuildTable(effectIds, entries);
         var highTable = BuildTable(highIds, entries);
-        return new SoundBank(weaponStateTable, effectTable, highTable);
+        return new SoundBank(weaponStateTable, effectTable, highTable, cvkChunks);
     }
 
     private static uint TagValue(string name)
@@ -219,12 +235,14 @@ public sealed class SoundBank
         return BinaryPrimitives.ReadUInt32LittleEndian(bytes);
     }
 
-    private static IEnumerable<(int Id, byte[] Payload)> EnumerateStreamedChunks(byte[] data, string tagName)
+    /// <summary>Every framed Cshd/Cvkh/Cvkb chunk of the archive, reassembled, in file order.</summary>
+    private static List<CvkChunkNode> ReadCvkChunks(byte[] data)
     {
-        uint targetTag = TagValue(tagName);
+        var chunks = new List<CvkChunkNode>();
         for (int p = 24; p + 12 <= data.Length; p += 4)
         {
-            if (BinaryPrimitives.ReadUInt32LittleEndian(data.AsSpan(p, 4)) != targetTag) continue;
+            uint tag = BinaryPrimitives.ReadUInt32LittleEndian(data.AsSpan(p, 4));
+            if (tag is not (CvkBankServices.CshdTag or CvkBankServices.CvkhTag or CvkBankServices.CvkbTag)) continue;
             if (BinaryPrimitives.ReadUInt32LittleEndian(data.AsSpan(p - 24, 4)) != ShocTag) continue;
             if (BinaryPrimitives.ReadUInt32LittleEndian(data.AsSpan(p - 8, 4)) != ShdrTag) continue;
 
@@ -234,8 +252,9 @@ public sealed class SoundBank
             // retain the audio loader's shorter-header and final-packet padding allowances.
             var payload = MisFile.ReassembleStreamedPayload(data, p - 24, payloadSize, 28, true);
             if (payload != null)
-                yield return (id, payload);
+                chunks.Add(new CvkChunkNode(tag, id, payload));
         }
+        return chunks;
     }
 
     private static Dictionary<byte, SoundBankEntry> BuildTable(

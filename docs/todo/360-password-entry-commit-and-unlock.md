@@ -1,4 +1,4 @@
-Status: PARTIAL — pkg 1230 attempt 2 delivered the FrontEnd Password logic (ten-letter entry, cursor, prompts, status text, sounds, commit and `gApplyPasswordUnlocks` in `PrecinctAssaultFrontEnd.cs` with `PasswordEntryScreenTests.cs`, plus worker-reported QEMU and mutation checks); the bounded expert correction slice (`70fabdf`) bounded per-frame prompt/palette drain at the `MenuFlow` password render seam and corrected the false suite baseline docs. Direct `PrecinctAssaultFrontEnd` methods are not the real playable `MenuFlow` host path; real `MenuFlow` password input/render/audio wiring, asset-free CI, and Kai's desktop/TV checks stay open. The profile-detail code display is delivered with TODO 322 (`ProfileSaveSystem.Draw`).
+Status: PARTIAL — the FrontEnd password logic and playable `MenuFlow` input, render and sound wiring are delivered; `GameClock` advancement was already present and is tested. The profile-detail code display was delivered with TODO 322. Asset-free CI and Kai's desktop/TV visual and gameplay checks remain open.
 
 ## Problem
 
@@ -136,7 +136,34 @@ ten-letter Password screen, not the eight-cell name grid and not `ProfileCardAda
   builds before `--no-build` tests, `FC_REQUIRE_RETAIL=1`):
   - `FutureCop.Assets.Tests`: build exit 0, test exit 0 — 6416 passed / 0 failed / 0 skipped.
   - `FutureCop.Gpu.Tests`: build exit 0, test exit 0 — 179 passed / 0 failed / 0 skipped.
-- Open (TODO 360 stays PARTIAL): real playable `MenuFlow` password input dispatch, host rendering
+- Open at `70fabdf` (historical): real playable `MenuFlow` password input dispatch, host rendering
   of the ten-letter row / highlight quad / prompts / status palette entry, password sound playback
   on the host mixer, `GameClock` advancement on front-end frames, the profile-detail/card-transfer
-  caller (blocked on TODO 340), asset-free CI, and Kai's desktop/TV visual and gameplay checks.
+  caller, asset-free CI, and Kai's desktop/TV visual and gameplay checks.
+
+## Host wiring increment (task/1230-360-fix)
+
+`MenuFlow` dispatches the retail actions from the playable panel, forwards the recorded item-handler
+sounds to the host mixer event in dispatcher order, renders the row, quad, status and both prompt
+slots, and pops only after a successful commit. `AdvanceFrontEnd` already advances the clock by five
+per frame (gFrameCallback.c:57-60); it was verified, not modified. `ProfileSaveSystem.Draw` has since
+been delivered by TODO 322. No decoder, packer or rumble changes were made.
+
+`PasswordHostTests` reaches the panel through `MenuFlow.HandleKey` and checks both cursor/letter
+wraps and cue IDs (gUpdateAndDrawFrontEndMenu.c:236-304, jtbl_800121A4 at asm/us/main.s:2697-2703,
+gUpdatePasswordScreen.c:127-178), both commits and the real unlock/list writes
+(gApplyPasswordUnlocks.c:211-265, gSetupPrecinctAssaultMissionList.c:49-58), and status palette,
+row and both prompt phases (gUpdatePasswordScreen.c:179-226, gDrawSlotStatusLine.c:37-60).
+The full boot-panel flat-background SHA-256 `f2f1d3c2b334ccc458edba1059b22a48aa8867349ecd7941f25b2ddbd9dd1aa6`
+is independently derived by interpreting SLUS_007.39's item draw and status-line pass with FE.MIS
+fonts and rasterising their packets; the reference interpreter hooks queue and quad emission and
+models VRAM, not a real GPU. The earlier pkg-1229 hashes remain checked for their original code layer.
+
+The task brief's invalid/valid cue and pop wording conflicts with retail: the zero-result failure
+sets `0x3AAC`, plays `0x4C`, and stays open; success plays `0x4D` and pops (gUpdatePasswordScreen.c:127-134).
+This increment follows retail, not the reversed brief. The focused host, direct-entry, code-display
+and caller-census filter passed 51 / 0 failed / 0 skipped, exit 0. Seventeen targeted forced-build
+mutations (direction wraps/dispatch, checksum, commit, sound forwarding, row, quad, prompts, palette
+and clock) each failed one selected regression and, after byte-identical restore and forced rebuild,
+passed it. Mutation details and final exact-SHA suite results are reported with the delivery;
+asset-free CI and Kai's desktop/TV playtests are still required.
