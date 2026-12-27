@@ -7,7 +7,7 @@ using Xunit;
 namespace FutureCop.Assets.Tests;
 
 /// <summary>
-/// TODO 364: solo second-pad input retention through the live <see cref="MenuFlow.Advance"/> path.
+/// Solo second-pad input retention through the live <see cref="MenuFlow.Advance"/> path.
 /// Retail refreshes both controller ports whatever the player count (gUpdateMappedPadWords.c:32-33
 /// via gStepGameplayFrameTime.c:97) and the one-player translate merges the second word's three
 /// weapon bits (gTranslatePadButtons.c:101-112; the @leaf 800576A8 solo check of

@@ -328,8 +328,9 @@ public sealed class CodeDisplayScreenProductionTests
 
     /// <summary>
     /// The lifecycle of D_8009F3C1 in the executable: image value 0, and two stores in the whole text,
-    /// inside the password commit (now ported as ApplyPasswordUnlocks) and the card profile load
-    /// (still unported with TODO 340). The other flag inputs start at 0 as well.
+    /// inside the password commit (ported as ApplyPasswordUnlocks) and the card profile load
+    /// (ported as the profile-load store in ProfileSaveSystem.cs:464). The other flag inputs start
+    /// at 0 as well.
     /// </summary>
     [RetailFact]
     public void PlayerWrapLimitIsTheImageByteWithTwoImageWriters()

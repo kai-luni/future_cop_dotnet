@@ -5,7 +5,7 @@ using Xunit;
 namespace FutureCop.Assets.Tests;
 
 /// <summary>
-/// TODO 360: the ten-letter password screen of func_8007F1F8 (gUpdatePasswordScreen.c) and its commit
+/// The ten-letter password screen of func_8007F1F8 (gUpdatePasswordScreen.c) and its commit
 /// func_8007EA78 (gApplyPasswordUnlocks.c), driven through the real PrecinctAssaultFrontEnd methods.
 /// The input mapping is pinned from the retail dispatcher gUpdateAndDrawFrontEndMenu.c (item handler
 /// actions: right 1, left 2, accept 3, up 4, down 5, draw 0) and the jump table jtbl_800121A4

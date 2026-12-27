@@ -172,7 +172,7 @@ public class EnemyWeaponFireTests
     }
 
     // func_8005F6E8:304-307 at the exact boundary. Independently derived pair
-    // (docs/todo/368-enemy-fire-dot-threshold.md): muzzle (0,0,0) -> target
+    // (retail evidence: gFireEntityWeapon.c:215-235,302-307): muzzle (0,0,0) -> target
     // (0x40000,0,0) normalises to aim X 0xFFE0 (sum 0x1000000, table index 0x100,
     // packed entry 0xFFE9, scale 0xFFE); facing X 0xF24E/0xF24F against that aim
     // give dots 0xF22F/0xF230 after the FMUL shift. Equality must take the fail
