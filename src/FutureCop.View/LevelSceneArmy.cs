@@ -98,6 +98,7 @@ public sealed partial class LevelScene
         // bank. Only key 2 carries 0x00; no mobile record uses it, and retail stays silent for it too
         // (func_80047284 skips the 0xFF slot). ArmyFireSoundTests pins these.
         world.OnSpawnDirectShot = _ => 0;
+        world.OnSpawnLobShotArgs = _ => 0;
         world.OnPlaySound = PlayWorldSound;
         // todo 253 (type-20 child): the +0x9C script block the mounted child copies from its carrier
         // (gInitActorFromSpawn.c:225-230) offsets into this pool; the arm gates it on its first byte.

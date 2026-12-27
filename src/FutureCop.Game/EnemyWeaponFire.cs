@@ -119,7 +119,16 @@ public static class EnemyWeaponFire
                     goto AimReady;
                 case 5: // types 4/20 (8005F6E8.c:259-267)
                     if ((a3 & 0xFF) == 0) goto SoundTail;
-                    ret = env.OnSpawnLobShot is null ? ThrowLob() : env.OnSpawnLobShot(type, s2.W1B);
+                    int dstX = s1 is not null ? s1.Vec5CX : unchecked(pos[0] + actor.FacingX);
+                    int dstY = s1 is not null ? s1.Vec5CY : unchecked(pos[1] + actor.FacingY);
+                    int dstZ = s1 is not null ? s1.Vec5CZ : unchecked(pos[2] + actor.FacingZ);
+                    ret = env.SpawnLobShot(new LobSpawnArgs(
+                        slot, s2, pos[0], pos[1], pos[2], dstX, dstY, dstZ, s4,
+                        type, (byte)s2.W1B, actor, s1)
+                    {
+                        ShooterRecordId = actor.Word14,
+                        Kind = actor.Type18,
+                    });
                     goto Tail;
                 case 6: // type 5 (8005F6E8.c:269-275)
                     if ((a3 & 0xFF) == 0) goto SoundTail;
@@ -290,8 +299,6 @@ public static class EnemyWeaponFire
 
     private static int ThrowJitter() => throw new NotImplementedException(
         "EnemyWeaponFire.cs: func_8005EE04 jitter projectile spawn (8005F6E8.c:376) is not part of this headless port");
-    private static int ThrowLob() => throw new NotImplementedException(
-        "EnemyWeaponFire.cs: func_8005E9E4 lob shot spawn (8005F6E8.c:264) is not part of this headless port");
     private static int ThrowStatic() => throw new NotImplementedException(
         "EnemyWeaponFire.cs: func_8005ECB8 static projectile spawn (8005F6E8.c:273) is not part of this headless port");
     private static int ThrowTargeted() => throw new NotImplementedException(

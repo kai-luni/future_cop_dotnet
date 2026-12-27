@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using FutureCop.Assets;
 using FutureCop.Game;
 using FutureCop.Game.Mech;
@@ -31,7 +32,11 @@ namespace FutureCop.View;
 /// One in-flight enemy direct shot as the scene entity pass draws it: the bolt model id (attack
 /// definition +0x20 aRSL entry) and the live flight state in world position units.
 /// </summary>
-public sealed record EnemyShotView(int ModelId, int X, int Y, int Z, int DirX, int DirY, int DirZ);
+public sealed record EnemyShotView(int ModelId, int X, int Y, int Z, int DirX, int DirY, int DirZ)
+{
+    /// <summary>Elapsed ticks since launch, advanced by the same message-6 steps as speed.</summary>
+    public int Age { get; init; }
+}
 
 /// <summary>
 /// One live muzzle effect of a fired weapon: the spawn column (attack definition W1B), the
@@ -64,14 +69,26 @@ public sealed class LevelEnemyFire
 
     private sealed class Shot
     {
+        public bool IsLob;
+        public byte ActionType;
+        /// <summary>Kind-7 <c>unk1C &lt; 0</c> copied onto action-0x14 burst children on a simultaneous map hit.</summary>
+        public bool PendingDetonate;
         public int X, Y, Z;
         public int DirX, DirY, DirZ;
+        public int VelX, VelY, VelZ;
+        public int Gravity;
+        public int BlastRadius;
+        public byte SecondaryColumn;
+        public int LeashHomeX, LeashHomeZ;
         public int Scale;
         public int Damage;
         public int ModelId;
         public int? ShooterRecordId;
+        public EnemyEntity? ShooterEnemyView;
+        public int ShooterViewId;
+        public LiveEntity? ShooterEntity;
         public byte Kind;
-        /// <summary>The shooter's +0x17 group byte at the launch (gSpawnDirectShot.c:76).</summary>
+        /// <summary>The shooter's +0x17 group byte at the launch (gSpawnDirectShot.c:76 / gSpawnLobShot.c:82).</summary>
         public byte Group;
         /// <summary>
         /// The live +0x84 speed word with its acceleration +0xD2 and limit +0xD4 &lt;&lt; 4
@@ -136,9 +153,11 @@ public sealed class LevelEnemyFire
     public Func<IReadOnlyList<(int X, int Z)>>? ViewGroundAnchors { get; set; }
     private (int X, int Z) _syncedPlayer;
     private readonly Dictionary<byte, SpawnTableEntry> _spawnRow0 = new();
+    private readonly Dictionary<byte, short> _blastRadiusByKey = new();
     private readonly List<SpawnedTableObject> _created = new();
     private readonly List<UnitBinding> _units = new();
     private readonly List<Shot> _shots = new();
+    private readonly List<Shot> _lobShots = new();
     private readonly List<MuzzleEffect> _muzzleEffects = new();
     private readonly EnemyEntity _playerView = new();
     /// <summary>unit.Id -> its view in the army world's candidate table, claimed on first sight.</summary>
@@ -156,6 +175,10 @@ public sealed class LevelEnemyFire
         // effect columns resolve against the mission's standalone tACT spawn-record stream.
         foreach (var entry in EnemySpawnTable.ScanBank(mission, 0))
             _spawnRow0[entry.Column] = entry;
+        // Scan tACT type-0x62 entries for def +0x0E (obj->unk02, shifted << 4 into kind-7 +0xB0
+        // blast radius by gSpawnLobShot.c:97 -> gInitLinkedProjectile.c:134, and >> 4 into kind-2
+        // +0xD0 by gSpawnDirectShot.c:110 -> gProjectileInit.c:236).
+        ReadAttackBlastRadii(mission, _blastRadiusByKey);
         SpawnFactory = SpawnTableFactory.FromMission(mission);
         World = new EnemyWorld(0, 64)
         {
@@ -190,6 +213,7 @@ public sealed class LevelEnemyFire
         };
         World.OnPlaySound = (id, x, z, arg) => OnPlaySound?.Invoke(id, x, z, arg);
         World.OnSpawnDirectShot = _ => 1;
+        World.OnSpawnLobShotArgs = _ => 1;
         // Types 0x0C and 0x04 of the shipped table spawn tracers / target messages. The headless view
         // only records them; the renderer has no tracer pool yet.
         World.OnSpawnTracerBeam = (_, _, _, _) => 1;
@@ -216,8 +240,15 @@ public sealed class LevelEnemyFire
     /// <summary>Direct shots currently in flight.</summary>
     public int ShotCount => _shots.Count;
 
-    /// <summary>Clears all in-flight direct shots (used by scene-diff tests).</summary>
-    internal void ClearShots() => _shots.Clear();
+    /// <summary>Kind-7 enemy lob shots currently in flight (gSpawnLobShot -> func_80036E6C).</summary>
+    public int LobShotCount => _lobShots.Count;
+
+    /// <summary>Clears all in-flight direct and lob shots (used by scene-diff tests).</summary>
+    internal void ClearShots()
+    {
+        _shots.Clear();
+        _lobShots.Clear();
+    }
 
     /// <summary>
     /// The shots in flight in spawn order as (muzzle X/Y/Z, direction X/Y/Z) pairs: the observable
@@ -234,7 +265,11 @@ public sealed class LevelEnemyFire
     /// at 8005F6E8.c:415), and X/Y/Z is the per-frame position <see cref="Tick"/> integrates.
     /// </summary>
     public IReadOnlyList<EnemyShotView> ShotViews =>
-        _shots.Select(s => new EnemyShotView(s.ModelId, s.X, s.Y, s.Z, s.DirX, s.DirY, s.DirZ)).ToArray();
+        _shots.Select(s => new EnemyShotView(s.ModelId, s.X, s.Y, s.Z, s.DirX, s.DirY, s.DirZ) { Age = s.Age }).ToArray();
+
+    /// <summary>Kind-7 enemy lob shots currently in flight as draw views.</summary>
+    public IReadOnlyList<EnemyShotView> LobShotViews =>
+        _lobShots.Select(s => new EnemyShotView(s.ModelId, s.X, s.Y, s.Z, s.DirX, s.DirY, s.DirZ) { Age = s.Age }).ToArray();
 
     /// <summary>
     /// Live muzzle effects drained from the gSpawnTypeAtOwner fire tail (8005F6E8.c:431-441):
@@ -405,7 +440,7 @@ public sealed class LevelEnemyFire
             effect.Age += delta;
             if (effect.Age > MuzzleEffectLifetime) _muzzleEffects.RemoveAt(i);
         }
-        AdvanceShots(delta, player, playerCoord, world);
+        AdvanceShots(delta, player, playerCoord, world, environment);
     }
 
     private bool PlayerMatchesClass(AttackSlot slot) => slot.TargetClass06 switch
@@ -430,8 +465,15 @@ public sealed class LevelEnemyFire
     {
         if (environment.DirectShots.Count > 0)
         {
-            foreach (var args in environment.DirectShots) SpawnShot(args, ShooterGroup(args, world));
+            foreach (var args in environment.DirectShots)
+                SpawnShot(args, ResolveShooterEntity(args.Slot, args.ShooterRecordId, world)?.Group17 ?? 0);
             environment.DirectShots.Clear();
+        }
+        if (environment.LobShotRequests.Count > 0)
+        {
+            foreach (var args in environment.LobShotRequests)
+                SpawnLobShot(args, ResolveShooterEntity(args.Slot, args.ShooterRecordId, world));
+            environment.LobShotRequests.Clear();
         }
         if (environment.TypeAtOwnerSpawns.Count > 0)
         {
@@ -477,31 +519,97 @@ public sealed class LevelEnemyFire
     }
 
     /// <summary>
-    /// The live +0x17 byte of the entity that fired: gSpawnDirectShot.c:76 copies <c>ent-&gt;unk17</c>
-    /// into the projectile's source block. The request names its shooter by the attack slot it was
-    /// fired from, which one entity owns; units of one spawner share their record id. The drone keeps
-    /// its three slots in the strategic-drone body, so its block is matched by the id.
+    /// Resolves the live entity that fired: gSpawnDirectShot.c:76 / gSpawnLobShot.c:82 copies
+    /// <c>ent-&gt;unk17</c> into the projectile's source block, and gSpawnLobShot.c:105 ->
+    /// gInitLinkedProjectile.c:137 stores <c>ent</c> at <c>unkC0</c> for message-10 filtering and
+    /// message-4 radial blast source attribution (<c>gUpdateLinkedDamageSource.c:63</c>).
     /// </summary>
-    private static byte ShooterGroup(DirectSpawnArgs args, EntityWorld world)
+    private static LiveEntity? ResolveShooterEntity(AttackSlot slot, int? shooterRecordId, EntityWorld world)
     {
         foreach (var entity in world.Units)
         {
             bool fired = entity switch
             {
-                SpawnedCsacUnit unit => ReferenceEquals(unit.AttackSlot, args.Slot)
-                    || ReferenceEquals(unit.LinkedTurret?.Slot, args.Slot)
-                    || ReferenceEquals(unit.LinkedProp?.Slot, args.Slot),
-                CactLinkedPropBase prop => ReferenceEquals(prop.Placement.Slot, args.Slot),
-                CactClassFiveEntity carrier => ReferenceEquals(carrier.ArmyHandler?.Slot, args.Slot),
-                MountedCarrierChildEntity part => ReferenceEquals(part.Attack?.Slot, args.Slot),
-                CaptureObjective outpost => ReferenceEquals(outpost.Slot, args.Slot),
+                SpawnedCsacUnit unit => ReferenceEquals(unit.AttackSlot, slot)
+                    || ReferenceEquals(unit.LinkedTurret?.Slot, slot)
+                    || ReferenceEquals(unit.LinkedProp?.Slot, slot),
+                CactLinkedPropBase prop => ReferenceEquals(prop.Placement.Slot, slot),
+                CactClassFiveEntity carrier => ReferenceEquals(carrier.ArmyHandler?.Slot, slot),
+                MountedCarrierChildEntity part => ReferenceEquals(part.Attack?.Slot, slot),
+                CaptureObjective outpost => ReferenceEquals(outpost.Slot, slot),
                 _ => false,
             };
-            if (fired) return entity.Group17;
+            if (fired) return entity;
         }
         foreach (var entity in world.ExtraRadialRecipients)
-            if (entity.RecordId == args.ShooterRecordId) return entity.Group17;
-        return 0;
+            if (entity.RecordId == shooterRecordId) return entity;
+        return null;
+    }
+
+    private static void ReadAttackBlastRadii(ReadOnlySpan<byte> data, Dictionary<byte, short> dst)
+    {
+        const uint tact = 0x74414354;
+        for (int p = 0; p + 12 <= data.Length; p += 4)
+        {
+            if (BinaryPrimitives.ReadUInt32LittleEndian(data.Slice(p, 4)) != tact) continue;
+            int length = (int)BinaryPrimitives.ReadUInt32LittleEndian(data.Slice(p + 4, 4));
+            if (length < 0x14 + 0x20 || p + length > data.Length) continue;
+            if (data[p + 8 + 4] != 0x62) continue;
+            int e = p + 8 + 0x14;
+            dst.TryAdd(data[e], BinaryPrimitives.ReadInt16LittleEndian(data.Slice(e + 0x0E, 2)));
+        }
+    }
+
+    private void SpawnLobShot(LobSpawnArgs args, LiveEntity? shooterEntity)
+    {
+        // gSpawnLobShot.c:110-113: lift pos.Y by model frame-0 radius << 4 in place before copying
+        // args.position and running gSolveLobVector(obj->unk06 << 4, &sub, pos, a6, obj->unk0A << 4).
+        int lift = ResolveModel?.Invoke(args.Def.ResolvedW20) is { } model ? LevelWeapons.LaunchLift(model) : 0;
+        int[] lifted = { args.MuzzleX, unchecked(args.MuzzleY + lift), args.MuzzleZ };
+        int gravity = unchecked((short)args.Def.W16) << 4;
+        int[] velocity = LobMotion.Solve(
+            unchecked((short)args.Def.W12) << 4,
+            lifted,
+            new[] { args.TargetX, args.TargetY, args.TargetZ },
+            gravity);
+        var dir = new[] { velocity[0], velocity[1], velocity[2] };
+        int speed = MechMath.VectorLength3D(dir[0], dir[1], dir[2]) / 300;
+        MechMath.Normalize(dir);
+        short rawW0E = _blastRadiusByKey.TryGetValue(args.Def.Key, out var r) ? r : (short)0;
+        _lobShots.Add(new Shot
+        {
+            IsLob = true,
+            ActionType = args.ShotType,
+            X = lifted[0],
+            Y = lifted[1],
+            Z = lifted[2],
+            HomeX = lifted[0],
+            HomeY = lifted[1],
+            HomeZ = lifted[2],
+            LeashHomeX = args.Shooter.Vec5CX,
+            LeashHomeZ = args.Shooter.Vec5CZ,
+            VelX = velocity[0],
+            VelY = velocity[1],
+            VelZ = velocity[2],
+            DirX = dir[0],
+            DirY = dir[1],
+            DirZ = dir[2],
+            Gravity = gravity,
+            BlastRadius = rawW0E << 4,
+            SecondaryColumn = args.Column,
+            Scale = speed,
+            Speed = speed,
+            Damage = args.Def.W0C,
+            ModelId = args.Def.ResolvedW20,
+            ShooterRecordId = args.ShooterRecordId,
+            ShooterEnemyView = args.Shooter,
+            ShooterViewId = args.Shooter.Id,
+            ShooterEntity = shooterEntity,
+            Kind = args.Kind,
+            Group = shooterEntity?.Group17 ?? 0,
+            SlotIndex = (byte)args.Def.W1A,
+            Leash = 0x58000,
+        });
     }
 
     private void SpawnShot(DirectSpawnArgs args, byte group)
@@ -535,9 +643,10 @@ public sealed class LevelEnemyFire
         });
     }
 
-    private void AdvanceShots(int delta, PlayerUnit player, CollisionCoord playerCoord, EntityWorld world)
+    private void AdvanceShots(int delta, PlayerUnit player, CollisionCoord playerCoord, EntityWorld world,
+        EnemyWorld environment)
     {
-        if (_shots.Count == 0) return;
+        if (_shots.Count == 0 && _lobShots.Count == 0) return;
         var active = world.Active.ToArray();
         for (int i = _shots.Count - 1; i >= 0; i--)
         {
@@ -561,6 +670,164 @@ public sealed class LevelEnemyFire
             int dist = Octagonal(leashX, leashY, leashZ);
             if (hit || dist > shot.Leash || shot.Age > 0x5DC) _shots.RemoveAt(i);
         }
+        List<Shot>? burstChildren = null;
+        for (int i = _lobShots.Count - 1; i >= 0; i--)
+        {
+            var lob = _lobShots[i];
+            lob.Age += delta;
+            AdvanceLobShot(i, lob, delta, player, playerCoord, world, active, environment, ref burstChildren);
+        }
+        if (burstChildren is not null)
+            _lobShots.AddRange(burstChildren);
+    }
+
+    /// <summary>
+    /// Kind-7 lob tick (<c>func_80036E6C</c> message 6 via <c>jtbl_80011380</c> ->
+    /// <c>gStepBurstProjectileMotion.c:121-178</c>, basis selection <c>gHandleProjectileMsg.c:146-160</c>,
+    /// and message-4 detonation <c>gUpdateLinkedDamageSource.c:62-64</c>).
+    /// </summary>
+    private void AdvanceLobShot(int index, Shot shot, int delta, PlayerUnit player, CollisionCoord playerCoord,
+        EntityWorld world, LiveEntity[] active, EnemyWorld environment, ref List<Shot>? burstChildren)
+    {
+        // gStepBurstProjectileMotion.c:131-133: drop stale shooter link unkC0 when its +0x08 id changed.
+        if (shot.ShooterEnemyView is not null && shot.ShooterEnemyView.Id != shot.ShooterViewId)
+        {
+            shot.ShooterEnemyView = null;
+            shot.ShooterEntity = null;
+        }
+        if (shot.ShooterEntity is { RuntimeId: 0 } shooterEntity
+            && !world.ExtraRadialRecipients.Contains(shooterEntity))
+        {
+            shot.ShooterEntity = null;
+            shot.ShooterEnemyView = null;
+        }
+
+        // gStepBurstProjectileMotion.c:136-141: downward bias with apex crossing detection.
+        int oldVy = shot.VelY;
+        int newVy = unchecked(oldVy - (shot.Gravity * delta) / 300);
+        shot.VelY = newVy;
+        bool crossedZero = oldVy >= 0 && newVy < 0;
+
+        // gStepBurstProjectileMotion.c:143-149: swept move by delta * 218 with floor-testing ray;
+        // a map hit refuses the step (keeps pre-step position) and marks unk1C = -1.
+        int stepScale = unchecked(delta * 218);
+        int nextX = unchecked(shot.X + (int)(((long)shot.VelX * stepScale) >> 16));
+        int nextY = unchecked(shot.Y + (int)(((long)shot.VelY * stepScale) >> 16));
+        int nextZ = unchecked(shot.Z + (int)(((long)shot.VelZ * stepScale) >> 16));
+        bool mapHit = MechCollision.Ray(_map,
+            new Vec3(shot.X, shot.Y, shot.Z),
+            new Vec3(nextX, nextY, nextZ),
+            floors: true, callerS1: 0).Result != 0;
+        if (!mapHit)
+        {
+            shot.X = nextX;
+            shot.Y = nextY;
+            shot.Z = nextZ;
+        }
+
+        // gStepBurstProjectileMotion.c:151-153: refresh direction and speed = len / 300.
+        var dir = new[] { shot.VelX, shot.VelY, shot.VelZ };
+        shot.Speed = MechMath.VectorLength3D(dir[0], dir[1], dir[2]) / 300;
+        MechMath.Normalize(dir);
+        shot.DirX = dir[0];
+        shot.DirY = dir[1];
+        shot.DirZ = dir[2];
+
+        // gStepBurstProjectileMotion.c:155-177 + gAllocAndLinkEntity.c + gRunSessionFrame.c:224-232:
+        // action 0x14 (20) allocates four class-4 children onto D_8009FA40 when vertical motion
+        // crosses from >= 0 to < 0, copying *self (including live unkC0 link, unk78/unk84, and
+        // unk1C = -1 if mapHit already set it). Because D_800A8F90 was built before message 6,
+        // the children are admitted on the NEXT frame, where they run message 6, check their own
+        // 0x58000 leash, and then receive deferred message 4 in gProcessDeferredEntityUpdates if
+        // PendingDetonate (unk1C < 0) was copied or triggered.
+        if (shot.ActionType == 20 && crossedZero)
+        {
+            burstChildren ??= new List<Shot>(4);
+            var rng = environment.Random;
+            for (int c = 0; c < 4; c++)
+            {
+                int vx = unchecked(shot.VelX + ((c & 1) != 0 ? 0x2000 : -0x2000) + ((int)(rng() & 0x3FFF) - 0x2000));
+                int vy = unchecked(shot.VelY - ((int)(rng() & 0x1FFF) + (c << 13)));
+                int vz = unchecked(shot.VelZ + ((c & 2) != 0 ? 0x2000 : -0x2000) + ((int)(rng() & 0x3FFF) - 0x2000));
+                burstChildren.Add(new Shot
+                {
+                    IsLob = true,
+                    ActionType = 4,
+                    PendingDetonate = shot.PendingDetonate || mapHit,
+                    X = shot.X,
+                    Y = shot.Y,
+                    Z = shot.Z,
+                    HomeX = shot.X,
+                    HomeY = shot.Y,
+                    HomeZ = shot.Z,
+                    LeashHomeX = shot.LeashHomeX,
+                    LeashHomeZ = shot.LeashHomeZ,
+                    VelX = vx,
+                    VelY = vy,
+                    VelZ = vz,
+                    DirX = shot.DirX,
+                    DirY = shot.DirY,
+                    DirZ = shot.DirZ,
+                    Gravity = shot.Gravity,
+                    BlastRadius = shot.BlastRadius,
+                    SecondaryColumn = shot.SecondaryColumn,
+                    Scale = shot.Speed,
+                    Speed = shot.Speed,
+                    Damage = shot.Damage,
+                    ModelId = shot.ModelId,
+                    ShooterRecordId = shot.ShooterRecordId,
+                    ShooterEnemyView = shot.ShooterEnemyView,
+                    ShooterViewId = shot.ShooterViewId,
+                    ShooterEntity = shot.ShooterEntity,
+                    Kind = shot.Kind,
+                    Group = shot.Group,
+                    SlotIndex = shot.SlotIndex,
+                    Leash = shot.Leash,
+                });
+            }
+        }
+
+        // gHandleProjectileMsg.c:158-160: planar distance > 0x58000 from unkC8 calls gRetireEntity
+        // directly inside message 6, zeroing +0x08 so neither pair collision nor message-4 blast runs.
+        bool leashExpired = EnemyMath.ApproxDistanceXz(
+            new[] { shot.X, shot.Y, shot.Z }, new[] { shot.LeashHomeX, 0, shot.LeashHomeZ }) > 0x58000;
+        if (leashExpired)
+        {
+            _lobShots.RemoveAt(index);
+            return;
+        }
+
+        // gHandleProjectileMsg.c:146-157: near-z basis choice for pair test.
+        int[] basis = Math.Abs(shot.DirX) + Math.Abs(shot.DirY) < 0x10
+            ? ShotMotion.FlightBasisYZ(dir)
+            : ShotMotion.FlightBasis(dir);
+        CollisionCoord shotCoord = ResolveModel?.Invoke(shot.ModelId) is { } lobModel
+            ? CollisionCoord.FromModel(shot.X, shot.Y, shot.Z, lobModel, basis: basis)
+            : new CollisionCoord(shot.X, shot.Y, shot.Z, 0, 0, 0);
+        bool contactHit = DeliverContacts(shot, shotCoord, player, playerCoord, world, active);
+        if (shot.PendingDetonate || mapHit || contactHit)
+        {
+            DetonateLob(shot, player, world);
+            _lobShots.RemoveAt(index);
+        }
+    }
+
+    /// <summary>
+    /// Kind-7 message 4 (<c>jtbl_80011380</c> -> 0x80036FCC -> <c>gUpdateLinkedDamageSource.c:62-64</c>):
+    /// calls <c>gApplyRadialContactDamage(self->unk50, self->unk1A, self->unkB0, self->unkC0)</c>
+    /// when <c>unkB0 &gt; 0</c>, passing the shooter entity's <c>+0x14</c> (without the projectile's
+    /// <c>0x8000</c> bit) and <c>unkC0</c>, or <c>0/null</c> once the shooter retired.
+    /// </summary>
+    private static void DetonateLob(Shot shot, PlayerUnit player, EntityWorld world)
+    {
+        if (shot.BlastRadius <= 0) return;
+        bool shooterLive = shot.ShooterEnemyView is not null;
+        uint sourceWord = shooterLive ? (uint)(shot.ShooterRecordId ?? 0) : 0u;
+        LiveEntity? source = shooterLive ? shot.ShooterEntity : null;
+        RadialContactDamage.Apply(world, new[] { shot.X, shot.Y, shot.Z },
+            unchecked((short)shot.Damage), shot.BlastRadius, sourceWord, source);
+        if (player.Health < 0 && !player.Dead)
+            player.HandleMessage(4, world, null);
     }
 
     private bool DeliverContacts(Shot shot, CollisionCoord shotCoord, PlayerUnit player,
@@ -627,8 +894,19 @@ public sealed class LevelEnemyFire
 
     private static bool PassesShotGate(Shot shot, LiveEntity target)
     {
-        // gHandleDirectShotProjectile.c:127-143 rejects the owner by masked record id and
-        // rejects same-kind type-2 projectiles. It does not compare teams for other entities.
+        // Kind-7 msg 10 (jtbl_80011380 -> 0x80036F94, gHandleProjectileMsg.c:175-182): reject when
+        // self->unk14 == other->unk14 or self->unkC0 == other (shooter link, cleared if retired).
+        if (shot.IsLob)
+        {
+            if (shot.ShooterEntity is not null && ReferenceEquals(shot.ShooterEntity, target))
+                return false;
+            if (shot.ShooterEntity is null && shot.ShooterEnemyView is not null
+                && shot.ShooterRecordId is int lobOwner && (lobOwner & 0x3FFF) == (target.RecordId & 0x3FFF))
+                return false;
+            return true;
+        }
+        // Kind-2 msg 10 (gHandleDirectShotProjectile.c:127-143): reject same shooter and same-kind
+        // type-2 projectiles.
         if (shot.ShooterRecordId is int owner && (owner & 0x3FFF) == (target.RecordId & 0x3FFF))
             return false;
         return target is not ProjectileContact other || other.Kind != shot.Kind;

@@ -634,6 +634,295 @@ public sealed class BaseEntityShotQueryTests
         Assert.True(launchDiffs > 0, "receiver grid did not distinguish spinning pose from launch pose");
     }
 
+    /// <summary>
+    /// TODO 361: LAX2 type-5 Cact record 22 carries key 2 / action 4 (0x1bdd7c: w0c=75, w0e=0,
+    /// w12=20, w16=6144, w1b=0xe4, model 100). Placing the player in front of it and stepping
+    /// AdvanceSoloFrame reaches gFireEntityWeapon case 4 -> gSpawnLobShot (func_8005E9E4) ->
+    /// kind-7 handler func_80036E6C (lifted launch, LobMotion.Solve, gStepBurstProjectileMotion).
+    /// </summary>
+    [MissionFact("CW/LAX2.MIS")]
+    public void EnemyLob_Lax2Record22SpawnsAndFliesKind7Projectile()
+    {
+        var scene = new LevelScene(RetailMissions.Find("CW/LAX2.MIS")!) { EnableCsacSpawner = true };
+        scene.EnableMechMovement();
+        scene.EnableFiring();
+        var actor = scene.Entities!.Units.OfType<CactClassFiveEntity>().Single(c => c.RecordId == 22);
+        var slot = actor.ArmyHandler!.Slot;
+        Assert.Equal(2, slot.Definition!.Key);
+        Assert.Equal(4, slot.Definition.Type);
+        var model = scene.ModelById(slot.Definition.ResolvedW20)!;
+        int expectedLift = LevelWeapons.LaunchLift(model);
+        Assert.True(expectedLift > 0);
+
+        int px = actor.X + (int)((long)actor.DirX * 16000 >> 16);
+        int pz = actor.Z + (int)((long)actor.DirZ * 16000 >> 16);
+        PutWalker(scene, scene.Walker!, px, actor.Y, pz);
+        scene.PlayerUnit!.Health = 400;
+
+        var army = scene.ArmyAttackWorld!;
+        (int X, int Y, int Z)? observedMuzzle = null;
+        var realMuzzle = army.TransformPartVertex!;
+        army.TransformPartVertex = (s, a) =>
+        {
+            var m = realMuzzle(s, a);
+            if (ReferenceEquals(s, slot)) observedMuzzle = m;
+            return m;
+        };
+
+        var fire = scene.EnemyFire!;
+        int targetY = scene.Walker!.Y;
+        scene.AdvanceSoloFrame(RetailClock.LocomotionTicks, 1, 0, AnalogPad.Digital);
+
+        Assert.NotNull(observedMuzzle);
+        Assert.True(fire.LobShotCount > 0, "LAX2 record 22 should spawn a live kind-7 lob shot");
+        var view = Assert.Single(fire.LobShotViews, v => v.ModelId == slot.Definition.ResolvedW20);
+        // gSpawnLobShot.c:110 lifts muzzle.Y by model frame-0 radius << 4 before gSolveLobVector.
+        int[] lifted = { observedMuzzle!.Value.X, observedMuzzle.Value.Y + expectedLift, observedMuzzle.Value.Z };
+        int[] dst = { px, targetY, pz };
+        int[] expectedVel = LobMotion.Solve(unchecked((short)slot.Definition.W12) << 4, lifted, dst,
+            unchecked((short)slot.Definition.W16) << 4);
+        int gravity = unchecked((short)slot.Definition.W16) << 4;
+        int vy1 = expectedVel[1] - (gravity * RetailClock.LocomotionTicks) / 300;
+        int step = RetailClock.LocomotionTicks * 218;
+        int ex1 = lifted[0] + (int)(((long)expectedVel[0] * step) >> 16);
+        int ey1 = lifted[1] + (int)(((long)vy1 * step) >> 16);
+        int ez1 = lifted[2] + (int)(((long)expectedVel[2] * step) >> 16);
+        Assert.Equal((ex1, ey1, ez1), (view.X, view.Y, view.Z));
+        Assert.Equal(RetailClock.LocomotionTicks, view.Age);
+
+        // Frame 1: verify second-step gravity integration and message-11 contact delivery with
+        // retail kind-7 speed (VectorLength3D(vel)/300), health 0x28 and W0C damage 75.
+        int vy2 = vy1 - (gravity * RetailClock.LocomotionTicks) / 300;
+        int ex2 = ex1 + (int)(((long)expectedVel[0] * step) >> 16);
+        int ey2 = ey1 + (int)(((long)vy2 * step) >> 16);
+        int ez2 = ez1 + (int)(((long)expectedVel[2] * step) >> 16);
+        var receiver = new Receiver();
+        receiver.Place(ex2, ey2, ez2, 0x1000);
+        scene.Entities.Spawn(receiver);
+        scene.AdvanceSoloFrame(RetailClock.LocomotionTicks, 1, 0, AnalogPad.Digital);
+        var hit = Assert.Single(receiver.Hits, h => h.Record == 22);
+        Assert.Equal((ex2, ey2, ez2), hit.Shot.Position);
+        Assert.Equal(0x28, hit.Answers[0]); // gSpawnLobShot.c:92 args.unk18 = 0x28
+        Assert.Equal(MechMath.VectorLength3D(expectedVel[0], vy2, expectedVel[2]) / 300, hit.Answers[4]);
+        Assert.Equal((short)75, hit.Shot.Word1A); // def +0x0C (W0C)
+    }
+
+    /// <summary>
+    /// TODO 361: M3A type-8 Cact turret record 267 (and 72/75/78) carries key 13 / action 4
+    /// (0x1ad04c: w0c=200, w0e=614 -> blast radius 9824, w12=23, w16=8192, model 81). Verifies real
+    /// production reach, kind-7 flight, exact shooter attribution and exact independent QEMU-MIPS
+    /// gApplyRadialContactDamage (func_800410BC) falloff: 116 at dx=0x1000 (4096) and 74 at dx=0x1800 (6144).
+    /// </summary>
+    [MissionFact("CW/M3A.MIS")]
+    public void EnemyLob_M3aTurretRecord267SpawnsKind7ShotAndBlastsOnImpact()
+    {
+        var scene = new LevelScene(RetailMissions.Find("CW/M3A.MIS")!) { EnableCsacSpawner = true };
+        scene.EnableMechMovement();
+        scene.EnableFiring();
+        var turret = scene.Entities!.Units.OfType<CactLinkedPropEntity>().Single(c => c.RecordId == 267);
+        var slot = turret.Placement.Slot;
+        Assert.Equal(13, slot.Definition!.Key);
+        Assert.Equal(4, slot.Definition.Type);
+
+        var fire = scene.EnemyFire!;
+        EnemyShotView? lob = null;
+        for (int f = 0; f < 120 && lob is null; f++)
+        {
+            PutWalker(scene, scene.Walker!, turret.X + 0x6000, turret.Y, turret.Z);
+            scene.PlayerUnit!.Health = 400;
+            scene.AdvanceSoloFrame(RetailClock.LocomotionTicks, 1, 0, AnalogPad.Digital);
+            lob = fire.LobShotViews.FirstOrDefault(v => v.ModelId == slot.Definition.ResolvedW20);
+        }
+        Assert.NotNull(lob);
+
+        // Place two bystanders at fixed planar offsets dx=0x1000 (4096) and dx=0x1800 (6144) from
+        // the pre-step shot position. Because gStepBurstProjectileMotion.c:143-149 refuses the step
+        // on map hit, detonation occurs at that exact pre-step position, so planar distances are
+        // exactly 4096 and 6144 (QEMU-MIPS func_800410BC oracle: 116 and 74 for strength=200, radius=9824).
+        var bystanderNear = new RadialListener(0x3FF2);
+        var bystanderFar = new RadialListener(0x3FF3);
+        int impactCount = 0;
+        for (int f = 0; f < 180 && bystanderNear.RadialHits == 0; f++)
+        {
+            var current = fire.LobShotViews.FirstOrDefault(v => v.ModelId == slot.Definition.ResolvedW20);
+            if (current is not null)
+            {
+                bystanderNear.Place(current.X + 0x1000, current.Y, current.Z);
+                bystanderFar.Place(current.X + 0x1800, current.Y, current.Z);
+                if (bystanderNear.RuntimeId == 0) scene.Entities.Spawn(bystanderNear);
+                if (bystanderFar.RuntimeId == 0) scene.Entities.Spawn(bystanderFar);
+            }
+            scene.PlayerUnit!.Health = 400;
+            scene.AdvanceSoloFrame(RetailClock.LocomotionTicks, 1, 0, AnalogPad.Digital);
+            if (current is not null && !fire.LobShotViews.Any(v => v.ModelId == slot.Definition.ResolvedW20))
+                impactCount++;
+        }
+        Assert.True(bystanderNear.RadialHits > 0, $"M3A lob detonation should deliver radial blast (impacts {impactCount})");
+        Assert.NotNull(bystanderNear.LastAreaHit);
+        Assert.NotNull(bystanderFar.LastAreaHit);
+        Assert.Equal(267u, bystanderNear.LastAreaHit!.SourceWord);
+        Assert.Same(turret, bystanderNear.LastAreaHit.Source);
+        Assert.Equal((ushort)116, bystanderNear.LastAreaHit.Amount); // QEMU-MIPS func_800410BC(200, 9824, d=4096)
+        Assert.Equal((ushort)74, bystanderFar.LastAreaHit!.Amount);  // QEMU-MIPS func_800410BC(200, 9824, d=6144)
+    }
+
+    /// <summary>
+    /// TODO 361: OV Cact record 330 (type 5, key 6, action 0x14 = 20 burst lob: 0x1d1cd0, w0c=50,
+    /// w0e=204, w12=13, w16=2867, model 17). Verifies production reach and action-0x14 apex burst
+    /// into four class-4 children (gStepBurstProjectileMotion.c:155-177).
+    /// </summary>
+    [MissionFact("CW/OV.MIS")]
+    public void EnemyLob_OvRecord330SpawnsAction14BurstShot()
+    {
+        var scene = new LevelScene(RetailMissions.Find("CW/OV.MIS")!) { EnableCsacSpawner = true };
+        scene.EnableMechMovement();
+        scene.EnableFiring();
+        var actor = scene.Entities!.Units.OfType<CactClassFiveEntity>().Single(c => c.RecordId == 330);
+        var slot = actor.ArmyHandler!.Slot;
+        Assert.Equal(6, slot.Definition!.Key);
+        Assert.Equal(0x14, slot.Definition.Type);
+
+        var fire = scene.EnemyFire!;
+        int maxModel17 = 0;
+        for (int f = 0; f < 120; f++)
+        {
+            int px = actor.X + (int)((long)actor.DirX * 0x8000 >> 16);
+            int pz = actor.Z + (int)((long)actor.DirZ * 0x8000 >> 16);
+            PutWalker(scene, scene.Walker!, px, actor.Y, pz);
+            scene.PlayerUnit!.Health = 400;
+            scene.AdvanceSoloFrame(RetailClock.LocomotionTicks, 1, 0, AnalogPad.Digital);
+            int count = fire.LobShotViews.Count(v => v.ModelId == slot.Definition.ResolvedW20);
+            if (count > maxModel17) maxModel17 = count;
+            if (maxModel17 >= 5) break; // parent + 4 burst children
+        }
+        Assert.True(maxModel17 >= 5, $"OV action-0x14 lob should burst into 4 children (max simultaneous {maxModel17})");
+    }
+
+    /// <summary>
+    /// TODO 361 fidelity (focused adapter checks for retired-shooter source clearing, leash-before-blast
+    /// retirement, and next-frame action-0x14 burst child timing per gAllocAndLinkEntity + gRunSessionFrame):
+    /// Part 1 retires M3A turret 267 while its lob is in flight -> blast source becomes 0/null with exact
+    /// QEMU-MIPS falloff 116 at dx=0x1000.
+    /// Part 2 (focused adapter fixture) verifies planar distance &gt; 0x58000 from unkC8 retires via
+    /// gRetireEntity in message 6 without running message-4 radial blast even on a simultaneous map hit.
+    /// Part 3 (focused adapter fixture) verifies action-0x14 apex crossing + map hit on a beyond-leash
+    /// parent defers burst children to the next frame rather than detonating 4x before the parent leash.
+    /// </summary>
+    [MissionFact("CW/M3A.MIS")]
+    public void EnemyLob_RetiredShooterClearsBlastSourceAndLeashExpirySkipsBlast()
+    {
+        // Part 1: retire shooter while its M3A key-13 lob is in flight -> blast source becomes 0/null.
+        var scene = new LevelScene(RetailMissions.Find("CW/M3A.MIS")!) { EnableCsacSpawner = true };
+        scene.EnableMechMovement();
+        scene.EnableFiring();
+        var turret = scene.Entities!.Units.OfType<CactLinkedPropEntity>().Single(c => c.RecordId == 267);
+        var slot = turret.Placement.Slot;
+        var fire = scene.EnemyFire!;
+        EnemyShotView? lob = null;
+        for (int f = 0; f < 120 && lob is null; f++)
+        {
+            PutWalker(scene, scene.Walker!, turret.X + 0x6000, turret.Y, turret.Z);
+            scene.PlayerUnit!.Health = 400;
+            scene.AdvanceSoloFrame(RetailClock.LocomotionTicks, 1, 0, AnalogPad.Digital);
+            lob = fire.LobShotViews.FirstOrDefault(v => v.ModelId == slot.Definition!.ResolvedW20);
+        }
+        Assert.NotNull(lob);
+
+        LiveEntity.Retire(turret, scene.Entities);
+        var shooterView = scene.ArmyAttackWorld!.Entities.FirstOrDefault(e => e.Word14 == 267 && e.Id > 0);
+        if (shooterView is not null) shooterView.Id = 0;
+
+        var bystander = new RadialListener(0x3FF2);
+        for (int f = 0; f < 180 && bystander.RadialHits == 0; f++)
+        {
+            var current = fire.LobShotViews.FirstOrDefault(v => v.ModelId == slot.Definition!.ResolvedW20);
+            if (current is not null)
+            {
+                bystander.Place(current.X + 0x1000, current.Y, current.Z);
+                if (bystander.RuntimeId == 0) scene.Entities.Spawn(bystander);
+            }
+            scene.PlayerUnit!.Health = 400;
+            scene.AdvanceSoloFrame(RetailClock.LocomotionTicks, 1, 0, AnalogPad.Digital);
+        }
+        Assert.True(bystander.RadialHits > 0, "retired-shooter lob should still detonate");
+        Assert.Equal(0u, bystander.LastAreaHit!.SourceWord);
+        Assert.Null(bystander.LastAreaHit.Source);
+        Assert.Equal((ushort)116, bystander.LastAreaHit.Amount);
+
+        // Part 2 (focused adapter fixture): leash expiry (> 0x58000 from unkC8) retires via gRetireEntity
+        // in message 6 without firing message-4 radial blast, even when the same step hits the map floor.
+        string path = RetailMissions.Find("CW/M3A.MIS")!;
+        var bytes = File.ReadAllBytes(path);
+        var table = AttackDefinitionLoader.LoadFromMission(bytes);
+        var def13 = Assert.Single(table.Entries, d => d.Key == 13);
+        var headFire = new LevelEnemyFire(bytes, scene.Map, table);
+        var world = new EntityWorld();
+        var player = new PlayerUnit(1, 0, -0x100000, -0x100000, 1000);
+        world.Spawn(player);
+        int gx = turret.X + 0x6000, gz = turret.Z;
+        int ground = LevelGround.Height(scene.Map, gx, turret.Y + 0x4000, gz, out _);
+        var farShooter = new EnemyEntity { Id = 777, Word14 = 267, Vec5CX = gx + 0x70000, Vec5CY = ground, Vec5CZ = gz };
+        var leashBystander = new RadialListener(0x3FF4);
+        leashBystander.Place(gx + 0x800, ground, gz);
+        world.Spawn(leashBystander);
+        world.CullActive(gx, gz);
+        headFire.World.LobShotRequests.Add(new LobSpawnArgs(
+            new AttackSlot { Definition = def13 }, def13,
+            gx, ground + 0x200, gz, gx, ground - 0x4000, gz,
+            1u, 4, 0, farShooter, null)
+        { ShooterRecordId = 267, Kind = 2 });
+        headFire.Tick(RetailClock.LocomotionTicks, player, new CollisionCoord(-0x100000, 0, -0x100000, 64, 64, 64), world);
+        Assert.Equal(0, headFire.LobShotCount);
+        Assert.Equal(0, leashBystander.RadialHits);
+
+        // Part 3 (focused adapter fixture): action-0x14 simultaneous apex crossing + map hit beyond
+        // 0x58000 defers the 4 burst children onto the next frame (gAllocAndLinkEntity -> D_8009FA40)
+        // instead of calling DetonateLob 4x before parent leash retirement; on frame 1 the children
+        // also check their own 0x58000 leash and retire without blasting.
+        headFire.World.LobShotRequests.Add(new LobSpawnArgs(
+            new AttackSlot { Definition = def13 }, def13,
+            gx, ground + 0x100, gz, gx + 0x100, ground - 0x100, gz,
+            1u, 20, 0, farShooter, null)
+        { ShooterRecordId = 267, Kind = 2 });
+        headFire.Tick(RetailClock.LocomotionTicks, player, new CollisionCoord(-0x100000, 0, -0x100000, 64, 64, 64), world);
+        Assert.Equal(0, leashBystander.RadialHits);
+        headFire.Tick(RetailClock.LocomotionTicks, player, new CollisionCoord(-0x100000, 0, -0x100000, 64, 64, 64), world);
+        Assert.Equal(0, headFire.LobShotCount);
+        Assert.Equal(0, leashBystander.RadialHits);
+    }
+
+    private sealed class RadialListener : LiveEntity
+    {
+        private readonly int _recordId;
+        public int RadialHits;
+        public AreaHit? LastAreaHit;
+        private (int X, int Z) _ground;
+        public RadialListener(int recordId = 0x3FF2)
+        {
+            _recordId = recordId;
+            Health = MaxHealth = 30000;
+            Flags = AlwaysActiveFlag;
+            Team18 = 0x7E;
+        }
+        public override int RecordId => _recordId;
+        public override int DispatchType => 11;
+        public override (int X, int Z) GroundPosition => _ground;
+        public void Place(int x, int y, int z)
+        {
+            _ground = (x, z);
+            Coord = new CollisionCoord(x, y, z, 64, 64, 64);
+        }
+        public override int HandleMessage(int message, EntityWorld world, object? data)
+        {
+            if (message == 9)
+            {
+                RadialHits++;
+                LastAreaHit = data as AreaHit;
+            }
+            return 0;
+        }
+    }
+
     private sealed class Decoy : LiveEntity
     {
         private readonly (int X, int Z) _ground;
