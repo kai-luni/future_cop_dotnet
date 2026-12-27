@@ -107,6 +107,11 @@ public class PlayerLifecycleDeathTests
         });
         companion = player.SpawnCompanion(world);
         // gHandlePlayerEntityMsg.c:113 flags the companion before gApplyPlayerHitDamage at :115.
+        // gStepEntityBaseCountdown.c:80-83 returns zero without side effects; the radial
+        // producer normally suppresses zero amounts at gApplyRadialContactDamage.c:202.
+        player.HandleMessage(9, world, new AreaHit(0, null, 0));
+        Assert.False(flaggedAtDamageGate);
+        Assert.Equal(0u, companion.Flags & LiveEntity.DamagedFlag);
         player.HandleMessage(9, world, new AreaHit(0, null, 116));
         Assert.True(flaggedAtDamageGate);
     }

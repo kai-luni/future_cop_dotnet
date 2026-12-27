@@ -271,7 +271,7 @@ public sealed class PlayerUnit : LiveEntity
     /// </summary>
     public bool Dead => (Flags & DeadFlags) != 0;
 
-    /// <summary>How often the player has been retired; the first death uses the long countdown.</summary>
+    /// <summary>How often the player has been retired; the countdown instead depends on info+0xDE.</summary>
     public int DeathCount { get; private set; }
 
     /// <summary>Message 6 of the player handler (func_800588D4): the timers and the respawn trigger.</summary>

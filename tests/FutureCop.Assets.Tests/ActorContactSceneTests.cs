@@ -103,6 +103,9 @@ public class ActorContactSceneTests
         var prop = Prop(scene);
         Place(scene.Walker!, player, prop.PairCoord!.Value);
         Solo(scene); // The pair sweep populates the candidate for the next locomotion pass.
+        var companion = Assert.IsType<PlayerCompanionEntity>(player.ChildDC);
+        Assert.True(companion.Health >= 0);
+        Assert.True(companion.RuntimeId > 0, "a healthy companion must not retire in the deferred pass");
         Assert.Contains(scene.WalkerWorld!.Candidates[0].Entries.Take(scene.WalkerWorld.Candidates[0].Count),
             e => ReferenceEquals(e.Target, prop) && e.Id == prop.RuntimeId);
         player.Health = 0;
