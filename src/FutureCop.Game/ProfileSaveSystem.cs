@@ -36,8 +36,8 @@ public interface IProfileOptionTarget : IProfileOptionSource
 /// words unchanged rather than claiming an unbound hardware effect.
 /// </summary>
 /// <remarks>
-/// Not ported: the boot transfer (D_8009F464 == 2), the VAGM start/stop arms of the loaded audio settings,
-/// the atlas sprites and quads of gDrawProfileDetailScreen and the cursor quad of the label grid.
+/// Not ported: the VAGM start/stop arms of the loaded audio settings, the atlas sprites and quads
+/// of gDrawProfileDetailScreen and the cursor quad of the label grid.
 /// </remarks>
 public sealed class ProfileSaveSystem
 {
@@ -114,13 +114,17 @@ public sealed class ProfileSaveSystem
         or PrecinctAssaultMenus.ProfileSave or PrecinctAssaultMenus.MemoryCardPrompt;
     /// <summary>D_8009F496: whether a profile card operation is currently armed.</summary>
     public bool CardArmed => _cardArmed;
+    /// <summary>D_8009F464 gStillRunningState: 2 while boot profile transfer is active, 3 once complete.</summary>
+    public int BootTransferState { get; private set; }
+    /// <summary>func_8007F8CC gIsBootProfileTransferDone: D_8009F464 != 2.</summary>
+    public bool IsBootProfileTransferDone => BootTransferState != 2;
     /// <summary>The label grid of the selected slot is open.</summary>
     public bool EditingLabel => _frontEnd.ActiveMenu == PrecinctAssaultMenus.ProfileSave && _frontEnd.MenuDepth[0] != 0;
 
     private int Selection
     {
-        get => (sbyte)_frontEnd.GetMenuByte(_frontEnd.ActiveMenu);
-        set => _frontEnd.SetMenuByte(_frontEnd.ActiveMenu, (byte)value);
+        get => _frontEnd.ActiveMenu == 0 ? 0 : (sbyte)_frontEnd.GetMenuByte(_frontEnd.ActiveMenu);
+        set { if (_frontEnd.ActiveMenu != 0) _frontEnd.SetMenuByte(_frontEnd.ActiveMenu, (byte)value); }
     }
 
     private int ItemCount => _frontEnd.ActiveMenu == PrecinctAssaultMenus.MemoryCardPrompt ? 2 : SlotCount;
@@ -232,6 +236,51 @@ public sealed class ProfileSaveSystem
         SetUi(1, 1);
         _card.ReleaseServices();
         _cardArmed = false;
+    }
+
+    /// <summary>
+    /// gGameMain.c:223-225: starts the boot profile transfer (gBeginBootProfileTransfer func_8007F8BC,
+    /// gArmProfileTransfer func_8007FA88, gResetProfileTransferFlags func_8007F8E0).
+    /// </summary>
+    public void BeginBootProfileTransfer()
+    {
+        BootTransferState = 2;
+        ArmProfileTransfer();
+        ResetProfileTransferFlags();
+    }
+
+    /// <summary>
+    /// func_80080B08 gStepBootProfileTransfer (gStepBootProfileTransfer.c:25-44): pumps one
+    /// transfer step and sets D_8009F464 = 3 once the card is no longer checking (+0x200 in {1, 6})
+    /// or reading (+0x200 == 2 and +0x201 == 1).
+    /// </summary>
+    public void StepBootProfileTransfer()
+    {
+        StepProfileTransfer();
+        switch (_context[State])
+        {
+            case 1:
+            case 6:
+                break;
+            case 2:
+                if (_context[Operation] != 1) BootTransferState = 3;
+                break;
+            default:
+                BootTransferState = 3;
+                break;
+        }
+    }
+
+    /// <summary>gGameMain.c:233: releases the card operation after boot transfer completes (func_8007FACC).</summary>
+    public void ReleaseBootProfileTransfer() => ReleaseProfileCardOperation();
+
+    /// <summary>
+    /// func_80080AD4 gApplySavedOptionsIfValid (gApplySavedOptionsIfValid.c:32-39): applies the
+    /// global saved option block at +0x40C when its checksum gate +0x923 is nonzero.
+    /// </summary>
+    public void ApplySavedOptionsIfValid()
+    {
+        if (_context[ImageValid] != 0) ApplySavedAudioSettings(_context.AsSpan(OptionsOffset));
     }
 
     // func_800821EC gUpdateMemoryCardPromptOnExit, the exit callback of D_800A3718.
@@ -718,6 +767,11 @@ public sealed class ProfileSaveSystem
         {
             _context[FileStatus] = 3;
             WriteUInt16(InfoText, 0x37D2);
+        }
+        if (BootTransferState == 2)                           // gStepProfileTransfer.c:115-118
+        {
+            ApplySavedOptionsIfValid();
+            BootTransferState = 3;
         }
     }
 

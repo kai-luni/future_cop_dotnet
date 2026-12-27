@@ -1962,6 +1962,37 @@ public sealed class MenuFlow : IProfileOptionTarget
     }
 
     /// <summary>
+    /// Runs the retail boot profile transfer (gGameMain.c:222-235): arms the card transfer with no
+    /// front-end menu active (D_8009F468 == 0), pumps <see cref="MemoryCardManager.VBlank"/> and
+    /// <see cref="ProfileSaveSystem.StepBootProfileTransfer"/> until
+    /// <see cref="ProfileSaveSystem.IsBootProfileTransferDone"/> is true (bounded by
+    /// <paramref name="maxVBlanks"/>), releases the card operation (gReleaseProfileCardOperation),
+    /// and restores the front-end main menu descriptor as gSetupFrontEndMenus does after boot.
+    /// Any valid saved global options at +0x40C apply to this host's audio/stereo/rumble/preset
+    /// state and carry into <see cref="FrontEndMixer"/> once attached.
+    /// </summary>
+    /// <returns>The number of vblank/transfer steps pumped.</returns>
+    public int RunBootProfileTransfer(int maxVBlanks = 600)
+    {
+        uint savedMenu = FrontEnd.ActiveMenu;
+        FrontEnd.ActiveMenu = 0;
+        Saves.BeginBootProfileTransfer();
+        int steps = 0;
+        while (!Saves.IsBootProfileTransferDone && steps < maxVBlanks)
+        {
+            _memoryCard.VBlank();
+            Saves.StepBootProfileTransfer();
+            steps++;
+        }
+        Saves.ReleaseBootProfileTransfer();
+        FrontEnd.ActiveMenu = savedMenu != 0 ? savedMenu : PrecinctAssaultMenus.MainMenu;
+        FrontEnd.MenuParent.Remove(PrecinctAssaultMenus.MemoryCardPrompt);
+        FrontEnd.UiHold = 1;
+        FrontEnd.UiInteractionEnabled = 1;
+        return steps;
+    }
+
+    /// <summary>
     /// Match state of the running level (<c>D_8009FA94</c>) and the HUD globals (<c>D_8009FA00</c>,
     /// <c>D_8009FA0C</c>, <c>D_8009FAA4</c>). The score block appears only with
     /// <see cref="HudSession.Mode"/> 1: the running level paints it with the live words of

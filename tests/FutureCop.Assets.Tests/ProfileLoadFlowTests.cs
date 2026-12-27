@@ -653,6 +653,162 @@ public sealed class ProfileLoadFlowTests
         finally { Directory.Delete(directory, true); }
     }
 
+    /// <summary>
+    /// Verifies boot profile transfer (gGameMain.c:222-235, gStepBootProfileTransfer.c:25-44,
+    /// gApplySavedOptionsIfValid.c:32-39) across all six MIPS-oracle card states: rich valid card
+    /// (applies global +0x40C options without modifying session/names, and carries into FrontEndMixer),
+    /// muted global VAGM (keeps FrontEndMixer VAGM stopped on attach), corrupt options block,
+    /// corrupt slot-2 record only (whole-image checksum failure skips ApplySavedOptionsIfValid),
+    /// empty formatted card, unformatted card, and no card.
+    /// </summary>
+    [Fact]
+    public void BootProfileTransferMatchesRetailOracleAcrossValidCorruptEmptyUnformattedAndMissingCards()
+    {
+        string directory = Directory.CreateTempSubdirectory("fc-boot-transfer").FullName;
+        try
+        {
+            byte[] richCard = BuildRichValidCardBytes(directory);
+            string richPath = Path.Combine(directory, "rich.mcr");
+            File.WriteAllBytes(richPath, richCard);
+
+            // 1. Rich valid card: applies global +0x40C options (3F/3E/3D, stereo=0, presets 3/2, rumble 0/1)
+            // without touching names/session, completes cleanly, releases card, and syncs into attached SoundMixer.
+            var richFlow = new MenuFlow("/nonexistent/CW/FE.MIS", SceneKind.Level, TextWriter.Null, TextWriter.Null,
+                memoryCard: MemoryCardImage.Open(richPath, TextWriter.Null));
+            int richSteps = richFlow.RunBootProfileTransfer();
+            Assert.InRange(richSteps, 1, 100);
+            Assert.True(richFlow.Saves.IsBootProfileTransferDone);
+            Assert.Equal(3, richFlow.Saves.BootTransferState);
+            Assert.False(richFlow.Saves.CardArmed);
+            Assert.Equal(PrecinctAssaultMenus.MainMenu, richFlow.FrontEnd.ActiveMenu);
+            Assert.Equal(1, richFlow.FrontEnd.UiHold);
+            Assert.Equal(1, richFlow.FrontEnd.UiInteractionEnabled);
+            Assert.Equal(2, richFlow.Saves.Context[0x200]); // state 2 (idle)
+            Assert.Equal(0, richFlow.Saves.Context[0x201]); // operation 0
+            Assert.Equal(1, richFlow.Saves.Context[0x205]); // file valid
+            Assert.Equal(1, richFlow.Saves.Context[0x923]); // options block valid
+            // Boot transfer only applies global +0x40C options, NOT slot 2's names or session:
+            Assert.Equal("Play 1", richFlow.FrontEnd.PlayerName(0));
+            Assert.Equal(0, richFlow.FrontEnd.Session.Players);
+            IProfileOptionTarget richOpts = richFlow;
+            Assert.Equal(0x3F, richOpts.SfxVolume);
+            Assert.Equal(0x3E, richOpts.VagmVolume);
+            Assert.Equal(0x3D, richOpts.VoiceVolume);
+            Assert.Equal(0, richOpts.StereoSoundMode);
+            Assert.Equal(3, richFlow.ControllerPresetIndex(0));
+            Assert.Equal(2, richFlow.ControllerPresetIndex(1));
+            Assert.Equal(0, richOpts.PadRumbleEnabled(0));
+            Assert.Equal(1, richOpts.PadRumbleEnabled(1));
+            // Attaching SoundMixer after boot (Program.cs:78) inherits boot-loaded audio/stereo words:
+            var bootMixer = new SoundMixer();
+            richFlow.FrontEndMixer = bootMixer;
+            Assert.Equal(0x3F, bootMixer.MusicVolume);
+            Assert.Equal(0x3E, bootMixer.VagmVolumeSetting);
+            Assert.Equal(0x3D, bootMixer.VoiceVolumeBase);
+            Assert.False(bootMixer.StereoSoundMode);
+
+            // 2. Corrupt global options block: ImageValid == 0, FileStatus == 2, boot defaults preserved.
+            byte[] corruptOpt = (byte[])richCard.Clone();
+            corruptOpt[GlobalOptionsOffset + 4] ^= 0xFF;
+            string corruptOptPath = Path.Combine(directory, "corrupt-opt.mcr");
+            File.WriteAllBytes(corruptOptPath, corruptOpt);
+            var corruptOptFlow = new MenuFlow("/nonexistent/CW/FE.MIS", SceneKind.Level, TextWriter.Null, TextWriter.Null,
+                memoryCard: MemoryCardImage.Open(corruptOptPath, TextWriter.Null));
+            corruptOptFlow.RunBootProfileTransfer();
+            Assert.Equal(3, corruptOptFlow.Saves.BootTransferState);
+            Assert.Equal(2, corruptOptFlow.Saves.Context[0x205]);
+            Assert.Equal(0, corruptOptFlow.Saves.Context[0x923]);
+            Assert.Equal(0x40, corruptOptFlow.VolumeWord(1));
+            Assert.Equal(0, corruptOptFlow.ControllerPresetIndex(0));
+
+            // 3. Corrupt slot-2 record ONLY (options block still valid, ImageValid == 1):
+            // Retail gVerifySaveImageChecksums returns 0 -> gApplySavedOptionsIfValid is NOT called!
+            byte[] corruptSlot = (byte[])richCard.Clone();
+            corruptSlot[Slot2RecordOffset + 10] ^= 0xFF;
+            string corruptSlotPath = Path.Combine(directory, "corrupt-slot.mcr");
+            File.WriteAllBytes(corruptSlotPath, corruptSlot);
+            var corruptSlotFlow = new MenuFlow("/nonexistent/CW/FE.MIS", SceneKind.Level, TextWriter.Null, TextWriter.Null,
+                memoryCard: MemoryCardImage.Open(corruptSlotPath, TextWriter.Null));
+            corruptSlotFlow.RunBootProfileTransfer();
+            Assert.Equal(3, corruptSlotFlow.Saves.BootTransferState);
+            Assert.Equal(2, corruptSlotFlow.Saves.Context[0x205]);
+            Assert.Equal(1, corruptSlotFlow.Saves.Context[0x923]);
+            Assert.Equal(0x40, corruptSlotFlow.VolumeWord(1));
+            Assert.Equal(0, corruptSlotFlow.ControllerPresetIndex(0));
+
+            // 4. Empty formatted card: completes cleanly, FileStatus == 0, boot defaults preserved.
+            string emptyPath = Path.Combine(directory, "empty.mcr");
+            File.WriteAllBytes(emptyPath, BuildFormattedCard());
+            var emptyFlow = new MenuFlow("/nonexistent/CW/FE.MIS", SceneKind.Level, TextWriter.Null, TextWriter.Null,
+                memoryCard: MemoryCardImage.Open(emptyPath, TextWriter.Null));
+            emptyFlow.RunBootProfileTransfer();
+            Assert.Equal(3, emptyFlow.Saves.BootTransferState);
+            Assert.Equal(2, emptyFlow.Saves.Context[0x200]);
+            Assert.Equal(0, emptyFlow.Saves.Context[0x205]);
+            Assert.False(emptyFlow.Saves.CardArmed);
+            Assert.Equal(0x40, emptyFlow.VolumeWord(1));
+
+            // 5. Unformatted card: completes cleanly, does not leave MemoryCardPrompt active on MainMenu.
+            string unfmtPath = Path.Combine(directory, "unfmt.mcr");
+            File.WriteAllBytes(unfmtPath, new byte[MemoryCardImage.SizeBytes]);
+            var unfmtFlow = new MenuFlow("/nonexistent/CW/FE.MIS", SceneKind.Level, TextWriter.Null, TextWriter.Null,
+                memoryCard: MemoryCardImage.Open(unfmtPath, TextWriter.Null));
+            unfmtFlow.RunBootProfileTransfer();
+            Assert.Equal(3, unfmtFlow.Saves.BootTransferState);
+            Assert.Equal(3, unfmtFlow.Saves.Context[0x200]);
+            Assert.False(unfmtFlow.Saves.CardArmed);
+            Assert.Equal(PrecinctAssaultMenus.MainMenu, unfmtFlow.FrontEnd.ActiveMenu);
+            Assert.Equal(MenuScreen.Main, unfmtFlow.Screen);
+
+            // 6. No card inserted: completes cleanly, state 0, boot defaults preserved.
+            var noCardFlow = new MenuFlow("/nonexistent/CW/FE.MIS", SceneKind.Level, TextWriter.Null, TextWriter.Null);
+            noCardFlow.RunBootProfileTransfer();
+            Assert.Equal(3, noCardFlow.Saves.BootTransferState);
+            Assert.Equal(0, noCardFlow.Saves.Context[0x200]);
+            Assert.False(noCardFlow.Saves.CardArmed);
+            Assert.Equal(PrecinctAssaultMenus.MainMenu, noCardFlow.FrontEnd.ActiveMenu);
+        }
+        finally { Directory.Delete(directory, true); }
+    }
+
+    /// <summary>
+    /// Retail FE.MIS boot transfer with muted global VAGM (0x00) carries into FrontEndMixer and
+    /// MenuAudio playback enable on attach (matching Program.cs startup sequence).
+    /// </summary>
+    [RetailFact]
+    public void BootProfileTransferWithMutedGlobalVagmKeepsFrontEndStreamStoppedOnMixerAttach()
+    {
+        string? disc = LevelTerrainTests.FindDisc();
+        string? fePath = disc == null ? null : Path.Combine(disc, "CW", "FE.MIS");
+        if (fePath == null || !File.Exists(fePath))
+        {
+            Assert.NotEqual("1", Environment.GetEnvironmentVariable("FC_REQUIRE_RETAIL"));
+            return;
+        }
+        string directory = Directory.CreateTempSubdirectory("fc-boot-vagm-muted").FullName;
+        try
+        {
+            byte[] card = BuildRichValidCardBytes(directory);
+            card[GlobalOptionsOffset + 5] = 0x00; // global VAGM = 0
+            WriteBlockChecksum(card, GlobalOptionsOffset, 0x10);
+            string cardPath = Path.Combine(directory, "boot-muted.mcr");
+            File.WriteAllBytes(cardPath, card);
+
+            var flow = new MenuFlow(fePath, SceneKind.Level, TextWriter.Null, TextWriter.Null,
+                memoryCard: MemoryCardImage.Open(cardPath, TextWriter.Null));
+            flow.RunBootProfileTransfer();
+            Assert.Equal(0, flow.VolumeWord(2));
+
+            var mixer = new SoundMixer(SoundBank.FromMisFile(fePath), MenuMusic.SampleRate);
+            flow.FrontEndMixer = mixer;
+            Assert.Equal(0, mixer.VagmVolumeSetting);
+            Assert.False(mixer.IsVagmAudioStreamActive);
+            Assert.Equal(0, mixer.VagmCallGate);
+            Assert.False(flow.AudioPlaybackEnabled);
+        }
+        finally { Directory.Delete(directory, true); }
+    }
+
     [Fact]
     public void LoadIgnoresAnEmptySlot()
     {
