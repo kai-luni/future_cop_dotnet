@@ -67,6 +67,36 @@ public sealed class LobAndBeamTests
         }
     }
 
+    [Theory]
+    // Goldens of the retail machine code: each row is func_8005E624 of SLUS_007.39 executed
+    // instruction by instruction (scratch MIPS interpreter over the unmodified EXE, GTE LZCS/LZCR
+    // only - the one GTE use, in func_80095900) with these exact arguments; not derived from the port.
+    // Row 1 is the production slot-3 call of GrenadeSlot3Tests (lifted muzzle -> muzzle + facing axis,
+    // registry speed 13 << 4, arc 0xC00 << 4).
+    [InlineData(208, 686888, 8982, 1022406, 752420, 7638, 1021602, 0xC000, 28821, 55344, -354)]
+    [InlineData(208, 0, 0, 0, 0x40000, 0, 0x30000, 0xC000, 48514, 14697, 36385)]
+    [InlineData(208, -0x200000, 0x30000, 0x150000, -0x1D0000, 0x10000, 0x138000, 0xC000, 52491, 21202, -26247)]
+    [InlineData(16, 0x50000, -0x8000, -0x20000, 0x57000, 0x12000, -0x2C000, 0x8000, 2418, 58, -4146)]
+    public void TheLobSolverMatchesTheRetailMachineCode(int angle, int sx, int sy, int sz, int dx, int dy,
+        int dz, int scale, int vx, int vy, int vz)
+    {
+        var v = LobMotion.Solve(angle, new[] { sx, sy, sz }, new[] { dx, dy, dz }, scale);
+        Assert.Equal(new[] { vx, vy, vz }, v);
+    }
+
+    [Fact]
+    public void TheFileSpeedWordWouldReachTheGuardedZeroDivisor()
+    {
+        // With the unscaled file word (4096 << 4) the retail machine code executes `break 7` at
+        // 0x8005E8B8 for this same production call (s0 = 0, negative a0 rescale). The port's Divu
+        // continues with LO = 0xFFFFFFFF (deviation, the console locks up in the BIOS instead) and
+        // lands on a flat launch; the registry word 13 that WeaponRegistryScalingTests pins is what
+        // retail solves with.
+        var v = LobMotion.Solve(4096 << 4, new[] { 686888, 8982, 1022406 },
+            new[] { 752420, 7638, 1021602 }, 0xC000);
+        Assert.Equal(0, v[1]);
+    }
+
     [Fact]
     public void ABeamEndsAlongItsDirectionAtTheRequestedReach()
     {

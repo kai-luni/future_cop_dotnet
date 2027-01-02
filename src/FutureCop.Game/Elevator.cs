@@ -19,6 +19,7 @@ public sealed class Elevator : IRegisteredMapObject, IGroundSurface
     private readonly int[] _dwells = new int[3];
     private readonly (byte Op, byte Arg)[] _commands = new (byte, byte)[4];
     private readonly IReadOnlyList<short[]>? _boxes;
+    private readonly Model? _model;
     private readonly int[] _basis = new int[9];
     private readonly int _sin;
     private readonly int _cos;
@@ -50,6 +51,11 @@ public sealed class Elevator : IRegisteredMapObject, IGroundSurface
         ObjectFlags = record.Flags & ~0x400000u; // 8002A5F4.c:129–135
         if ((ObjectFlags & 0x80) != 0) ObjectFlags |= 0x01000000;
         _savedSoundPending = (byte)record.U8(0x21);
+        // gInitEntityBase seeds the model UV offset bytes from the spawn record
+        // (8002A5F4.c:116-117); gHandleElevatorEntityMessages draws message 3 through the
+        // base handler (gHandleElevatorEntityMessages.c:61 -> gEntityBaseHandler.c:83-87).
+        Uv92 = (byte)record.U8(0x22);
+        Uv93 = (byte)record.U8(0x23);
         LastStop = StartStop - 1;
         NextStop = StartStop;
         Direction = 1;
@@ -61,6 +67,7 @@ public sealed class Elevator : IRegisteredMapObject, IGroundSurface
         Timer = (Flags & 5) != 0 ? 1 : _dwells[LastStop];
 
         // 80041488.c:120–127: static terrain offset, yaw basis and model reference vertex.
+        _model = model;
         _boxes = model?.FrameBounds;
         MechWalker.RotationMatrix(Angle, 0, 0, _basis);
         _sin = _basis[6];
@@ -79,6 +86,16 @@ public sealed class Elevator : IRegisteredMapObject, IGroundSurface
     public int Y { get; private set; }
     /// <inheritdoc/>
     public int Z => Record.Z;
+    /// <summary>
+    /// obj+0x92: the low byte of the model UV offset, seeded from tACT +0x22
+    /// (<c>gInitEntityBase.c:116</c>). The elevator is not a <see cref="LiveEntity"/>, so the two
+    /// bytes live here and the draw passes <see cref="ModelUvOffset"/> to the model walk.
+    /// </summary>
+    public byte Uv92 { get; }
+    /// <summary>obj+0x93: the high byte of the model UV offset, seeded from tACT +0x23 (<c>gInitEntityBase.c:117</c>).</summary>
+    public byte Uv93 { get; }
+    /// <summary>Packed <c>gModelUvOffset</c> <c>(Uv93 &lt;&lt; 8) | Uv92</c> (<c>gSetModelUvOffset.c:39</c>).</summary>
+    public ushort ModelUvOffset => (ushort)((Uv93 << 8) | Uv92);
     /// <summary>The source basis angle (+0x36).</summary>
     public int Angle => (short)Record.U16(0x36);
     /// <summary>Number of stops (+0xC8).</summary>
@@ -325,6 +342,14 @@ public sealed class Elevator : IRegisteredMapObject, IGroundSurface
             Timer = -1;
         }
     }
+
+    /// <summary>
+    /// The instance coord (obj+0x28) of the pair sweep: frame 0 of the bound model through the static
+    /// yaw basis at the current height, whose centre is <see cref="ReferenceVertex"/>.
+    /// </summary>
+    internal CollisionCoord InstanceCoord() => _model is null
+        ? CollisionCoord.FromFrameBounds(X, Y, Z, Array.Empty<short[]>())
+        : CollisionCoord.FromModel(X, Y, Z, _model, 0, _basis);
 
     private void UpdateReferenceVertex()
     {

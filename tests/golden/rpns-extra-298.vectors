@@ -1,0 +1,13 @@
+# Per-todo synthetic corpus for func_80069D68 (gInterpretEntityScript). run.sh replays this file
+# after the shared CONFT.MIS purchase corpus, with tests/golden/rpns-extra-*.vectors in name order.
+# These rows are synthetic bytecode probes, not disc data; no claim is made that they occur in a
+# shipped script.
+#
+# Format (same stdin format as rpns-purchase.vectors):
+# name script_hex s25 s26 s27 s28 s29 s30 varIdx varVal s3 -> ret s25 s26 s27 s28 s29 s30 varVal sfx spwCnt spwId spwCmd spwArg2 evtId
+#
+# Todo 298: push sentinel 7, spawner ID 34, command 71, and a signed 32-bit word; op 60 pops
+# the last three words and calls gApplySpawnerCommandById(c, b, a), leaving 7 on the stack
+# (gInterpretEntityScript.c:184-195,210-215,395-397,414-415).
+spawner_argument_298_negative 87a2c704ffff00013c00 0 0 0 0 0 0 0 0 0 -> 7 0 0 0 0 0 0 0 0 1 34 71 -65535 -1
+spawner_argument_298_positive 87a2c704000100013c00 0 0 0 0 0 0 0 0 0 -> 7 0 0 0 0 0 0 0 0 1 34 71 65537 -1

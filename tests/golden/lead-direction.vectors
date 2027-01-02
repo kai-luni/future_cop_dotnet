@@ -31,3 +31,11 @@ fire_lead_signed_step 4000 -300 21 -16 1040 1000 -300 21 -24577 65537 -32769 33 
 fire_direct 4000 -300 21 16 8000 1000 -300 21 0 0 0 0 -> -65532 0 0
 wrapped_scale_shift 200000 400000 600000 16 1000000 100 -200 300 17 -11 -13 134217728 -> -35523 -33666 -43593
 wrapped_travel 200000 400000 -600000 33554434 256 200 -100 -300 17 -11 13 4000000 -> -7950 -36861 53627
+# quarter_carry / quarter_equality pair the distance carry with the solver march:
+# target (0,0,0), step 1 (travel 64 per march), limit 512, direction (1,0,0), scale 1024.
+# From (0,-3,64) the first point (1,-3,64) distances 65 against travel 64, so a second
+# march runs; from (0,-2,64) the first point distances 64 and the march stops on equality.
+# gApproximateDistance3.c:62-63 adds y + z BEFORE the >>2; shifting each smaller
+# magnitude separately drops the carry and ends the carry case one march early.
+quarter_carry 0 0 0 1 512 0 -3 64 1 0 0 1024 -> 2047 -3071 65504
+quarter_equality 0 0 0 1 512 0 -2 64 1 0 0 1024 -> 1023 -2047 65504

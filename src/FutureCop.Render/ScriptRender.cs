@@ -64,14 +64,7 @@ public static class ScriptRender
     }
 
     /// <summary>func_8001846C: sine and cosine in 16.16 from the 4096-step angle table.</summary>
-    public static (int Sin, int Cos) SinCos(int angle)
-    {
-        int a = angle & 0xfff;
-        int i = a & 0x3ff;
-        int s = (int)Math.Round(Math.Sin(i * Math.PI / 2048) * 32768) << 1;
-        int c = (int)Math.Round(Math.Sin((1024 - i) * Math.PI / 2048) * 32768) << 1;
-        return (a >> 10) switch { 0 => (s, c), 1 => (c, -s), 2 => (-s, -c), _ => (-c, s) };
-    }
+    public static (int Sin, int Cos) SinCos(int angle) => RetailAngles.SinCos(angle);
 
     /// <summary>
     /// func_8001006C as the bone compose step: the local matrix is rotated by the parent and the
@@ -80,22 +73,49 @@ public static class ScriptRender
     /// </summary>
     public static Gte.Mat Compose(Gte.Mat local, Gte.Mat parent)
     {
-        var loaded = Gte.Load(parent);
-        var input = new[] { local.W[0], local.W[1], local.W[2], local.W[3], local.W[4], local.W[5],
-            local.W[6], local.W[7], local.W[8], local.Tx, local.Ty, local.Tz };
-        var output = new int[12];
-        for (int i = 0; i < 4; i++)
-        {
-            short x = (short)(input[i * 3] >> 4), y = (short)(input[i * 3 + 1] >> 4), z = (short)(input[i * 3 + 2] >> 4);
+        Span<short> r = stackalloc short[9];
+        ParentRotation(parent, r);
+        int[] lw = local.W;
+        var outW = new int[9];
+        for (int i = 0; i < 3; i++)
+            (outW[i * 3], outW[i * 3 + 1], outW[i * 3 + 2]) = Mvmva(r, lw[i * 3], lw[i * 3 + 1], lw[i * 3 + 2]);
+        var (tx, ty, tz) = Mvmva(r, local.Tx, local.Ty, local.Tz);
+        return new Gte.Mat(outW, tx + parent.Tx, ty + parent.Ty, tz + parent.Tz);
+    }
+
+    /// <summary>
+    /// The translation <see cref="Compose"/> returns for a local translation (tx, ty, tz): it does not
+    /// depend on the local rotation, so a caller placing many points with one rotation composes the
+    /// rotation once and each translation with this - the same words as a full Compose.
+    /// </summary>
+    public static (int Tx, int Ty, int Tz) ComposeTranslation(int tx, int ty, int tz, Gte.Mat parent)
+    {
+        Span<short> r = stackalloc short[9];
+        ParentRotation(parent, r);
+        var (x, y, z) = Mvmva(r, tx, ty, tz);
+        return (x + parent.Tx, y + parent.Ty, z + parent.Tz);
+    }
+
+    // R = F*parent^T as Gte.Load builds it: row 1 negates before the shift, each entry wraps to s16.
+    private static void ParentRotation(Gte.Mat parent, Span<short> r)
+    {
+        int[] pw = parent.W;
+        for (int i = 0; i < 3; i++)
             for (int j = 0; j < 3; j++)
             {
-                long sum = (long)loaded.R[j * 3] * x + (long)loaded.R[j * 3 + 1] * y + (long)loaded.R[j * 3 + 2] * z;
-                int value = (int)Math.Clamp(sum >> 12, -32768, 32767);
-                output[i * 3 + j] = (j == 1 ? -value : value) << 4;
+                int w = pw[j * 3 + i];
+                r[i * 3 + j] = i == 1 ? (short)((-w) >> 4) : (short)(w >> 4);
             }
-        }
-        return new Gte.Mat(output[..9], output[9] + parent.Tx, output[10] + parent.Ty,
-            output[11] + parent.Tz);
+    }
+
+    // One func_8001006C column: the input vector (>> 4, s16) through R, saturated and back << 4.
+    private static (int, int, int) Mvmva(ReadOnlySpan<short> r, int ix, int iy, int iz)
+    {
+        short x = (short)(ix >> 4), y = (short)(iy >> 4), z = (short)(iz >> 4);
+        int c0 = (int)Math.Clamp(((long)r[0] * x + (long)r[1] * y + (long)r[2] * z) >> 12, -32768, 32767) << 4;
+        int c1 = (-(int)Math.Clamp(((long)r[3] * x + (long)r[4] * y + (long)r[5] * z) >> 12, -32768, 32767)) << 4;
+        int c2 = (int)Math.Clamp(((long)r[6] * x + (long)r[7] * y + (long)r[8] * z) >> 12, -32768, 32767) << 4;
+        return (c0, c1, c2);
     }
 
     /// <summary>
@@ -159,6 +179,15 @@ public static class ScriptRender
         Gte.Mat instance, int h, int ofx, int ofy, int widthMode)
     {
         var sv = new ScreenVertex[verts.Count];
+        Project(model, verts, frame, instance, h, ofx, ofy, widthMode, sv);
+        return sv;
+    }
+
+    /// <summary>func_80013F08 scripted path writing into a caller-supplied scratch span.</summary>
+    public static void Project(Model model, IReadOnlyList<Vertex> verts, int frame,
+        Gte.Mat instance, int h, int ofx, int ofy, int widthMode, Span<ScreenVertex> destination)
+    {
+        destination.Slice(0, verts.Count).Clear();
         foreach (var bone in Bones(model, frame, instance))
         {
             var loaded = Gte.Load(bone.Matrix);
@@ -169,10 +198,9 @@ public static class ScriptRender
                 var v = verts[i];
                 var (sxy, sz3, clip, _, written) = Gte.Rtps(loaded, v.X, v.Y, v.Z, h, ofx, ofy, widthMode);
                 // Retail leaves stale data when the clip byte is 1; a fresh buffer is zero.
-                sv[i] = written ? new ScreenVertex(sxy, sz3, clip) : new ScreenVertex(0, 0, clip);
+                destination[i] = written ? new ScreenVertex(sxy, sz3, clip) : new ScreenVertex(0, 0, clip);
             }
         }
-        return sv;
     }
 
     /// <summary>

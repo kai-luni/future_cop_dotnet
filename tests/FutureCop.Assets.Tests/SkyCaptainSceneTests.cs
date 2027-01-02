@@ -68,10 +68,13 @@ public class SkyCaptainSceneTests
         Assert.Equal(2, d.Ai.Mode);                                   // 800331CC.c:201
         Assert.Equal(d.Ai.Pos, d.Body.DC);                            // 800330E8.c mode 2
         Assert.Same(d.Ai, d.Drone.Ai);
-        // Difficulty 4: +0xF4 += 1 * 1056 (800331CC.c:174), health -= 1 * (h >> 2) (:186).
-        Assert.Equal((4800 << 12) / 300 + 1056, d.Body.F4);
+        // A fresh system holds round word 0 (gGameMain.c:207), the strategy level gInitStrategicDrone
+        // reads: +0xF4 -= (3 - 0) << 11 (gInitStrategicDrone.c:171-172) and health
+        // -= ((7 - 0) >> 1) * (h >> 2) = 3 * 0x40 from the record's 0x100 (:184-187).
+        Assert.Equal(0, sys.Difficulty);
+        Assert.Equal((4800 << 12) / 300 - (3 << 11), d.Body.F4);
         Assert.Equal(sys.BaseF4, d.Body.F4);
-        Assert.Equal(0xC0, d.Body.F1E);
+        Assert.Equal(0x40, d.Body.F1E);
         Assert.Equal(0x3000, d.Ai.PromoteTo);
     }
 
@@ -121,6 +124,102 @@ public class SkyCaptainSceneTests
         var nearest = sys.FindNearestType16(out int distance);
         Assert.Equal(0x00500000, nearest!.Pos[0]);
         Assert.Equal(0x00100000, distance);                          // x 0x100000, z 0: x + z - min/2
+    }
+
+    /// <summary>
+    /// Ranking regression through SpawnFromRecords: the C leaf fixture
+    /// (tests/host/leaf_final_harness.c:96-141, @leaf 80035184) transferred to ordered records.
+    /// From origin (-50,100) the eligible offsets (-5,+7) high-Y and (+7,-5) both score 10;
+    /// the (10,4) control scores 12. gFindNearestFlaggedType16Unit.c:49-71 subtracts min/2 and
+    /// replaces only on strict improvement, so the first listed of the tied pair wins.
+    /// </summary>
+    [Fact]
+    public void FindNearestType16_OrderedRecords_FirstWinsOnTie_LeafFixture()
+    {
+        var sys = new SkyCaptainSystem { Random = new RetailRandom(0x457) };
+        sys.SpawnFromRecords(new[]
+        {
+            Record(0x24, -50, 20, 100),          // non-type-16 decoy at zero distance
+            Record(0x25, -50, 20, 100),          // drone body: the search origin
+            Record(0x10, -40, 20, 104),          // control: (+10,+4) -> 10+4-2 = 12
+            Record(0x10, -55, 100000, 107),      // tie A: (-5,+7) high Y -> 5+7-2 = 10, listed first
+            Record(0x10, -43, 20, 95),           // tie B: (+7,-5) opposite octant -> 7+5-2 = 10
+        }, (0, 0, 0), Flat);
+
+        // The non-type-16 decoy never enters the search list (PrepareFromRecords :294-297).
+        Assert.Equal(3, sys.Type16Units.Count);
+
+        var nearest = sys.FindNearestType16(out int distance);
+        Assert.Equal(10, distance);              // C: odd minimum halved with truncation
+        Assert.Equal(-55, nearest!.Pos[0]);      // first listed of the tied pair wins
+        Assert.Equal(107, nearest.Pos[2]);
+        Assert.Equal(100000, nearest.Pos[1]);    // height does not contribute
+
+        // Reverse the tied records: the new first identity wins (strict < keeps the first).
+        var sys2 = new SkyCaptainSystem { Random = new RetailRandom(0x457) };
+        sys2.SpawnFromRecords(new[]
+        {
+            Record(0x24, -50, 20, 100),
+            Record(0x25, -50, 20, 100),
+            Record(0x10, -40, 20, 104),
+            Record(0x10, -43, 20, 95),           // tie B now listed first
+            Record(0x10, -55, 100000, 107),      // tie A second
+        }, (0, 0, 0), Flat);
+
+        var nearest2 = sys2.FindNearestType16(out int distance2);
+        Assert.Equal(10, distance2);
+        Assert.Equal(-43, nearest2!.Pos[0]);     // new first identity
+        Assert.Equal(95, nearest2.Pos[2]);
+    }
+
+    /// <summary>
+    /// Advance through the real TickWorld with a C-checked larger tie (scratch harness
+    /// leaf_370_test.sh, @leaf 80035184): body (0x10000,0x10000), AI destination at 0x8000
+    /// (>= 0x4000 gate), tied pair at 0x3800 from opposite octants, control at 0x5000.
+    /// 0x1000 &lt;= 0x3800 &lt; 0x8000 selects the CopyUnitPos branch, not the close-range reset.
+    /// The chosen XYZ must reach Body.DC through PushToBody (LevelSceneSkyCaptain.cs:847-851,
+    /// 1123-1127); the hover tick in state 1 steers toward DC without rewriting it.
+    /// </summary>
+    [Fact]
+    public void Advance_State1_LargerTie_CopiesWinnerToBodyDC()
+    {
+        const int bx = 0x10000, bz = 0x10000;
+        var sys = new SkyCaptainSystem { Random = new RetailRandom(0x457) };
+        sys.SpawnFromRecords(new[]
+        {
+            Record(0x25, bx, 0, bz),                    // drone body
+            Record(0x10, bx + 0x3000, 0, bz + 0x1000),  // tie A: 0x3000+0x1000-0x800 = 0x3800, first
+            Record(0x10, bx + 0x1000, 0, bz + 0x3000),  // tie B: 0x1000+0x3000-0x800 = 0x3800, opposite
+            Record(0x10, bx + 0x4000, 0, bz + 0x2000),  // control: 0x4000+0x2000-0x1000 = 0x5000
+        }, (0, 0, 0), Flat);
+        var drone = Assert.IsType<StrategicDrone>(sys.Drone);
+
+        // C-checked: tie A wins the 0x3800 tie as the first listed record.
+        var nearest = sys.FindNearestType16(out int d);
+        Assert.Equal(0x3800, d);
+        Assert.Equal(bx + 0x3000, nearest!.Pos[0]);
+        Assert.Equal(bz + 0x1000, nearest.Pos[2]);
+
+        // The AI destination starts at the body (LevelSceneSkyCaptain.cs:527); move it out to
+        // 0x8000 so the 0x4000 approach gate passes, enter state 1, and drop live health below
+        // the mode-adjusted limit (mode 0: no halving).
+        drone.Ai.Pos[0] = bx + 0x8000;
+        drone.Ai.Pos[1] = 0;
+        drone.Ai.Pos[2] = bz;
+        drone.Ai.Mode = 0;
+        drone.Ai.Limit = 0x100;
+        drone.Body.FA = 1;
+        sys.Target!.Health = 0x80;
+
+        sys.Advance(1, Flat);
+
+        // CopyUnitPos -> PushToBody wrote the winner's XYZ into Body.DC; the close-range reset
+        // (d < 0x1000) was not taken: FA stays 1 and health is not restored to F1E.
+        Assert.Equal(1, drone.Body.FA);
+        Assert.Equal(bx + 0x3000, drone.Body.DC[0]);
+        Assert.Equal(0, drone.Body.DC[1]);
+        Assert.Equal(bz + 0x1000, drone.Body.DC[2]);
+        Assert.NotEqual((short)drone.Body.F1E, drone.Body.F1C);
     }
 
     [Fact]
@@ -243,10 +342,16 @@ public class SkyCaptainSceneTests
         if (path is null) Assert.NotEqual("1", Environment.GetEnvironmentVariable("FC_REQUIRE_RETAIL"));
         if (path is null) return;
 
-        var scene = new LevelScene(path);
+        // Round word 4 (the fifth round of the 1P loop): the level enters the mode-2 air batch through
+        // the distance bias s1 -= level << 16 and n -= (2 - (level >> 2)) * 2
+        // (gUpdateDroneStrategy.c:697-708), and at a fresh session's level 0 the same six credits buy
+        // no aircraft in this placement. The walk builds the round-4 ladder record 295 (band 3..5).
+        var scene = new LevelScene(path) { SessionRoundWord = 4 };
         scene.EnableMechMovement();
         scene.EnableFiring();
         var sky = Assert.IsType<SkyCaptainSystem>(scene.SkyCaptain);
+        Assert.Equal(4, sky.Difficulty);
+        Assert.Equal(295, sky.Record!.Id);
         Assert.False(sky.EnableBuildOrderSpawner);
         sky.EnableBuildOrderSpawner = true;
         var drone = Assert.IsType<StrategicDrone>(sky.Drone);
@@ -287,6 +392,10 @@ public class SkyCaptainSceneTests
         // Place the camera anchor at the spawned unit and verify the scene renders real model faces.
         scene.Walker!.X = unit.X; scene.Walker.Y = unit.Y; scene.Walker.Z = unit.Z;
         scene.AttachWalker(scene.Walker);
+        // PR #90 review round 1: pin the controlled caller camera (UseOrbitElevationAndBoomForTests) -
+        // this render inspects the spawned unit's drawn faces through the explicit fixture
+        // LevelCamera, not the production chase eye (same pin as PurchasePathTests).
+        scene.UseOrbitElevationAndBoomForTests = true;
         scene.Render(new LevelCamera(0.0, 20.0, 0x1200));
         Assert.True(scene.BuiltUnitPrimitives > 0, "spawned unit produced no rendered faces");
     }
@@ -353,8 +462,9 @@ public class SkyCaptainSceneTests
         Assert.Equal(2, field.Score.Score[1]);
 
         // Now verify tank spawning from Mode-0 economy (FB0) with organic credits: run a fresh scene
-        // where 15 organic captures fund Mode-0 tank production (F74 < 2, S4C = 4 -> n >= 10).
-        var tankScene = new LevelScene(path);
+        // where 15 organic captures fund Mode-0 tank production (F74 < 2, S4C = 4 -> n >= 10), again at
+        // round word 4.
+        var tankScene = new LevelScene(path) { SessionRoundWord = 4 };
         tankScene.EnableMechMovement();
         tankScene.EnableFiring();
         var tankSky = Assert.IsType<SkyCaptainSystem>(tankScene.SkyCaptain);
@@ -505,5 +615,71 @@ public class SkyCaptainSceneTests
         sys.Economy.FB0 += 1;
         sys.Advance(1, Flat);
         Assert.Single(sys.BuiltUnits);
+    }
+
+    private static (SkyCaptainSystem sys, int[] session) SpawnWithBoundSession(
+        int difficulty, int seed, int priorTanks, int priorHelis, int priorFb0, int priorFb4)
+    {
+        var sys = new SkyCaptainSystem
+        {
+            Difficulty = difficulty,
+            Random = new RetailRandom(seed),
+        };
+        var session = new int[0x40];
+        sys.Economy.BindSessionBank(session);
+        session[RpnsVmState.SessionTanksP2] = priorTanks;
+        session[RpnsVmState.SessionHelisP2] = priorHelis;
+        sys.Economy.FB0 = priorFb0;
+        sys.Economy.FB4 = priorFb4;
+        sys.SpawnFromRecords(new[] { Record(SkyCaptainSystem.SkyCaptainType, 0x00400000, 0, 0x00400000) },
+            (0, 0, 0), Flat);
+        return (sys, session);
+    }
+
+    [Theory]
+    [InlineData(2)] // 4th RetailRandom draw & 3 == 2 -> 9 + 2 - 1 == 10 (exact v == 10)
+    [InlineData(8)] // 4th RetailRandom draw & 3 == 3 -> 9 + 3 - 1 == 11, clamped to v == 10
+    public void SpawnFromRecords_PositiveDifficulty_V10_PreservesBoundSessionHelisAndClearsFb4(int seed)
+    {
+        const int priorHelis = 7;
+        const int priorFb4 = 5;
+        var (sys, session) = SpawnWithBoundSession(
+            difficulty: 1, seed: seed, priorTanks: 3, priorHelis: priorHelis, priorFb0: 4, priorFb4: priorFb4);
+
+        Assert.Equal(10, sys.Economy.F74);
+        Assert.Equal(10, session[RpnsVmState.SessionTanksP2]);
+        Assert.Equal(10, sys.Economy.FB0);
+        Assert.Equal(0, sys.Economy.FB4);
+        Assert.Equal(priorHelis, sys.Economy.F78);
+        Assert.Equal(priorHelis, session[RpnsVmState.SessionHelisP2]);
+    }
+
+    [Fact]
+    public void SpawnFromRecords_PositiveDifficulty_BelowCap_WritesBothHeliCounts()
+    {
+        // seed 1: 4th RetailRandom draw & 3 == 0 -> v = 9 + 0 - 1 = 8 (< 10), 10 - v = 2.
+        var (sys, session) = SpawnWithBoundSession(
+            difficulty: 1, seed: 1, priorTanks: 3, priorHelis: 7, priorFb0: 4, priorFb4: 5);
+
+        Assert.Equal(8, sys.Economy.F74);
+        Assert.Equal(8, session[RpnsVmState.SessionTanksP2]);
+        Assert.Equal(8, sys.Economy.FB0);
+        Assert.Equal(2, sys.Economy.FB4);
+        Assert.Equal(2, sys.Economy.F78);
+        Assert.Equal(2, session[RpnsVmState.SessionHelisP2]);
+    }
+
+    [Fact]
+    public void SpawnFromRecords_ZeroDifficulty_ZerosTankAndHeliCounts()
+    {
+        var (sys, session) = SpawnWithBoundSession(
+            difficulty: 0, seed: 8, priorTanks: 3, priorHelis: 7, priorFb0: 4, priorFb4: 5);
+
+        Assert.Equal(0, sys.Economy.F74);
+        Assert.Equal(0, session[RpnsVmState.SessionTanksP2]);
+        Assert.Equal(0, sys.Economy.FB0);
+        Assert.Equal(0, sys.Economy.FB4);
+        Assert.Equal(0, sys.Economy.F78);
+        Assert.Equal(0, session[RpnsVmState.SessionHelisP2]);
     }
 }

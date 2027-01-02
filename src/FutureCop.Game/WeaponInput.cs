@@ -63,8 +63,12 @@ public sealed class WeaponInput
         return phase != PhaseIdle ? PhaseIdle : phase;
     }
 
+    /// <summary>Advances the special action when no weapon slots are being driven.</summary>
+    public void PollSpecial(uint translated) =>
+        _specialPhase = Next(translated, SpecialMask, _specialPhase);
+
     /// <summary>
-    /// func_80055E10:55-80: one frame of the weapon input. Calls <paramref name="slotUpdate"/> for
+    /// gWeaponSlotInput (0x80055E10, lines 55-80): one frame of input. Calls <paramref name="slotUpdate"/> for
     /// every slot whose trigger is active - slot 0 while Square is held, slot 1 while Cross is held,
     /// slot 2 while the weapon button's phase equals <paramref name="weaponState"/>.
     /// </summary>
@@ -72,15 +76,15 @@ public sealed class WeaponInput
     /// <param name="weaponState">The entity's +0xA5 state: 3 keeps slot 2 firing, 0 is press-edge only.</param>
     /// <param name="slotUpdate">Called with the slot index; runs the slot update for that slot.</param>
     /// <returns>The slots whose trigger fired this frame, in order.</returns>
-    public IReadOnlyList<int> Poll(uint translated, byte weaponState, Action<int> slotUpdate)
+    public IReadOnlyList<int> Poll(uint translated, byte weaponState, Action<int> slotUpdate, Action? cycleTarget = null)
     {
         ArgumentNullException.ThrowIfNull(slotUpdate);
-        _specialPhase = Next(translated, SpecialMask, _specialPhase);
+        PollSpecial(translated);
         _firePhase = Next(translated, FireMask, _firePhase);
         _weaponPhase = Next(translated, WeaponMask, _weaponPhase);
 
-        // func_80055E10:68-70: the fire button's press edge advances the lock-on target through
-        // func_8006C34C(entity, 0). The level has no target list, so the branch stays a no-op.
+        // gWeaponSlotInput.c:68-70: cycle before any slot consumes the new lock.
+        if (_firePhase == PhasePressed) cycleTarget?.Invoke();
         var fired = new List<int>(Count);
         if ((translated & PrimaryMask) != 0) { fired.Add(0); slotUpdate(0); }
         if ((translated & SecondaryMask) != 0) { fired.Add(1); slotUpdate(1); }

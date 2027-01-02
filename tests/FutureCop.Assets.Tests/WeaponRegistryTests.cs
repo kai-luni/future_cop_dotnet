@@ -13,7 +13,7 @@ namespace FutureCop.Assets.Tests;
 public class WeaponRegistryTests
 {
     /// <summary>Builds one tACT chunk with a 0x63 payload and an aRSL list, like the retail archive.</summary>
-    private static byte[] SyntheticRecord(byte id, int section, int modelId, byte action, short ammoA,
+    internal static byte[] SyntheticRecord(byte id, int section, int modelId, byte action, short ammoA,
         byte flags = 0, short ammoB = 0, byte actionB = 0)
     {
         uint tact = ChunkReader.TagValue("tACT"), arsl = ChunkReader.TagValue("aRSL");

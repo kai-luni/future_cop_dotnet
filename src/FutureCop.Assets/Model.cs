@@ -71,11 +71,26 @@ public sealed class Model
     public List<TextureRecord> Textures { get; } = new();
     public int AttachmentPointCount { get; set; }
     public List<Vertex> AttachmentPoints { get; } = new();
+    /// <summary>
+    /// 3DTA texture-animation entries: per-frame UV flipbooks the retail loader links into
+    /// <c>D_8009F564</c> (func_80012E48:66-73). Bit 24 of <see cref="Flags"/> marks a loaded model
+    /// that carries this chunk.
+    /// </summary>
+    public List<TextureAnimation> TextureAnimations { get; } = new();
+    /// <summary>3DAL node; the loader binds its target to this model's 3DQL records.</summary>
+    public ModelWaveAnimation? WaveAnimation { get; set; }
     public List<short> AnimationStarts { get; } = new();
     /// <summary>Full AnmD clip records, indexed like <see cref="AnimationStarts"/>.</summary>
     public List<AnimationClip> AnimationClips { get; } = new();
     /// <summary>3DBB per-frame s16 records used by func_800518A8, in model units.</summary>
     public List<short[]> FrameBounds { get; } = new();
+    /// <summary>3DBB chunk index, used as the relocated count of collision box groups.</summary>
+    public int CollisionPartCount { get; set; }
+    /// <summary>Bit 27 of model +0x0C enables part tests (func_80061CAC).</summary>
+    public bool UsesCollisionParts => (Flags & 0x08000000) != 0;
+    /// <summary>Byte stride between parts; relocation writes the low 16 flag bits times 16.</summary>
+    public int CollisionPartStride => (int)(Flags & 0xFFFF) << 4;
+
     public int HierarchyEntries { get; set; }
     public List<string> ChunkTags { get; } = new();
 }

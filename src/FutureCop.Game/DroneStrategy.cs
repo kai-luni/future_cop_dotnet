@@ -1,3 +1,5 @@
+using FutureCop.Game.Mech;
+
 namespace FutureCop.Game;
 
 /// <summary>
@@ -11,10 +13,62 @@ public static class DroneStrategy
     /// <summary>Global block D_8009FA94 (800336DC.c:62-82).</summary>
     public sealed class Glob
     {
-        public int S4C;                       // +0x4C strategy level 0..9
+        /// <summary>
+        /// +0x4C strategy level, gGameSession[19]: the Precinct Assault round word itself. Retail has no
+        /// separate strategy default - gGameMain.c:207 clears the word at boot, the 1P level select
+        /// writes the chosen row (gHandleProfileListItem.c:150-180), gInitStrategicDrone.c:134-139
+        /// clamps it to 0..9 at spawn and gDrawPlayerResultsScreen.c:111-117 advances it after a won
+        /// 1P round. Bound to the session bank like <see cref="F74"/>/<see cref="F78"/>.
+        /// </summary>
+        public int S4C
+        {
+            get => _sessionBank is { } bank ? bank[SessionRound] : _s4c;
+            set { if (_sessionBank is { } bank) bank[SessionRound] = value; else _s4c = value; }
+        }
+
         public int F68;                        // +0x68 credit balance
-        public int F74;                        // +0x74 per-turn limit vs 0x14
-        public int F78;                        // +0x78 per-turn limit vs 0x14
+
+        // +0x74/+0x78: the Sky Captain's tank and helicopter counts, gGameSession[29]/[30]. Retail has
+        // one block: D_8009FA94 is both gGameSession (gInterpretEntityScript.c:13) and this glob, so
+        // the native init (gInitStrategicDrone.c:223-232) and build-order purchases (f74/f78 += n)
+        // write the very words the unit retire scripts decrement (#29/#30 op25) and the HUD reads.
+        private int[]? _sessionBank;
+        private int _s4c, _f74, _f78;
+
+        /// <summary>+0x74 tank count (gGameSession[29]); limit 0x14.</summary>
+        public int F74
+        {
+            get => _sessionBank is { } bank ? bank[SessionTanks] : _f74;
+            set { if (_sessionBank is { } bank) bank[SessionTanks] = value; else _f74 = value; }
+        }
+
+        /// <summary>+0x78 helicopter count (gGameSession[30]); limit 0x14.</summary>
+        public int F78
+        {
+            get => _sessionBank is { } bank ? bank[SessionHelis] : _f78;
+            set { if (_sessionBank is { } bank) bank[SessionHelis] = value; else _f78 = value; }
+        }
+
+        private const int SessionRound = 0x4C / 4;   // 19
+        private const int SessionTanks = 0x74 / 4;   // 29
+        private const int SessionHelis = 0x78 / 4;   // 30
+
+        /// <summary>
+        /// Makes <see cref="S4C"/> and <see cref="F74"/>/<see cref="F78"/> the words 19 and 29/30 of the
+        /// RPNS session bank, the one store of retail. Values written before the bind (the spawn's
+        /// clamped round word and init stock) move into the bank.
+        /// </summary>
+        public void BindSessionBank(int[] gameSession)
+        {
+            ArgumentNullException.ThrowIfNull(gameSession);
+            if (gameSession.Length <= SessionHelis) throw new ArgumentException("session bank too small", nameof(gameSession));
+            int s4c = S4C, f74 = F74, f78 = F78;
+            _sessionBank = gameSession;
+            S4C = s4c;
+            F74 = f74;
+            F78 = f78;
+        }
+
         // The four helipad outposts per side increment these counters via RPNS op 21 (80069D68.c:244).
         // No decrement: these are cumulative claims, not a count of all currently held outposts.
         public int F84;                        // +0x84 P1, gGameSession[33] (800336DC.c:822 checks == 4)
@@ -142,7 +196,7 @@ public static class DroneStrategy
     }
 
     /// <summary>FMUL (:4): bits 16..47 of the signed product.</summary>
-    private static int Fmul(int a, int b) => unchecked((int)(((long)a * b) >> 16));
+    private static int Fmul(int a, int b) => MechMath.Fmul(a, b);
 
     /// <summary>Scan-pass candidate records (:396-446 locals).</summary>
     private sealed class Scan

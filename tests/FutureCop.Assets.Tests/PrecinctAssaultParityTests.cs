@@ -64,6 +64,54 @@ public class PrecinctAssaultParityTests
         Assert.Equal(new[] { PrecinctAssaultMenus.Loadout1P }, fe.PushedMenus);
     }
 
+    /// <summary>
+    /// gFinalizeMissionLoadout.c:82 clamps in mode 1 before the six copies at :83-88. On retail
+    /// data no live path hands an over-limit index to that clamp: every Precinct Assault record
+    /// (gFrontEndListTable D_8009B72C = 3, 7, 10, 15, 6) carries maxes (4, 3, 3) at +0x19..+0x1B,
+    /// func_8007D408 clamps both players on entry (gInitSelectionIndices.c:72-91), and func_8007E1A4
+    /// steps +-1 inside [min, count-1] (gStepOptionsSetting.c:92-105) where count-1 is 4/3/3 = max
+    /// (gInitSelectionIndices.c:54-62). The seed below therefore writes the index bytes directly -
+    /// the shape only a Crime War record (count 5 against max below 4) can reach. The
+    /// shared vector grammar sets its inputs before its ops, so a loadoutInit op would clamp that
+    /// seed back to max; the case is expressed here instead.
+    /// The two caller differences are inert for the same reason: retail also clamps in mode 0 on
+    /// every loadout draw (gDrawLoadoutScreen.c:75), which spares the focused row anyway, and retail
+    /// sets descriptor +5 = 1 for the single-player loadout (gSetupFrontEndMenus.c:224) where the
+    /// port leaves it zero, so both read as the single-confirm branch.
+    /// </summary>
+    [Fact]
+    public void FinalizeClampsOverLimitSelectionsBeforeCommit()
+    {
+        var fe = new PrecinctAssaultFrontEnd();
+        fe.SelectPrecinctAssault2P(3);
+        fe.MenuDepth[0] = 1;
+        fe.HandleProfileListItem(3);
+        Assert.Equal(PrecinctAssaultMenus.Loadout2P, fe.PushedMenus[^1]);
+        fe.ActiveMenu = PrecinctAssaultMenus.Loadout2P;
+        fe.SetMenuByte(PrecinctAssaultMenus.Loadout2P + 5, 2);   // gSetupFrontEndMenus.c:231
+        fe.InitSelectionIndices();
+        Assert.Equal("conft", fe.ModuleName);
+        Assert.Equal((int)4, (int)fe.LoadoutTable[0].Max);
+        Assert.Equal((int)3, (int)fe.LoadoutTable[1].Max);
+        Assert.Equal((int)3, (int)fe.LoadoutTable[2].Max);
+
+        fe.LoadoutSelection[0, 0] = 6;
+        fe.LoadoutSelection[1, 1] = 4;
+        Assert.True(fe.LoadoutSelection[0, 0] > fe.LoadoutTable[0].Max);
+        Assert.True(fe.LoadoutSelection[1, 1] > fe.LoadoutTable[1].Max);
+
+        fe.Ready[0] = 1;
+        fe.ActivePlayer = 1;
+        fe.FinalizeMissionLoadout(3, 0);
+
+        Assert.Equal((sbyte)1, fe.LoadoutSelection[0, 0]);
+        Assert.Equal((sbyte)1, fe.LoadoutSelection[1, 1]);
+        // Rows 1 of the three retail lists: 0x00 (D_8009C036), 0x10 (D_8009C056), 0x20 (D_8009C096).
+        Assert.Equal(new[] { 0, 16, 32, 0, 16, 32 }, fe.Session.Loadout);
+        Assert.Equal(5, fe.ScreenState);
+        Assert.Equal(2, (int)fe.ReturnMode);
+    }
+
     private static (string, string) Split(string t)
     {
         int eq = t.IndexOf('=');

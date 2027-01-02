@@ -3,7 +3,7 @@ using FutureCop.Game.Mech;
 
 namespace FutureCop.Game;
 
-/// <summary>Class 20 wrapper around the class-5 carrier. No Precinct Assault mission places this type.</summary>
+/// <summary>Class 20/28 wrapper around the class-5 carrier. No Precinct Assault mission places this type.</summary>
 public sealed class MountedTurretCarrier : IRegisteredMapObject
 {
     /// <summary>The tACT dispatch type.</summary>
@@ -14,7 +14,10 @@ public sealed class MountedTurretCarrier : IRegisteredMapObject
     /// <summary>Creates the carrier shell from the common tACT fields.</summary>
     public MountedTurretCarrier(EntityRecord record, int? runtimeId = null)
     {
-        if (record.Type != EntityType) throw new ArgumentException("Expected type 20.", nameof(record));
+        // Type 20 (func_800395A8 -> gSetupMountedTurretCarrier) and type 28 (func_800398EC ->
+        // gInitType28Entity) both wrap the class-5 carrier block the kind-0x15 child reads.
+        if (record.Type is not (EntityType or CactClassFiveEntity.Type28EntityType))
+            throw new ArgumentException("Expected type 20 or 28.", nameof(record));
         Record = record;
         Id = runtimeId ?? record.Id;
         Health = (short)record.Health;
@@ -56,14 +59,19 @@ public sealed class MountedTurretCarrier : IRegisteredMapObject
     public Action<MountedTurret>? OnSpawnChild { get; set; }
 
     /// <summary>Attaches the mounted part; a complete tACT record supplies its descriptor fields.</summary>
-    public MountedTurret AttachChild()
+    public MountedTurret AttachChild(int slot = 0)
     {
         if (Child is not null) return Child;
-        // 80039504.c:74–79, 80039418.c:100–119, 80038754.c:186–222,232–244.
-        int descriptor = Record.U8(0x4C);
-        byte part = (byte)((descriptor & 6) == 2 ? 2 : 0);
+        // 80039504.c:74-79 (type 20) and 800397AC.c:60-75 (type 28, slot i): the per-slot flag byte
+        // is tACT +0x4C+i, the occupancy column byte is +0x4D (type 20) or +0x50+i (type 28), and
+        // the part index is ((word +0x4C & 6) == 2) << 1 (type 20) or the slot index i (type 28).
+        // The speed seed (+0x48 << 8) and heading (+0x4A) are shared by every slot.
+        bool multi = Record.Type == CactClassFiveEntity.Type28EntityType;
+        int flagByte = multi ? Record.U8(0x4C + slot) : Record.U8(0x4C);
+        int columnByte = multi ? Record.U8(0x50 + slot) : Record.U8(0x4D);
+        int part = multi ? slot : (Record.U8(0x4C) & 6) == 2 ? 2 : 0;
         int heading = (short)Record.U16(0x4A);
-        ushort flags = (ushort)descriptor;
+        ushort flags = (ushort)flagByte;
         if (heading < -2)
         {
             heading = -heading;
@@ -78,10 +86,10 @@ public sealed class MountedTurretCarrier : IRegisteredMapObject
         {
             Health = unchecked((short)Health),
             Flags = objectFlags,
-            DamageResponse = (byte)Record.U8(0x4D),
+            DamageResponse = (byte)columnByte,
             Heading = heading,
             Yaw = (flags & 0x20) != 0 ? heading : 0,
-            Part = part,
+            Part = (byte)part,
             TurretFlags = flags,
             TurnRate = (((short)Record.U16(0x48) << 8) / 218) >> 4,
         };
@@ -143,7 +151,7 @@ public sealed class MountedTurretCarrier : IRegisteredMapObject
     }
 }
 
-/// <summary>Kind 0x15 mounted part belonging to a type-20 carrier (80039418.c:96–119).</summary>
+/// <summary>Kind 0x15 mounted part belonging to a type-20/28 carrier (80039418.c:96–119).</summary>
 public sealed class MountedTurret : IRegisteredMapObject
 {
     internal MountedTurret(MountedTurretCarrier carrier)
@@ -411,9 +419,7 @@ internal static class MapObjectModelMath
     internal static Vec3 ReferenceVertex(int[] basis, Vec3 position, short[] vertex)
     {
         var gte = Gte.Load(new Gte.Mat(basis, position.X, position.Y, position.Z));
-        int RotateRow(int row) => (int)(((long)gte.R[row] * vertex[0] + (long)gte.R[row + 1] * vertex[1]
-            + (long)gte.R[row + 2] * vertex[2]) >> 12);
-        return new Vec3((RotateRow(0) + gte.Trx) << 4, -(RotateRow(3) + gte.Try) << 4,
-            (RotateRow(6) + gte.Trz) << 4);
+        var (x, y, z) = Gte.TransformWorld(gte, vertex[0], vertex[1], vertex[2]);
+        return new Vec3(x, y, z);
     }
 }

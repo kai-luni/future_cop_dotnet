@@ -6,6 +6,15 @@
     <Nullable>disable</Nullable>
     <ImplicitUsings>disable</ImplicitUsings>
     <LangVersion>10</LangVersion>
+    <!-- Arm32 CoreCLR on the TV: with tiering off every method is fully JIT-compiled on first use,
+         which stalls the game the first time something new happens (first shot, first enemy).
+         Publish ReadyToRun code (dotnet publish -r linux-arm) so nothing starts cold, and keep
+         tiering on so hot methods are still re-jitted optimized; without tiering the R2R code is
+         never replaced and runs slower (TV: simMsPerTick 22-27 vs 1.5-2). PGO instrumentation
+         stays off. Arm32ManualMapper passes these runtimeconfig properties to coreclr_initialize. -->
+    <TieredCompilation>true</TieredCompilation>
+    <TieredPGO>false</TieredPGO>
+    <PublishReadyToRun>true</PublishReadyToRun>
     <TizenFrameworkDir Condition="'$(TizenFrameworkDir)' == ''">$(MSBuildThisFileDirectory)../../tizen/framework</TizenFrameworkDir>
   </PropertyGroup>
   <ItemGroup>

@@ -1,6 +1,7 @@
 #nullable enable
 using System;
 using System.Collections.Generic;
+using FutureCop.Game;
 
 namespace FcMainMenu;
 
@@ -131,8 +132,14 @@ internal static class BitmapPanel
             rgb[i + 2] = 0x2e;
         }
 
-        DrawCentered(rgb, panel.Heading, 50, 0x73, 0xc5, 0xff);
-        for (int i = 0; i < panel.Entries.Count; i++)
+        FrontEndQuadRaster.Draw(rgb, panel.Quads);
+        TextGlyphRaster.Draw(rgb, panel.TextSprites);
+        if (!panel.RetailFrame)
+        {
+            DrawCentered(rgb, panel.Heading, 50, 0x73, 0xc5, 0xff);
+            DrawCentered(rgb, panel.Round, 68, 0xff, 0xff, 0xff);
+        }
+        for (int i = 0; i < panel.Entries.Count && !panel.RetailFrame; i++)
         {
             bool selected = i == panel.Selected;
             DrawCentered(rgb, panel.Entries[i], 84 + i * 16, 0xff, 0xff, selected ? (byte)0x80 : (byte)0xff);

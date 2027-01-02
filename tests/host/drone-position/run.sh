@@ -17,9 +17,10 @@ compile() {
     python3 "${MASPSX[0]}" "$OUT/tmp.s" | python3 "$DECOMP/tests/host/fix_align.py" > "$OUT/tmp.mas.s"
     mipsel-linux-gnu-as -o "$2" "$OUT/tmp.mas.s"
 }
-compile "$DECOMP/src/game/800330E8.c" "$OUT/original.o"
+source "$DECOMP/tests/host/unit_path.sh"
+compile "$(unit_src 800330E8)" "$OUT/original.o"
 compile "$HERE/harness.c" "$OUT/harness.o"
 mipsel-linux-gnu-as -o "$OUT/crt0.o" "$DECOMP/tests/host/crt0.s"
 mipsel-linux-gnu-ld -static -e __start -o "$OUT/drone" "$OUT/crt0.o" "$OUT/harness.o" "$OUT/original.o"
 "$QEMU" "$OUT/drone" < "$DOTNET/tests/golden/drone-position.vectors"
-printf 'drone-position: 4 shared vectors PASS (unchanged C, qemu-mipsel)\n'
+printf 'drone-position: 5 shared vectors PASS (unchanged C, qemu-mipsel)\n'

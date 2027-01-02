@@ -1,0 +1,23 @@
+# Per-todo synthetic corpora for func_80069D68 (gInterpretEntityScript). run.sh replays this file
+# after the shared CONFT.MIS purchase corpus and after tests/golden/rpns-extra-281.vectors and
+# tests/golden/rpns-extra-282.vectors.
+# These rows are hand-written bytecode probes, not disc data: the constants below are synthetic and
+# no claim is made that they occur in CONFT.MIS or any other shipped script.
+#
+# Format (same stdin format as rpns-purchase.vectors):
+# name script_hex s25 s26 s27 s28 s29 s30 varIdx varVal s3 -> ret s25 s26 s27 s28 s29 s30 varVal sfx spwCnt spwId spwCmd spwArg2 evtId
+
+# Todo 283: op 46 returns the upper operand a when the lower operand b is zero and otherwise
+# consumes both (gInterpretEntityScript.c:184-189,367-371). `80` pushes the 7-bit literal 0 and
+# `87` pushes 7, so `80 87 2e` pops a = 7 and b = 0 and returns 7 without reaching the trailing
+# `89 00`. The script touches no variable, session word or engine callback.
+cond_return_283_zero_b_returns_a         80872e8900 0 0 0 0 0 0 0 0 0 -> 7 0 0 0 0 0 0 0 0 0 -1 -1 -1 -1
+# b = 1 keeps the script running: op 46 consumes both operands and the trailing `89 00` decides,
+# so the caller sees 9 rather than the 7 that was proposed as the return.
+cond_return_283_nonzero_b_falls_through  81872e8900 0 0 0 0 0 0 0 0 0 -> 9 0 0 0 0 0 0 0 0 0 -1 -1 -1 -1
+# Same fall-through with a = 0: the branch tests b, not the returned word, so a port that tested a
+# would return 1 here instead of reaching the trailing nine.
+cond_return_283_zero_a_nonzero_b         81802e8900 0 0 0 0 0 0 0 0 0 -> 9 0 0 0 0 0 0 0 0 0 -1 -1 -1 -1
+# Zero-return trigger of the port's Cfun timer fixture: b = a = 0, so op 46 returns 0 and the
+# trailing nine is never reached; gTickScriptTimers.c:55-56 then suppresses the action.
+cond_return_283_timer_trigger_zero       80802e8900 0 0 0 0 0 0 0 0 0 -> 0 0 0 0 0 0 0 0 0 0 -1 -1 -1 -1

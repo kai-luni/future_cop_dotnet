@@ -1,0 +1,5 @@
+# shot x (world units), expected target mask, expected projectile mask
+# Both pass coarse overlap. With the rotated shot's local +Z offset, x=64
+# aligns the boxes and x=96 gives strict face contact (not overlap).
+64 40002000 20004000
+96 00000000 00000000

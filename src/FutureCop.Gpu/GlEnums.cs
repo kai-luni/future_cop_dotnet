@@ -41,6 +41,11 @@ public static class GlEnums
     public const int ClampToEdge = 0x812F;
     public const int UnpackAlignment = 0x0CF5;
 
+    public const int Framebuffer = 0x8D40;
+    public const int FramebufferBinding = 0x8CA6;
+    public const int ColorAttachment0 = 0x8CE0;
+    public const int FramebufferComplete = 0x8CD5;
+
     // Fixed-function state.
     public const int Blend = 0x0BE2;
     public const int CullFace = 0x0B44;

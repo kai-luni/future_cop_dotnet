@@ -40,15 +40,31 @@ public class MechWalkVectorTests
 
     private static readonly Lazy<(string Mis, List<VectorLine> Lines)> Vectors = new(Load);
 
-    private static string VectorPath => Path.Combine(AppContext.BaseDirectory, "golden", "mech-walk.vectors");
+    private static string GoldenPath(string name) => Path.Combine(AppContext.BaseDirectory, "golden", name);
 
+    /// <summary>Added to the line numbers of mech-contact-mark.vectors, which follow the walk file.</summary>
+    private const int MarkFile = 100000;
+
+    /// <summary>
+    /// mech-walk.vectors followed by mech-contact-mark.vectors: the walker and hover ticks that start
+    /// with the owner +0xB8 byte of func_80051EB8 set (tests/host/mech/mech-contact-mark.cases).
+    /// </summary>
     private static (string, List<VectorLine>) Load()
+    {
+        var (mis, lines) = Load(GoldenPath("mech-walk.vectors"), 0);
+        var (markMis, marks) = Load(GoldenPath("mech-contact-mark.vectors"), MarkFile);
+        Assert.Equal(mis, markMis);
+        lines.AddRange(marks);
+        return (mis, lines);
+    }
+
+    private static (string, List<VectorLine>) Load(string path, int firstLine)
     {
         string? mis = null;
         var lines = new List<VectorLine>();
         long[] clips = Array.Empty<long>();
-        int n = 0;
-        foreach (var raw in File.ReadAllLines(VectorPath))
+        int n = firstLine;
+        foreach (var raw in File.ReadAllLines(path))
         {
             n++;
             var text = raw.Split('#')[0].Trim();
@@ -483,6 +499,38 @@ public class MechWalkVectorTests
         var (body, world, sp) = Arrange(v);
         sp.Ret = MechWalker.Tick(body, world, sp.Steps, unchecked((uint)sp.Flags));
         Assert_(v, body, sp);
+    }
+
+    /// <summary>
+    /// func_80053A74 with the owner +0xB8 byte at 0, the 0x10 contact mark, a wall side and both:
+    /// gTickHoverPhysics.c:280-294 (the 19 or 17 shift, the 0x6000 scale, the drive-state reset, the
+    /// heading steer and the clear). a0 = gFrameDelta, a1/o0 = bank, a2/o1 = idle throttle.
+    /// </summary>
+    [MechRetailTheory, MemberData(nameof(Cases), "HOVER")]
+    public void HoverTickMatchesRetail(int line)
+    {
+        var v = At(line);
+        var (body, world, sp) = Arrange(v);
+        body.Bank = (short)sp.A[1];
+        body.Throttle = (short)sp.A[2];
+        sp.Ret = MechHover.Tick(body, world, sp.A[0], sp.Steps, unchecked((uint)sp.Flags));
+        sp.O[0] = body.Bank;
+        sp.O[1] = body.Throttle;
+        Assert_(v, body, sp);
+    }
+
+    /// <summary>The mark must change what both ticks do, or the vectors above would not pin its consumer.</summary>
+    [Theory, InlineData("WALK"), InlineData("HOVER")]
+    public void ContactMarkChangesTheRetailTick(string kind)
+    {
+        var marks = Vectors.Value.Lines.Where(l => l.Line > MarkFile && l.Kind == kind).ToList();
+        long[] With(VectorLine clear, int wall) => marks.Single(l => l.In.Zip(clear.In, l.InNames)
+            .All(t => t.Third == "wall" ? t.First == wall : t.First == t.Second)).Out;
+        var clears = marks.Where(l => l.In[Array.IndexOf(l.InNames, "wall")] == 0).ToList();
+        Assert.NotEmpty(clears);
+        Assert.All(clears, c => Assert.NotEqual(c.Out, With(c, 0x10)));
+        // func_80052E28 masks the byte with 7, so the mark on a wall side steers like the side alone.
+        Assert.All(marks, l => Assert.Equal(0, l.Out[Array.IndexOf(l.OutNames, "wall")]));
     }
 
     [RetailFact]

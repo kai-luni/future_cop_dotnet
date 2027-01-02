@@ -26,13 +26,13 @@ internal sealed class MenuAudio : IDisposable
     private volatile bool running = true;
     private Thread thread;
     private readonly SoundMixer mixer;
-    private readonly short[] music;
+    private readonly MenuMusicLoop music;
     private readonly int sampleRate;
 
     private MenuAudio(SoundMixer mixer, short[] music, int sampleRate)
     {
         this.mixer = mixer;
-        this.music = music;
+        this.music = new MenuMusicLoop(music, mixer);
         this.sampleRate = sampleRate;
     }
 
@@ -63,11 +63,7 @@ internal sealed class MenuAudio : IDisposable
     public SoundMixer Mixer => mixer;
     public void PlayTransferredMenuSound(byte id, SoundMixer frontEnd) => mixer?.PlayTransferredHigh(id, frontEnd);
     public void PlayMenuSound(byte id) => mixer?.PlayEffect(id);
-    public void HandleWeaponSound(WeaponSoundEvent ev)
-    {
-        if (ev.Kind == WeaponSoundKind.WeaponLoopRefresh) mixer?.RefreshWeaponLoop(ev.SoundId);
-        else mixer?.PlayEffect(ev.SoundId);
-    }
+    public void HandleWeaponSound(WeaponSoundEvent ev) => LevelScene.PlayWeaponSound(mixer, ev);
     public void StepTicks(int ticks) => mixer?.StepTicks(ticks);
 
     public void Start()
@@ -94,19 +90,10 @@ internal sealed class MenuAudio : IDisposable
             int frames = Math.Max(1, sampleRate / 50);
             var pcm = new short[frames * 2];
             var bytes = new byte[pcm.Length * 2];
-            int musicPos = 0;
             bool latencyLogged = false;
             while (running)
             {
-                if (music.Length == 0) Array.Clear(pcm, 0, pcm.Length);
-                else
-                {
-                    for (int i = 0; i < pcm.Length; i++)
-                    {
-                        pcm[i] = music[musicPos++];
-                        if (musicPos == music.Length) musicPos = 0;
-                    }
-                }
+                music.Fill(pcm);
                 mixer?.MixAdditive(pcm);
                 Buffer.BlockCopy(pcm, 0, bytes, 0, bytes.Length);
                 if (pa_simple_write(stream, bytes, (UIntPtr)(uint)bytes.Length, out error) < 0)

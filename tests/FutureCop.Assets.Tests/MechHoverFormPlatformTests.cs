@@ -378,7 +378,7 @@ public class MechHoverFormPlatformTests
         var world = new MechWorld(LevelMap.FromMisFile(MechWalkVectorTests.FindMission()!));
         world.Pads[0] = AnalogPad.Digital;
         var sounds = new List<int>();
-        world.Sound = sounds.Add;
+        world.Sound = (_, id) => sounds.Add(id);
 
         var hazard = OnGround(world).Body;
         hazard.Hazard = 1;

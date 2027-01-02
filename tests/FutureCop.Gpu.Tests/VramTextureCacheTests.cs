@@ -26,6 +26,23 @@ public class VramTextureCacheTests
     }
 
     [Fact]
+    public void DecodeOfLastColumnPageWrapsAtVramEdgeInsteadOfThrowing()
+    {
+        // 15-bit page at tpage x = 15 (pageX = 960), y half 1 (pageY = 256): u = 64..255 lies past
+        // x = 1023, the case the TV hit as "VRAM coordinate (1024, 256) out of range".
+        const ushort directTpage = (2 << 7) | (1 << 4) | 15;
+        var vram = new Vram();
+        vram.LoadRect(1023, 256, 1, 1, new byte[] { 0x1F, 0x00 }); // last column: red
+        vram.LoadRect(0, 256, 1, 1, new byte[] { 0x00, 0x7C });    // wrapped column 0: blue
+        var rgba = new byte[VramTextureCache.BytesPerTexture];
+
+        VramTextureCache.Decode(vram, new TextureKey(directTpage, 0), rgba);
+
+        Assert.Equal(new byte[] { 255, 0, 0, 255 }, rgba.AsSpan(63 * 4, 4).ToArray());
+        Assert.Equal(new byte[] { 0, 0, 255, 255 }, rgba.AsSpan(64 * 4, 4).ToArray());
+    }
+
+    [Fact]
     public void DecodeMapsRgbAndTransparencyFlags()
     {
         var cache = new VramTextureCache(BuildVram());
@@ -73,7 +90,9 @@ public class VramTextureCacheTests
         cache.Upload(renderer, key);
 
         Assert.True(renderer.HasTexture(key));
-        Assert.Contains(gl.Calls, c => c.StartsWith("TexImage2D(3553,0,6408,256,256,", StringComparison.Ordinal));
+        // The page lands in the first slot of the page atlas, whose texture is 2048x2048.
+        Assert.Contains(gl.Calls, c => c.StartsWith("TexImage2D(3553,0,6408,2048,2048,", StringComparison.Ordinal));
+        Assert.Contains(gl.Calls, c => c.StartsWith("TexSubImage2D(3553,0,0,0,256,256,", StringComparison.Ordinal));
         Assert.Contains("TexParameteri(3553,10241,9728)", gl.Calls);  // MIN_FILTER = NEAREST
         Assert.Contains("TexParameteri(3553,10240,9728)", gl.Calls);  // MAG_FILTER = NEAREST
         Assert.Contains("TexParameteri(3553,10242,33071)", gl.Calls); // WRAP_S = CLAMP_TO_EDGE

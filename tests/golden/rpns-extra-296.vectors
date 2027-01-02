@@ -1,0 +1,16 @@
+# Per-todo synthetic corpus for func_80069D68 (gInterpretEntityScript). run.sh replays this file
+# after the shared CONFT.MIS purchase corpus and after the earlier tests/golden/rpns-extra-*.vectors.
+# These rows are hand-written bytecode probes, not disc data: the constants below are synthetic and
+# no claim is made that they occur in CONFT.MIS or any other shipped script.
+#
+# Format (same stdin format as rpns-purchase.vectors):
+# name script_hex s25 s26 s27 s28 s29 s30 varIdx varVal s3 -> ret s25 s26 s27 s28 s29 s30 varVal sfx spwCnt spwId spwCmd spwArg2 evtId
+
+# Todo 296: op 39 pushes the wrapping low 32-bit word of a + b (gInterpretEntityScript.c:346-348).
+# `04 7f ff ff ff` pushes INT32_MAX and `81` pushes 1, so the sum wraps to INT32_MIN (-2147483648);
+# `04 80 00 00 00` pushes INT32_MIN and `01 00` pushes ~0 (-1), so the sum wraps to INT32_MAX
+# (2147483647). Both wrap results were measured with the original MIPS build under qemu-mipsel,
+# not inferred from native C overflow. Neither row touches any variable, session slot, countdown,
+# pointer bank or engine callback.
+stack_add_wrap_296_max_plus_one        047fffffff812700 0 0 0 0 0 0 0 0 0 -> -2147483648 0 0 0 0 0 0 0 0 0 -1 -1 -1 -1
+stack_add_wrap_296_min_plus_minus_one  048000000001002700 0 0 0 0 0 0 0 0 0 -> 2147483647 0 0 0 0 0 0 0 0 0 -1 -1 -1 -1

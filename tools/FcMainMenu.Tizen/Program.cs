@@ -62,16 +62,25 @@ internal sealed class MenuApp : NUIApplication
             Log($"start clr={Environment.Version} pid={Environment.ProcessId}");
             var log = new LogWriter();
             string fe = Path.Combine(AssetDir, "FE.MIS");
-            flow = TvLevelControl.CreateFlow(fe, Path.Combine(AssetDir, "PA"), log, log);
+            // gGameMain.c:222-235 loads the saved options before the front end; StartAudio below hands
+            // them to the menu mixer.
+            flow = TvLevelControl.StartFlow(fe, Path.Combine(AssetDir, "PA"), log, log,
+                Path.Combine(DirectoryInfo.Data, "card1.mcr"));
             gamepad = new EvdevGamepadAdapter(new LinuxEvdevSystem(), Stopwatch.GetTimestamp, Stopwatch.Frequency, Log);
             control = new TvLevelControl(flow, gamepad: gamepad, log: Log);
             menu = flow.Menu;
             flow.SceneEntered += StartLevelAudio;
             flow.SceneLeft += StartAudio;
+            flow.MatchEnded += StopAudio;
             flow.MenuSoundTriggered += id => { if (flow.Screen != MenuScreen.Scene) audio?.PlayMenuSound(id); };
+            // gRunInteractiveScreenLoop.c:57-59: the front-end mixer runs func_800462D0 every
+            // front-end frame, which TvLevelControl.Tick forwards from the NUI timer.
+            flow.FrontEndTicksAdvanced += ticks => audio?.StepTicks(ticks);
             flow.SceneStartSoundTriggered += id => { if (frontEndMixer != null) audio?.PlayTransferredMenuSound(id, frontEndMixer); };
             flow.WeaponSoundTriggered += ev => audio?.HandleWeaponSound(ev);
-            flow.LevelTicksAdvanced += ticks => audio?.StepTicks(ticks);
+            // The level mixer gets no LevelTicksAdvanced step: LevelScene (SfxMixer in
+            // StartLevelAudio) runs func_800462D0 once per frame itself (gRunGameFrameLoop.c:172);
+            // a second step would double the timers and the priority decay.
             try { text = FrontEndText.FromMisFile(fe); }
             catch (Exception ex) when (ex is IOException || ex is InvalidDataException || ex is UnauthorizedAccessException) { Log("menu text unavailable " + ex.Message); }
             window = Window.Instance;
@@ -110,14 +119,22 @@ internal sealed class MenuApp : NUIApplication
         StopAudio();
         audio = MenuAudio.TryCreate(Path.Combine(AssetDir, "FE.MIS"), true);
         frontEndMixer = audio?.Mixer ?? frontEndMixer;
+        // As on the desktop host: the options row and the loaded audio words drive this mixer, and
+        // attaching it starts the menu music stream (MenuFlow.FrontEndMixer).
+        flow.FrontEndMixer = frontEndMixer;
         audio?.Start();
     }
 
     private void StartLevelAudio()
     {
         StopAudio();
+        flow.FrontEndMixer = null;
         if (flow.Level == null) return;
         audio = MenuAudio.TryCreate(flow.Level.MissionPath, false);
+        // Todo 86 and the positional world sfx: the scene's world-sound producers (enemy fire, elevator end sounds), the pad
+        // cues and the per-frame func_800462D0 (UpdateSoundVoiceAssignments, gRunGameFrameLoop.c:172)
+        // play through the level mixer, as the desktop host does (tools/FcMainMenu/Program.cs:28).
+        flow.Level.SfxMixer = audio?.Mixer;
         audio?.Start();
     }
 
@@ -178,6 +195,9 @@ internal sealed class MenuApp : NUIApplication
             if (activeGame == null)
             {
                 control.Tick();
+                // Controller menu navigation (grabbed pad) changes menus outside OnKey.
+                // The Save panel also changes while a card transfer runs.
+                if (control.TakeMenuAction() == TvKeyAction.Present || flow.Screen == MenuScreen.Save) Present();
                 return;
             }
             if (activeGame.Session.ReturnToLoadoutAfterGraphicsFault() is Exception fault)
@@ -186,7 +206,13 @@ internal sealed class MenuApp : NUIApplication
                 Present();
                 return;
             }
-            if (activeGame.Session.Tick())
+            bool redraw = activeGame.Session.Tick();
+            if (flow.Screen == MenuScreen.Results)
+            {
+                Present();
+                return;
+            }
+            if (redraw)
             {
                 ObserveNextWindowPresentation(activeGame.Session.Metrics);
                 // Both requests wake their own render paths. NUI exposes no GLView buffer-swap

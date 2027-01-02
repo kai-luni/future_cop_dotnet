@@ -1,3 +1,5 @@
+using System.Runtime.CompilerServices;
+
 namespace FutureCop.Assets;
 
 /// <summary>
@@ -52,23 +54,41 @@ public sealed class WeaponSlots
     /// </summary>
     public byte WeaponState { get; set; } = WeaponButtonHeld;
 
+    /// <summary>
+    /// +0xC1: player slot / controller port (s8), 0 for the first player and the index of the free
+    /// slot for the second (800579D4.c:188-191). func_8006BD48:59 scales the limits with session
+    /// +0x98 for every non-zero value and with +0x8 only for zero.
+    /// </summary>
+    public sbyte Port { get; set; }
+
+    /// <summary>
+    /// D_800A22F0, the mission's four dome effect blocks. <see cref="Reset"/> allocates one per
+    /// kind-13 slot into it (gResetPlayerWeaponLoadout.c:106-107); a host with two players
+    /// shares one pool between their control blocks.
+    /// </summary>
+    public DomeEffectPool DomePool { get; set; } = new();
+
     /// <summary>Empty block; every slot fires nothing until <see cref="Reset"/> ran.</summary>
     public WeaponSlots() { }
 
     /// <summary>
     /// func_8006AB38:77-112 (gResetPlayerWeaponLoadout): copies the loadout ids, the ammunition of
-    /// each half scaled by the difficulty and the burst of the first half, and clears the timers. A
-    /// slot whose first half carries flag 4 drops the weapon button to its press-edge state.
+    /// each half scaled by the difficulty and the burst of the first half, clears the timers and
+    /// allocates a dome effect block per kind-13 slot. A slot whose first half carries flag 4
+    /// drops the weapon button to its press-edge state.
     /// </summary>
     /// <param name="slotIds">The three ids of gGameSession + 0x28..+0x30.</param>
     /// <param name="registry">The retail registry the ids resolve against.</param>
-    /// <param name="difficulty">Session difficulty: 1 adds a quarter, 2 half, 3 gives 9999.</param>
+    /// <param name="difficulty">Session +0x08: 1 adds a quarter, 2 half, 3 gives 9999.</param>
+    /// <param name="secondaryDifficulty">Session +0x98 for non-zero ports, when supplied.</param>
     public void Reset(IReadOnlyList<byte> slotIds, IReadOnlyDictionary<byte, WeaponRecord> registry,
-        int difficulty = DefaultDifficulty)
+        int difficulty = DefaultDifficulty, int? secondaryDifficulty = null)
     {
         ArgumentNullException.ThrowIfNull(slotIds);
         ArgumentNullException.ThrowIfNull(registry);
+        int mode = Port == 0 ? difficulty : secondaryDifficulty ?? difficulty;
         WeaponState = WeaponButtonHeld;
+        DomePool.Release(this);
         for (int i = 0; i < Count; i++)
         {
             byte id = i < slotIds.Count ? slotIds[i] : (byte)0;
@@ -83,12 +103,15 @@ public sealed class WeaponSlots
                 continue;
             }
 
-            Ammo[i] = Scale(record.AmmoA, difficulty);
-            Reserve[i] = Scale(record.AmmoB, difficulty);
+            Ammo[i] = Scale(record.AmmoA, mode);
+            Reserve[i] = Scale(record.AmmoB, mode);
             Cycles[i] = record.BurstA;
             // func_8006AB38:104-105: a weapon whose first half carries flag 4 only fires on the press
             // edge, so the button state starts at 0 instead of "held".
             if ((record.FlagsA & 4) != 0) WeaponState = 0;
+            // gResetPlayerWeaponLoadout.c:106-107: one dome block per kind-13 slot, with the slot
+            // index the upkeep of gUpdateDomeFieldEffect reads from block +0x54.
+            if (record.Kind == 13) DomePool.Allocate(this, i);
         }
     }
 
@@ -102,8 +125,8 @@ public sealed class WeaponSlots
     };
 
     /// <summary>
-    /// func_8006C3E0:59-68: subtract the frame delta from every positive reload timer, clamped at
-    /// zero. Retail runs this once per frame in the player entity update, before the slot update.
+    /// The timer block of gUpdatePlayerTargetLock (0x8006C3E0, lines 59-68): subtract the frame
+    /// delta from every positive reload timer, clamped at zero, before the slot update.
     /// </summary>
     public void AdvanceTimers(int delta)
     {
@@ -134,10 +157,11 @@ public sealed class WeaponSlots
     }
 
     /// <summary>
-    /// func_8006BA50:195-217, the ammo half: decrement the counter the trigger selected, or flip its
+    /// func_8006BA50:195-222, the ammo half: decrement the counter the trigger selected, or flip its
     /// low bit while the owner is invulnerable so a mostly-spent weapon survives the phase. A spent
-    /// reserve counter clears itself. The cycle and timer arithmetic belongs to
-    /// <see cref="WeaponTrigger.TryFire"/> and is not repeated here.
+    /// reserve counter clears itself and exchanges the shared record's projectile resource words.
+    /// The cycle and timer arithmetic belongs to <see cref="WeaponTrigger.TryFire"/> and is not
+    /// repeated here.
     /// </summary>
     /// <param name="slot">Slot index.</param>
     /// <param name="counter">The counter value the trigger read for this shot.</param>
@@ -156,6 +180,64 @@ public sealed class WeaponSlots
         {
             Reserve[slot] = 0;
             Cycles[slot] = Math.Max(1, record.BurstA);
+            // func_8006BA50:219-221: the shot that empties the reserve also swaps the shared
+            // record's +0x44/+0x50 projectile words, so the next (first-half) shot spawns the
+            // other model.
+            SwapRecordProjectileWords(record);
         }
+    }
+
+    /// <summary>
+    /// The live aRSL projectile resource words of the shared registry records, keyed by the record
+    /// itself: gRegistryFind returns one global record per id, so both players' control blocks read
+    /// and swap the same +0x44/+0x50 pair (func_8006BA50:219-221, func_8006BDFC:72-75). An entry is
+    /// born from the authored words gRegistryLoad resolved (func_8006A918:95-101) and dies with the
+    /// record, like the retail registry cache D_800A3340.
+    /// </summary>
+    private static readonly ConditionalWeakTable<WeaponRecord, LiveResourceWords> LiveProjectileWords = new();
+
+    private sealed class LiveResourceWords
+    {
+        public int Word44;
+        public int Word50;
+    }
+
+    /// <summary>
+    /// The live aRSL projectile resource pair of a shared registry record: +0x44 (slot 0, the word
+    /// gWeaponFireDispatch passes to its spawners as the projectile model pointer,
+    /// func_8006ACB0:225-265) and +0x50 (slot 3). The authored values are the record's first and
+    /// fourth aRSL references; the two swap sites exchange them in place.
+    /// </summary>
+    public static (int Word44, int Word50) ProjectileResourceWords(WeaponRecord record)
+    {
+        ArgumentNullException.ThrowIfNull(record);
+        var words = LiveWords(record);
+        return (words.Word44, words.Word50);
+    }
+
+    /// <summary>
+    /// func_8006BA50:219-221 / func_8006BDFC:72-75: exchange the shared record's +0x44 and +0x50
+    /// projectile resource words. One pair per record, so every player slot carrying the id sees
+    /// the same swap.
+    /// </summary>
+    internal static void SwapRecordProjectileWords(WeaponRecord record)
+    {
+        ArgumentNullException.ThrowIfNull(record);
+        var words = LiveWords(record);
+        (words.Word44, words.Word50) = (words.Word50, words.Word44);
+    }
+
+    private static LiveResourceWords LiveWords(WeaponRecord record) =>
+        LiveProjectileWords.GetValue(record, r => new LiveResourceWords
+        {
+            Word44 = ResourceWord(r, 0),
+            Word50 = ResourceWord(r, 3),
+        });
+
+    /// <summary>gRegistryLoad's resolved aRSL pair (func_8006A918:95-101): entry index of the list.</summary>
+    private static int ResourceWord(WeaponRecord record, int index)
+    {
+        var resources = record.HalfA.Resources;
+        return index < resources.Count ? resources[index].Id : 0;
     }
 }

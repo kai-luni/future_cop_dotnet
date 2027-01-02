@@ -19,6 +19,7 @@
 #include <string.h>
 #include <stdlib.h>
 #include "types.h"
+#include "font_advances.h"
 
 void gDrawInGameHud(void *game);
 
@@ -59,14 +60,21 @@ void gEmitHudGouraudBar(s32 x, s32 y, s32 z, s32 p3, s32 p4, s32 p5, s32 flag)
 void gDrawRadarBackgroundAndMarkers(void *g, void *a, void *b) { (void)g; (void)a; (void)b; put("TARGETPASS"); }
 void func_8005AB8C(void *g, void *a, void *b) { gDrawRadarBackgroundAndMarkers(g, a, b); }
 void gDrawTargetMarkers(void *g) { (void)g; put("MARKERS"); }
-/* func_80049340 sums the per-character advance and returns total * 2 (80049340.c:51).
-   The retail advances live in the VRAM glyph atlas and are not decoded. The harness therefore uses
-   the SAME 4 pixel advance as the port's InGameHud, so the vectors pin everything except that one
-   number. An 8 pixel advance was tried first and produced negative label positions ("Close-Up Side
-   Camera" -> x -12), which no font on a 320 pixel display could justify - so 8 is disproved, and the
-   true advance is somewhere in 1..7. */
-#define GLYPH_ADVANCE 4
-s32 func_80049340(u8 *s) { return (s32)strlen((char *)s) * GLYPH_ADVANCE * 2; }
+/* func_80049340 sums the per-character advance of the active font bank and doubles the total
+   (80049340.c:38-55); bytes below 0x20 are skipped, exactly like the C loop. The advances are the
+   stated ones of the bank the in-game HUD draws with (the level's Cfnt chunk), which hud_test.sh
+   decodes out of the extracted disc and writes into font_advances.h. gRetailAdvance[c] is the signed
+   advance byte of the glyph the bank maps character c to, glyph 0 for a character it does not carry
+   (gLookupFontGlyph func_800489C8 reads the index map that gRegisterFontBank leaves zero). */
+s32 func_80049340(u8 *s)
+{
+    s32 total = 0;
+    while (*s != 0) {
+        if (*s >= 0x20) total += gRetailAdvance[*s];
+        s++;
+    }
+    return total * 2;
+}
 s32 gMeasureTextWidthPx(u8 *s) { return func_80049340(s); }
 void gDrawAlignedString(u8 *text, s32 x, s32 y, s32 colour)
 { put("TEXT \"%s\" %d %d %d", (char *)text, (int)x, (int)y, (int)colour); }

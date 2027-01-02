@@ -11,6 +11,7 @@ public class DronePositionTests
     {
         string path = Path.Combine(AppContext.BaseDirectory, "golden", "drone-position.vectors");
         int count = 0;
+        int wrappedDifferenceCount = 0;
         foreach (string line in File.ReadLines(path))
         {
             string text = line.Split('#')[0].Trim();
@@ -19,6 +20,13 @@ public class DronePositionTests
             Assert.Equal(16, parts.Length);
             Assert.Equal("->", parts[11]);
             int[] v = parts.Where(p => p != "->").Select(int.Parse).ToArray();
+            if (v[0] == 0 && v[1] == 2000000000 && v[2] == -2000000000 && v[3] == 8 &&
+                v[4] == -1000000000 && v[5] == 1000000001 && v[6] == -1 &&
+                v[7] == 0 && v[8] == 0 && v[9] == 0 && v[10] == 55)
+            {
+                wrappedDifferenceCount++;
+                Assert.Equal(new[] { -1647483648, 1647483648, 3, 55 }, v[11..15]);
+            }
             var actual = DroneStrategicPosition.Update((byte)v[0],
                 new DronePosition(v[1], v[2], v[3]), new DronePosition(v[4], v[5], v[6]),
                 new DronePosition(v[7], v[8], v[9]), v[10]);
@@ -26,6 +34,7 @@ public class DronePositionTests
             Assert.Equal(v[14], actual.SessionFieldE0);
             count++;
         }
-        Assert.Equal(4, count);
+        Assert.Equal(5, count);
+        Assert.Equal(1, wrappedDifferenceCount);
     }
 }

@@ -17,9 +17,12 @@ public static class CellWindow
     /// func_80064460. <paramref name="cellZ"/>/<paramref name="cellX"/> are the window origin cells
     /// (arg0 = z axis, arg1 = x axis; gUpdateCameraAnchor passes (look-at >> 17) - 2), the eye is
     /// the camera position +0x7C/+0x80/+0x84 in world units. Entry order is x-major (row j = x).
+    /// Retail has no bounds check: a window off the grid reads the words behind it and a cell without
+    /// a loaded section reads through a null node. Neither has a defined value to reproduce, so the
+    /// draw path throws; <paramref name="skipMissing"/> gives the simulation a zero mask there.
     /// </summary>
     public static CellWindowEntry[] Sample(LevelMap map, int eyeX, int eyeY, int eyeZ, int cellZ, int cellX,
-        int playerCount, Gte.Loaded rotation)
+        int playerCount, Gte.Loaded rotation, bool skipMissing = false)
     {
         var result = new CellWindowEntry[25];
         int bx = (cellX << 17) - eyeX;
@@ -30,7 +33,14 @@ public static class CellWindow
         {
             for (int i = 0; i < 5; i++)
             {
-                uint off = map.Header.Entry((cellX + j) * width + cellZ + i) & 0xFFFC;
+                int index = (cellX + j) * width + cellZ + i;
+                if (skipMissing && ((uint)index >= (uint)(width * map.Header.Height)
+                    || map.Section((int)((map.Header.Entry(index) & 0xFFFC) >> 2)) is null))
+                {
+                    result[j * 5 + i] = new CellWindowEntry(0, false, -1, 0, 0, 0);
+                    continue;
+                }
+                uint off = map.Header.Entry(index) & 0xFFFC;
                 int id = (int)(off >> 2);
                 var node = map.Section(id);
                 short vx = (short)((bx + (j << 17)) >> 4);

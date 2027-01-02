@@ -1,0 +1,14 @@
+# Per-todo synthetic corpus for func_80069D68 (gInterpretEntityScript). run.sh replays this file
+# after the shared CONFT.MIS purchase corpus and after the earlier tests/golden/rpns-extra-*.vectors.
+# These rows are hand-written bytecode probes, not disc data: the constants below are synthetic and
+# no claim is made that they occur in CONFT.MIS or any other shipped script.
+#
+# Format (same stdin format as rpns-purchase.vectors):
+# name script_hex s25 s26 s27 s28 s29 s30 varIdx varVal s3 -> ret s25 s26 s27 s28 s29 s30 varVal sfx spwCnt spwId spwCmd spwArg2 evtId
+
+# Todo 297: unary script-variable updates. `87` pushes slot 7; op 24 (`18`) increments
+# gScriptVmVars[7] (-1 -> 0) and op 28 (`1c`) decrements it (0 -> -1), and both push the slot index
+# 7 rather than the updated value (gInterpretEntityScript.c:252-254,264-266,408-415). Neither touches
+# any other variable slot, session word, countdown, pointer bank or engine callback.
+unary_inc_297_pushes_index   871800   0 0 0 0 0 0 7 -1 0 -> 7   0 0 0 0 0 0  0 0 0 -1 -1 -1 -1
+unary_dec_297_pushes_index   871c00   0 0 0 0 0 0 7  0 0 -> 7   0 0 0 0 0 0 -1 0 0 -1 -1 -1 -1

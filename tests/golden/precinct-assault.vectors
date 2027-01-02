@@ -41,7 +41,9 @@ join_ignored join:2:0 sess_5C=1 playerSelection=4 | sess_08=0 pushes=0
 
 # Level select: gHandleProfileListItem (1P split: sess_0C=1, sess_5C=1)
 list_arm list:3 depth0=0 | depth0=1 pushes=0 deferredTransition=0
-list_confirm_conft list:3 sess_0C=1 sess_5C=1 depth0=1 listTable=0x8009B72C selectedMission=0 sess_4C=7 | depth0=1 sess_4C=0 push=0x800A3628 deferredTransition=2 pendingMovie=- module=conft pendingModule=- loadScreen=6
+# list_confirm_conft depth0 includes real gActivateMenuPanel.c:67-68; the older
+# precinct_assault_harness.c:112 stub recorded the call without clearing it.
+list_confirm_conft list:3 sess_0C=1 sess_5C=1 depth0=1 listTable=0x8009B72C selectedMission=0 sess_4C=7 | depth0=0 sess_4C=0 push=0x800A3628 deferredTransition=2 pendingMovie=- module=conft pendingModule=- loadScreen=6
 list_confirm_slim list:3 sess_0C=1 sess_5C=1 depth0=1 listTable=0x8009B72C selectedMission=1 | sess_4C=0 push=0x800A3628 module=slim loadScreen=9
 list_confirm_hk list:3 sess_0C=1 sess_5C=1 depth0=1 listTable=0x8009B72C selectedMission=2 | sess_4C=0 push=0x800A3628 module=hk loadScreen=11
 list_confirm_ovmp list:3 sess_0C=1 sess_5C=1 depth0=1 listTable=0x8009B72C selectedMission=3 | sess_4C=0 push=0x800A3628 module=ovmp loadScreen=14

@@ -1,4 +1,5 @@
 using FutureCop.Assets;
+using FutureCop.Game.Mech;
 
 namespace FutureCop.View;
 
@@ -44,7 +45,7 @@ public sealed class Shot
     /// </param>
     /// <param name="pursuitState">
     /// unkE0 at spawn. func_8005E47C:108-109 stores 1 only when a target object is passed, 0 otherwise;
-    /// the port has no targets, so the fire path passes 0.
+    /// the level fire path passes 1 for a direct shot fired at the player lock (gWeaponFireDispatch.c:205-212).
     /// </param>
     public Shot(ShotDefinition definition, Model model, int x, int y, int z,
         double speedMultiplier = 1.0, double aimDegrees = 90.0, int[]? direction = null,
@@ -72,6 +73,23 @@ public sealed class Shot
     public ShotDefinition Definition { get; }
     public Model Model { get; }
 
+    /// <summary>
+    /// Entity-world counter at projectile creation. gSpawnQueuedEntity.c:57-59 appends each
+    /// numbered entity, so later runtime ids identify entries newer than this shot.
+    /// Null for viewer shots created without an entity world.
+    /// </summary>
+    internal int? LastOlderId { get; set; }
+
+    // gProjectileInit.c:225-231 snapshots the firing companion and its positive runtime id.
+    internal FutureCop.Game.LiveEntity? DirectSource { get; private set; }
+    internal int DirectSourceId { get; private set; }
+
+    internal void SetDirectSource(FutureCop.Game.LiveEntity? source)
+    {
+        DirectSource = source is { RuntimeId: > 0 } ? source : null;
+        DirectSourceId = DirectSource?.RuntimeId ?? 0;
+    }
+
     /// <summary>Viewer cadence multiplier of the retail step; 1 is the plain reading of the mover.</summary>
     public double SpeedMultiplier { get; }
 
@@ -93,6 +111,31 @@ public sealed class Shot
 
     /// <summary>unkE0: 0 straight flight, 1/3 pursuit (with the speed brake), 2 climb.</summary>
     public int PursuitState { get; private set; }
+
+    /// <summary>
+    /// The +0x5C aim point of the shot's spawn target unkC4 (gProjectileInit.c:212, args +0x34 of
+    /// gSpawnDirectShot), read on every pursuit tick of func_80035B7C:473. Null while the target is
+    /// not live: retail drops the pursuit block at :471-472 when the stored serial no longer matches.
+    /// </summary>
+    public Func<(int X, int Y, int Z)?>? PursuitTarget { get; set; }
+
+    /// <summary>
+    /// The spawn target block unkC4 itself (gProjectileInit.c:212), whose type byte +0x16 and
+    /// info word +0x324 the pursuit's "target complete" test reads (func_80035B7C:482-486).
+    /// </summary>
+    public FutureCop.Game.LiveEntity? PursuitEntity { get; set; }
+
+    /// <summary>
+    /// The guard of gGuidedProjectileUpdate.c:482-485: a type-1 target whose info block (+0xAC)
+    /// holds a positive +0x324 word, or a type-0x12 target whose owner (+0xB4) does. The +0x324
+    /// word is the 0x34BC countdown gApplyPlayerResupply.c:179 writes and gUpdatePlayerEntity.c:294-296
+    /// steps (<see cref="FutureCop.Game.PlayerUnit.DamageTimer324"/>). The type-0x12 companion is
+    /// never a player lock (its +0x24 carries 0x20000, gInitCompanionEntity.c:99, which
+    /// gFindNearestOpposingEntity.c:79 rejects), so the type-0x12 arm is unreachable from the lock
+    /// search and only the type-1 arm has a block to read.
+    /// </summary>
+    private static bool TargetComplete(FutureCop.Game.LiveEntity? target) =>
+        target is FutureCop.Game.PlayerUnit { DispatchType: 1 } player && player.DamageTimer324 > 0;
 
     /// <summary>True once the mover set unk1C = -1 (leash, speed brake).</summary>
     public bool Stopped => _stopped;
@@ -125,6 +168,8 @@ public sealed class Shot
     /// <summary>Advances the shot by <paramref name="delta"/> retail ticks through func_8001ACA4.</summary>
     public void Tick(int delta = RetailClock.TicksPerFrame)
     {
+        // gGuidedProjectileUpdate.c:348-351 validates the spawn-time +0xC8 link even when dead.
+        if (DirectSource is { } source && source.RuntimeId != DirectSourceId) DirectSource = null;
         // func_80035B7C:436: the movement block only runs while unk1C >= 0.
         if (_stopped) return;
         // func_80035B7C:437-449 accelerates unk84 toward unkD4 << 4 before the integrator runs:
@@ -142,9 +187,45 @@ public sealed class Shot
         {
             if (!ShotMotion.DecaySpeed(ref _speedScale, ref _speedWord, ref _countdown, delta))
                 _stopped = true;
-            // func_80035B7C:470-472, :512, :496-497: without a live target (unkC4) the pursuit
-            // falls back to straight flight. The port tracks no targets, so it always does.
-            PursuitState = 0;
+            // func_80035B7C:470-513: the pursuit toward the spawn target unkC4. Without a live target
+            // (p1 = 0 at :471-472, :496-497) the block is skipped and the shot flies straight on.
+            if (PursuitTarget?.Invoke() is { } aim)
+            {
+                var toAim = new[] { aim.X - Position[0], aim.Y - Position[1], aim.Z - Position[2] };
+                int remaining = MechMath.NormalizeGetLength(toAim);
+                // :481-487: within 0x7FFF of a "complete" target (the test reads the distance before
+                // the state-3 lift) the state drops to 0. The rest of this tick's block still runs
+                // with the new state, so the lift below is skipped and the step still steers; the
+                // shot flies straight from the next tick on.
+                if (remaining <= 0x7FFF && TargetComplete(PursuitEntity)) PursuitState = 0;
+                if (PursuitState == 3)
+                {
+                    toAim[1] += 0xA000;
+                    remaining = MechMath.NormalizeGetLength(toAim);
+                }
+                if (step >= remaining)
+                {
+                    // :488-497: the step is clamped to the distance left; closer than 8 the shot stops
+                    // pursuing, otherwise it takes the aim direction for this step.
+                    step = remaining;
+                    if (step < 8) PursuitState = 0;
+                    else Array.Copy(toAim, Direction, 3);
+                }
+                else
+                {
+                    // :501-509: ease a quarter of the way toward the aim direction, lift the residual
+                    // by 0x2000 in y; the unkB4 heading of :509 only feeds the basis.
+                    var residual = new[] { toAim[0] - Direction[0], toAim[1] - Direction[1], toAim[2] - Direction[2] };
+                    MechMath.EaseVectorQuarter(toAim, Direction);
+                    MechMath.Normalize(Direction);
+                    residual[1] += 0x2000;
+                    MechMath.Normalize(residual);
+                }
+            }
+            else
+            {
+                PursuitState = 0;
+            }
         }
         ShotMotion.Integrate(Position, Direction, step);
         Travelled += step;

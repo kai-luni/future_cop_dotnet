@@ -11,7 +11,7 @@ namespace FutureCop.Assets.Tests;
 /// </summary>
 public class ShotSceneTests
 {
-    private static WireframeScene Scene(double shotSlowMotion = 300.0, double fireRateScale = 0.1)
+    private static WireframeScene Scene(double shotSlowMotion = 1.0, double fireRateScale = 0.1)
     {
         var mis = TextureGoldenTests.FindRetailMis();
         Assert.NotNull(mis);
@@ -53,9 +53,13 @@ public class ShotSceneTests
         var scene = Scene();
         scene.Fire();
         var shot = scene.Shots[0];
-        int expected = (shot.Range + shot.StepUnits - 1) / shot.StepUnits;
-        // One retail-speed step covers a large part of the leash, so the shot lives only a few ticks.
-        Assert.True(expected is >= 1 and < 1000, $"unexpected lifetime {expected} ticks");
+        // AdvanceShotTicks steps one 60 Hz frame, i.e. five retail ticks. The mover ramps unk84 from
+        // StepWord (def + 0x12 << 1 while the alternate word is set) toward the limit unkD4 << 4 by
+        // (def + 0x14 * delta) / 16 per tick (func_80035B7C:441-450), so the flight lies between the
+        // terminal step and the constant start step of the leash (arc << 4 >> 4, ShotMotion).
+        int slowest = (shot.Range + shot.StepUnits - 1) / shot.StepUnits;
+        int fastest = (shot.Range + 5 * shot.SpeedWord - 1) / (5 * shot.SpeedWord);
+        Assert.InRange(slowest, 2, 5000);
 
         int ticks = 0;
         while (scene.ShotCount > 0 && ticks < 5000)
@@ -64,9 +68,7 @@ public class ShotSceneTests
             ticks++;
         }
         Assert.Empty(scene.Shots);
-        // The mover accelerates the step while the alternate-speed word is set, so the shot can only
-        // die earlier than the constant-step estimate, never later.
-        Assert.InRange(ticks, expected / 2, expected);
+        Assert.InRange(ticks, fastest, slowest);
     }
 
     [RetailFact]
@@ -133,13 +135,20 @@ public class ShotSceneTests
     {
         var mis = TextureGoldenTests.FindRetailMis();
         Assert.NotNull(mis);
-        var wire = new WireframeScene(mis!, new ViewerOptions(Assembly: true, CameraDistanceMetres: 0), 320, 240);
+        // This test covers the draw path, not the flight: Render advances the live shots by the wall
+        // clock since the last one (WireframeScene.AdvanceShots), so at retail speed a loaded machine
+        // would move the projectile out of the fitted view between Fire and Render and the face count
+        // would depend on the frame time. The slow-motion knob divides that step and leaves the
+        // spawn position in frame.
+        var wire = new WireframeScene(mis!,
+            new ViewerOptions(Assembly: true, CameraDistanceMetres: 0, ShotSlowMotion: 300), 320, 240);
         wire.Fire();
         wire.Render(0);
         Assert.True(wire.ShotFaceCount > 0, "the projectile contributed no wireframe faces");
 
         var textured = new WireframeScene(mis!,
-            new ViewerOptions(Assembly: true, Textured: true, CameraDistanceMetres: 0), 320, 240);
+            new ViewerOptions(Assembly: true, Textured: true, CameraDistanceMetres: 0, ShotSlowMotion: 300),
+            320, 240);
         textured.Fire();
         textured.Render(0);
         Assert.True(textured.ShotFaceCount > 0, "the projectile contributed no textured faces");
@@ -152,16 +161,18 @@ public class ShotSceneTests
         Assert.Equal(0, scene.ShotCount);
         var weapon = scene.Weapon!;
         Assert.Equal(1, weapon.Burst);
-        Assert.Equal(8, weapon.ReloadTicks);
+        // The cached def + 0x08 is the file word 8 after the load rule (8 << 12) / 218 = 150
+        // (gScaleRegistryObjectFields.c:44, gRegistryLoad.c:85-86).
+        Assert.Equal(150, weapon.ReloadTicks);
 
-        // The trigger runs one 60 Hz frame per 1/60 s: the first frame fires, the reload keeps the
-        // next two frames quiet, and the rhythm repeats - the retail every-second-frame pattern.
+        // The trigger runs one 60 Hz frame per 1/60 s and drains five ticks of the reload per frame,
+        // so the 150-tick timer of the cached word fires on every 30th frame.
         var frames = new List<int>();
-        for (int frame = 0; frame < 12; frame++)
+        for (int frame = 0; frame < 61; frame++)
         {
             if (scene.AdvanceAutoFire(1.0 / 60.0) is not null) frames.Add(frame);
         }
-        Assert.Equal(new[] { 0, 2, 4, 6, 8, 10 }, frames);
+        Assert.Equal(new[] { 0, 30, 60 }, frames);
         Assert.True(scene.ShotCount > 0);
     }
 

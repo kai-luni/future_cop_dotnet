@@ -37,6 +37,8 @@ public class EvdevGamepadTests
         public int OpenCount { get; set; }
         public int CloseCount { get; set; }
         public bool IsOpen { get; set; }
+        public bool Grabbed { get; set; }
+        public int GrabErrno { get; set; }
 
         public void SetLiveKey(int keyCode, bool pressed)
         {
@@ -85,7 +87,10 @@ public class EvdevGamepadTests
         public void Close(int fd)
         {
             if (_openFds.Remove(fd, out var entry))
+            {
                 entry.Device.IsOpen = false;
+                entry.Device.Grabbed = false; // the kernel drops a grab with its fd
+            }
             if (entry.Device != null) entry.Device.CloseCount++;
         }
 
@@ -150,6 +155,15 @@ public class EvdevGamepadTests
             if (entry.Device.FailKeyRequery) { errno = EvdevCodes.ErrNoDev; return false; }
             destination.Clear();
             entry.Device.LiveKeyStates.AsSpan(0, Math.Min(entry.Device.LiveKeyStates.Length, destination.Length)).CopyTo(destination);
+            errno = 0;
+            return true;
+        }
+
+        public bool TrySetGrab(int fd, bool grab, out int errno)
+        {
+            if (!_openFds.TryGetValue(fd, out var entry)) { errno = EvdevCodes.ErrNoDev; return false; }
+            if (entry.Device.GrabErrno != 0) { errno = entry.Device.GrabErrno; return false; }
+            entry.Device.Grabbed = grab;
             errno = 0;
             return true;
         }
@@ -732,13 +746,18 @@ public class EvdevGamepadTests
         Assert.Equal(PadButtons.Left, adapter.Current.Buttons);
     }
 
+    /// <summary>
+    /// Without a grab, gamepad-service still translates the controller into NUI keys for the menus, so
+    /// the native adapter must not navigate them as well.
+    /// </summary>
     [Fact]
-    public void NativeGamepadDoesNotDoubleNavigateMenus()
+    public void UngrabbedNativeGamepadDoesNotDoubleNavigateMenus()
     {
         string? fe = FrontEndPath();
         if (fe == null) return;
         var sys = new FakeEvdevSystem();
         var gamepad = CreateSwitchUsbGamepad();
+        gamepad.GrabErrno = EvdevCodes.ErrAcces;
         sys.Devices.Add(gamepad);
         var clock = new FakeClock();
         using var adapter = new EvdevGamepadAdapter(sys, () => clock.Now, FakeClock.Frequency, eventSize: 16);
@@ -1183,7 +1202,7 @@ public class EvdevGamepadTests
     [InlineData("XF86Back", 0)]
     [InlineData("Escape", 0)]
     [InlineData("", 166)]
-    public void TranslatedControllerBackLeavesSceneWhileNativeInputIsActive(string name, int code)
+    public void TranslatedControllerBackDoesNotLeaveSceneWhileNativeInputIsActive(string name, int code)
     {
         string? fe = FrontEndPath();
         if (fe == null) return;
@@ -1198,10 +1217,14 @@ public class EvdevGamepadTests
         RunTicks(tv, tvClock, 2);
         Assert.True(adapter.HasDeliveredInput);
 
-        Assert.Equal(TvKeyAction.Present, tv.Key(TvKeyState.Down, name, code, "gamepad-service"));
-        Assert.Equal(MenuScreen.Loadout, tv.Flow.Screen);
+        Assert.Equal(TvKeyAction.None, tv.Key(TvKeyState.Down, name, code, "gamepad-service"));
+        Assert.Equal(MenuScreen.Scene, tv.Flow.Screen);
         tv.Key(TvKeyState.Up, name, code, "gamepad-service");
-        Assert.Equal(MenuScreen.Loadout, tv.Flow.Screen);
+        Assert.Equal(MenuScreen.Scene, tv.Flow.Screen);
+
+        // The TV remote still leaves the mission; return mode 2 replaces with the hub.
+        Assert.Equal(TvKeyAction.Present, tv.Key(TvKeyState.Down, name, code));
+        Assert.Equal(MenuScreen.Hub, tv.Flow.Screen);
     }
 
     [Fact]
@@ -1321,5 +1344,140 @@ public class EvdevGamepadTests
         Assert.True(WalkerMoves(tv, tvClock));
         tv.Key(TvKeyState.Up, "Up", 0, "gamepad-service");
         Assert.True(WalkerSettles(tv, tvClock));
+    }
+
+    /// <summary>
+    /// Builds the TV-internal key device seen on the GU43U7099F (event5, id 0000:0000): BTN_TRIGGER..0x13E and
+    /// BTN_DPAD_* keys, no EV_ABS, no gamepad-like name. It scores as a weak candidate only.
+    /// </summary>
+    private static FakeEvdevDevice CreateTvDetentKeyDevice(string path = "/dev/input/event5")
+    {
+        var dev = new FakeEvdevDevice { Path = path, Id = new EvdevInputId(0, 0, 0, 0), Name = "detent_key_device" };
+        SetBit(dev.EvBits, EvdevCodes.EvSyn);
+        SetBit(dev.EvBits, EvdevCodes.EvKey);
+        for (int code = 0x120; code <= 0x13E; code++) SetBit(dev.KeyBits, code);
+        for (int code = 0x220; code <= 0x223; code++) SetBit(dev.KeyBits, code);
+        return dev;
+    }
+
+    [Fact]
+    public void LateControllerReplacesWeakTvKeyDevice()
+    {
+        var sys = new FakeEvdevSystem();
+        var detent = CreateTvDetentKeyDevice();
+        sys.Devices.Add(detent);
+        var clock = new FakeClock();
+        var logs = new List<string>();
+        using var adapter = new EvdevGamepadAdapter(sys, () => clock.Now, FakeClock.Frequency, logs.Add, eventSize: 16);
+
+        Assert.Equal("/dev/input/event5", adapter.Poll().Snapshot.DevicePath);
+
+        // The USB controller appears after start (plugged in or woken up).
+        var gamepad = CreateSwitchUsbGamepad("/dev/input/event17");
+        sys.Devices.Add(gamepad);
+        clock.Ms(1100);
+        var result = adapter.Poll();
+
+        Assert.True(result.Snapshot.Connected);
+        Assert.Equal("/dev/input/event17", result.Snapshot.DevicePath);
+        Assert.False(detent.IsOpen);
+        Assert.True(gamepad.IsOpen);
+        Assert.Contains(logs, l => l.Contains("replaced by better candidate /dev/input/event17"));
+
+        // A strong controller is kept; later polls do not probe other devices again.
+        int detentOpens = detent.OpenCount;
+        clock.Ms(5000);
+        adapter.Poll();
+        Assert.Equal(detentOpens, detent.OpenCount);
+    }
+
+    [Fact]
+    public void TranslatedGamepadBackOnMainMenuDoesNotQuitButRemoteBackDoes()
+    {
+        string? fe = FrontEndPath();
+        if (fe == null) return;
+        var sys = new FakeEvdevSystem();
+        var clock = new FakeClock();
+        using var adapter = new EvdevGamepadAdapter(sys, () => clock.Now, FakeClock.Frequency, eventSize: 16);
+        var (tv, _) = NewTvWithGamepad(fe, adapter);
+
+        Assert.Equal(MenuScreen.Main, tv.Flow.Screen);
+        Assert.Equal(TvKeyAction.None, tv.Key(TvKeyState.Down, "XF86Back", 9, "gamepad-service"));
+        tv.Key(TvKeyState.Up, "XF86Back", 9, "gamepad-service");
+        Assert.Equal(MenuScreen.Main, tv.Flow.Screen);
+
+        Assert.Equal(TvKeyAction.Quit, tv.Key(TvKeyState.Down, "XF86Back", 9, "wt61p807 rc device"));
+    }
+
+    [Fact]
+    public void StrongControllerIsGrabbedOnlyWhileFocusedAndWeakDeviceNever()
+    {
+        var sys = new FakeEvdevSystem();
+        var detent = CreateTvDetentKeyDevice();
+        sys.Devices.Add(detent);
+        var clock = new FakeClock();
+        using var adapter = new EvdevGamepadAdapter(sys, () => clock.Now, FakeClock.Frequency, eventSize: 16);
+
+        adapter.Poll();
+        Assert.True(detent.IsOpen);
+        Assert.False(detent.Grabbed);
+        Assert.False(adapter.IsGrabbed);
+
+        var gamepad = CreateSwitchUsbGamepad("/dev/input/event17");
+        sys.Devices.Add(gamepad);
+        clock.Ms(1100);
+        adapter.Poll();
+        Assert.True(gamepad.Grabbed);
+        Assert.True(adapter.IsGrabbed);
+
+        adapter.FocusChanged(false);
+        Assert.False(gamepad.Grabbed);
+        adapter.FocusChanged(true);
+        Assert.True(gamepad.Grabbed);
+
+        adapter.Dispose();
+        Assert.False(gamepad.Grabbed);
+    }
+
+    private static void PadPress(FakeEvdevDevice gamepad, TvLevelControl tv, FakeClock clock, ushort code)
+    {
+        gamepad.EnqueueBytes(EncodeArm32Events((EvdevCodes.EvKey, code, 1), (EvdevCodes.EvSyn, EvdevCodes.SynReport, 0)));
+        RunTicks(tv, clock, 1);
+        gamepad.EnqueueBytes(EncodeArm32Events((EvdevCodes.EvKey, code, 0), (EvdevCodes.EvSyn, EvdevCodes.SynReport, 0)));
+        RunTicks(tv, clock, 1);
+    }
+
+    private static void PadDown(FakeEvdevDevice gamepad, TvLevelControl tv, FakeClock clock)
+    {
+        gamepad.EnqueueBytes(EncodeArm32Events((EvdevCodes.EvAbs, EvdevCodes.AbsY, 255), (EvdevCodes.EvSyn, EvdevCodes.SynReport, 0)));
+        RunTicks(tv, clock, 1);
+        gamepad.EnqueueBytes(EncodeArm32Events((EvdevCodes.EvAbs, EvdevCodes.AbsY, 128), (EvdevCodes.EvSyn, EvdevCodes.SynReport, 0)));
+        RunTicks(tv, clock, 1);
+    }
+
+    [Fact]
+    public void GrabbedControllerNavigatesMenusIntoTheLevelWithoutRemote()
+    {
+        string? fe = FrontEndPath();
+        if (fe == null) return;
+        var sys = new FakeEvdevSystem();
+        var gamepad = CreateSwitchUsbGamepad();
+        sys.Devices.Add(gamepad);
+        var clock = new FakeClock();
+        using var adapter = new EvdevGamepadAdapter(sys, () => clock.Now, FakeClock.Frequency, eventSize: 16);
+        var (tv, tvClock) = NewTvWithGamepad(fe, adapter);
+        RunTicks(tv, tvClock, 1);
+        Assert.True(adapter.IsGrabbed);
+
+        PadDown(gamepad, tv, tvClock);
+        Assert.Equal(TvKeyAction.Present, tv.TakeMenuAction());
+        Assert.Equal(TvKeyAction.None, tv.TakeMenuAction());
+        PadDown(gamepad, tv, tvClock);
+        // Cross (0x122 on this pad) confirms through setup, zone and loadout into the level.
+        for (int i = 0; i < 5 && tv.Flow.Screen != MenuScreen.Scene; i++)
+            PadPress(gamepad, tv, tvClock, EvdevCodes.BtnThumb2);
+
+        Assert.Equal(MenuScreen.Scene, tv.Flow.Screen);
+        Assert.NotNull(tv.Flow.Level);
     }
 }

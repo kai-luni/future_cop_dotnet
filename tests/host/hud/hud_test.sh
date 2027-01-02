@@ -4,7 +4,8 @@
 #   hud_test.sh            compare the vectors against a fresh run of the retail routine
 #   hud_test.sh --emit     print the observed output (this is what regenerates the file)
 #
-# The C sources stay in the decomp repo and are only READ: 80047F30.c and 8001C214.c are copied
+# The C sources stay in the decomp repo and are only READ: gDrawInGameHud.c and
+# gEmitTranslucentTileRect.c (formerly 80047F30.c and 8001C214.c) are copied
 # into a temporary directory with their __asm__("...") register/address attributes stripped (the
 # host compiler cannot express them), then compiled against the recording stubs in hud_stubs.c.
 # Nothing is written into either repository; every artefact lands in $OUT.
@@ -17,11 +18,30 @@ mkdir -p "$OUT"
 VECTORS="${HUD_VECTORS:-$DOTNET/tests/golden/hud-draw.vectors}"
 STATES="${HUD_STATES:-$HERE/hud-draw.states}"
 CC="${CC:-gcc}"
+# The extracted disc holds the font bank the in-game HUD draws with (the level's Cfnt chunk), so the
+# func_80049340 stub can measure with its real advances instead of a placeholder.
+RETAIL_DISC="${RETAIL_DISC:-$HOME/git/future-cop-lapd-ps1/build/disc/files}"
+FONT_MIS="${FONT_MIS:-$RETAIL_DISC/PA/CONFT.MIS}"
+[ -f "$FONT_MIS" ] || { echo "hud: missing font bank $FONT_MIS" >&2; exit 2; }
 
 GAME="$DECOMP/src/game"
-for src in 80047F30.c 8001C214.c; do
-    [ -f "$GAME/$src" ] || { echo "hud: missing $GAME/$src" >&2; exit 2; }
+# Decomp 392d566 renamed and regrouped the game units: 80047F30.c became
+# gpu-2d-hud/gDrawInGameHud.c and 8001C214.c became gpu-2d-hud/gEmitTranslucentTileRect.c
+# (content unchanged, R100). Accept either layout; the pre-rename paths are only a fallback
+# for an older decomp revision.
+HUD_SRCS=()
+for layout in gpu-2d-hud/gDrawInGameHud.c:gpu-2d-hud/gEmitTranslucentTileRect.c 80047F30.c:8001C214.c; do
+    IFS=: read -r a b <<< "$layout"
+    if [ -f "$GAME/$a" ] && [ -f "$GAME/$b" ]; then
+        HUD_SRCS=("$GAME/$a" "$GAME/$b")
+        HUD_NAMES=("$a" "$b")
+        break
+    fi
 done
+if [ "${#HUD_SRCS[@]}" -ne 2 ]; then
+    echo "hud: missing C sources under $GAME (tried gpu-2d-hud/gDrawInGameHud.c + gEmitTranslucentTileRect.c and the pre-392d566 names)" >&2
+    exit 2
+fi
 [ -f "$VECTORS" ] || { echo "hud: missing vectors $VECTORS" >&2; exit 2; }
 [ -f "$STATES" ] || { echo "hud: missing states $STATES" >&2; exit 2; }
 
@@ -30,13 +50,14 @@ done
 #   __asm__ volatile("" : "+r"(a), "+r"(b)); ->  /* register-allocation hint only, drop */
 #   __asm__ volatile("addu %0,%1,$zero" : "=r"(one) : "r"(arg), ...);
 #                                            ->  one = arg;      (the one real assignment)
-# The last form appears once, at 80047F30.c:276, and only copies arg into one. Anything else that
+# The last form appears once, at gDrawInGameHud.c:276, and only copies arg into one. Anything else that
 # cannot be translated is a hard error, so a changed retail source fails loudly instead of compiling
 # a silently different routine.
-python3 - "$GAME" "$OUT" <<'PY'
+python3 - "$GAME" "$OUT" "${HUD_NAMES[0]}" "${HUD_NAMES[1]}" <<'PY'
 import re, sys, pathlib
 
 game, out = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
+names = sys.argv[3:]
 
 # The only non-empty asm body in these two files, and what it does: copy arg into one.
 TRANSLATED = {"addu %0,%1,$zero": lambda m: f"{m.group('out')} = {m.group('first').strip()};"}
@@ -66,16 +87,72 @@ def translate(name, text):
         lines.append(line)
     return "\n".join(lines) + "\n"
 
-for name in ("80047F30.c", "8001C214.c"):
-    (out / name).write_text(translate(name, (game / name).read_text()))
+for rel in names:
+    name = pathlib.Path(rel).name
+    (out / name).write_text(translate(rel, (game / rel).read_text()))
 PY
 
 # The retail sources include "game/types.h"; the harness ships the same typedefs under game/.
 mkdir -p "$OUT/game"
 cp "$HERE/types.h" "$OUT/game/types.h"
 
+# Decode the Cfnt bank out of the mission archive into the advance table the func_80049340 stub reads:
+# the streamed SHOC/SHDR/SDAT envelope is reassembled (FILL packets skip to the next read block), then
+# the header's glyph count (+0x0A) and glyph-table offset (+0x14) give the 11-byte records whose byte 8
+# is the signed advance (gRegisterFontBank func_80048A14, gLookupFontGlyph func_800489C8). Characters the
+# bank does not carry resolve to glyph 0, which is what its zeroed index map does after registration.
+python3 - "$FONT_MIS" "$OUT/font_advances.h" <<'FONT'
+import struct, sys
+
+data = open(sys.argv[1], "rb").read()
+cfnt, shoc, shdr, sdat = b"tnfC", b"COHS", b"RDHS", b"TADS"
+record = None
+for p in range(24, len(data) - 12, 4):
+    if data[p:p + 4] != cfnt or data[p - 24:p - 20] != shoc or data[p - 8:p - 4] != shdr:
+        continue
+    size = struct.unpack("<i", data[p + 8:p + 12])[0]
+    header = p - 24
+    length = struct.unpack("<i", data[header + 4:header + 8])[0]
+    if length < 60 or length > len(data) - header:
+        continue
+    packet, payload = header + length, bytearray()
+    while len(payload) < size and packet + 20 <= len(data):
+        tag = data[packet:packet + 4]
+        plen = struct.unpack("<i", data[packet + 4:packet + 8])[0]
+        if tag == b"LLIF":
+            packet = (packet // 0x6000 + 1) * 0x6000
+            continue
+        if tag != shoc or data[packet + 16:packet + 20] != sdat or plen < 20:
+            break
+        payload += data[packet + 20:packet + plen]
+        packet += plen
+    if len(payload) == size:
+        record = payload
+        break
+if record is None:
+    raise SystemExit(f"{sys.argv[1]}: no readable Cfnt record")
+
+count = struct.unpack("<H", record[0x0A:0x0C])[0]
+table = struct.unpack("<i", record[0x14:0x18])[0]
+advance = [None] * 256
+for i in range(count):
+    code = record[table + i * 11]
+    advance[code] = struct.unpack("<b", record[table + i * 11 + 8:table + i * 11 + 9])[0]
+fallback = struct.unpack("<b", record[table + 8:table + 9])[0]   # glyph 0
+advance = [fallback if a is None else a for a in advance]
+
+with open(sys.argv[2], "w") as out:
+    out.write("/* Generated by tests/host/hud/hud_test.sh from the mission's Cfnt bank; do not edit.\n"
+              "   Signed advance byte of every character (gLookupFontGlyph func_800489C8 reads the glyph\n"
+              "   record, byte 8), glyph 0 for the characters the bank does not carry. */\n")
+    out.write("static const signed char gRetailAdvance[256] = {\n")
+    for row in range(0, 256, 16):
+        out.write("    " + ", ".join(str(a) for a in advance[row:row + 16]) + ",\n")
+    out.write("};\n")
+FONT
+
 "$CC" -std=gnu99 -w -O0 -I"$HERE" -I"$OUT" \
-    "$HERE/hud_stubs.c" "$OUT/80047F30.c" "$OUT/8001C214.c" \
+    "$HERE/hud_stubs.c" "$OUT/$(basename "${HUD_NAMES[0]}")" "$OUT/$(basename "${HUD_NAMES[1]}")" \
     -o "$OUT/hud_draw_gen"
 echo "hud: built $OUT/hud_draw_gen"
 

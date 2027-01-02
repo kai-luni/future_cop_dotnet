@@ -203,14 +203,15 @@ public class EntityLifecycleTests
     public void Message4SetsTheChildBitRetiresAndClearsTheId()
     {
         var world = new EntityWorld();
-        var footprints = new List<(LiveEntity Entity, LiveEntity? Owner, int Mask)>();
+        var footprints = new List<(LiveEntity Entity, RetireOwnerRecord? Record, int Mask)>();
         var scripts = new List<(int Script, int Arg)>();
-        world.OnRetireFootprint = (e, o, m) => footprints.Add((e, o, m));
+        world.OnRetireFootprint = (e, r, m) => footprints.Add((e, r, m));
         world.OnScript = (_, s, a, _) => scripts.Add((s, a));
         var outpost = world.Spawn(Outpost(health: -1)) as CaptureObjective;
         outpost!.RetireScript = 1807;
         outpost.Flags19 = 0xF5;
-        var shot = world.Spawn(Shot(30));
+        var shot = world.Spawn(new ProjectileContact(12, 30, 0, 0, 0,
+            flightAxis: new[] { 0x10000, 0x8000, -0x4000 }));
         outpost.SourceUnitWord = (uint)shot.RuntimeId;
 
         Assert.Equal(1, outpost.HandleMessage(4, world, null));
@@ -220,7 +221,13 @@ public class EntityLifecycleTests
         // 8002A810.c:112-133: the type-2 owner lends its record, mask (0xF5 >> 3) & 0x1E.
         var footprint = Assert.Single(footprints);
         Assert.Same(outpost, footprint.Entity);
-        Assert.Same(shot, footprint.Owner);
+        // 8002A810.c:117-125: the record copies the owner type, flight axis and contact damage.
+        var record = Assert.IsType<RetireOwnerRecord>(footprint.Record);
+        Assert.Equal(2, record.Word49);
+        Assert.Equal(shot.Word78, record.Word04);
+        Assert.Equal(shot.Word7C, record.Word08);
+        Assert.Equal(shot.Word80, record.Word0C);
+        Assert.Equal(shot.Word1A, record.Word40);
         Assert.Equal((0xF5 >> 3) & 0x1E, footprint.Mask);
         // 8004D958.c:53-54: ((flags >> 26) ^ 1) & 1 is 1 without 0x4000000.
         Assert.Equal((1807, 1), Assert.Single(scripts));
@@ -232,14 +239,14 @@ public class EntityLifecycleTests
     public void RetireLendsNoRecordFromANonProjectileOwner()
     {
         var world = new EntityWorld();
-        LiveEntity? owner = new Probe(1, 1);
-        world.OnRetireFootprint = (_, o, _) => owner = o;
+        RetireOwnerRecord? record = new RetireOwnerRecord();                 // non-null sentinel
+        world.OnRetireFootprint = (_, r, _) => record = r;
         var unit = world.Spawn(new Probe(287, 0x25));
         var outpost = Outpost(health: -1);
         world.SpawnObjective(outpost);
         outpost.SourceUnitWord = (uint)unit.RuntimeId | 0x40000000;          // masked by 0x3FFFFFFF
         outpost.HandleMessage(4, world, null);
-        Assert.Null(owner);                                                 // 8002A810.c:116 type == 2 only
+        Assert.Null(record);                                                 // 8002A810.c:116 type == 2 only
     }
 
     [Fact]

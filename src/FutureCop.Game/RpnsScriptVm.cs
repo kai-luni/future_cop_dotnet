@@ -87,6 +87,19 @@ public sealed class RpnsVmState
     /// <summary>gGameSession[3]: active player count (1 = 1P vs Sky Captain, 2 = 2P split-screen).</summary>
     public const int SessionPlayerCount = 3;
 
+    /// <summary>
+    /// gGameSession[23] (+0x5C): the game mode word. CONFT.MIS Cact 12's second load script stores 1
+    /// in it (op 29), and gUpdatePlayerEntity.c:249 gates the player stat-block writes on
+    /// <c>gGameSession-&gt;unk5C == 1</c>.
+    /// </summary>
+    public const int SessionGameMode = 23;
+
+    /// <summary>
+    /// gGameSession[33] (+0x84): Player 1's helipad claim count, the base of the per-player pair
+    /// <c>+0x84 + 4 * c1</c> gUpdatePlayerEntity.c:251 tests and the results stat id 12 reads.
+    /// </summary>
+    public const int SessionHelipadClaimsP1 = 33;
+
     /// <summary>gGameSession[25] (+0x64): Player 1 / Blue team score points.</summary>
     public const int SessionScoreP1 = 25;
 
@@ -114,12 +127,22 @@ public sealed class RpnsVmState
     /// <summary>Feedback value written to pointer-bank slot 3 on a rejected purchase.</summary>
     public const int SfxPurchaseDenied = 73;
 
+    /// <summary>
+    /// Session index of pointer-bank slot 0. The bank's 32-bit address words are the session words
+    /// <c>gGameSession[a + 0x39]</c> (<c>80069D68.c:246-248,258-260,270-272,282-284</c>), so ops
+    /// 16/29 (session load/store) read and write them directly. The word a slot points at lives in
+    /// <see cref="SessionPointerBank"/>; the address itself stays an opaque 32-bit session word
+    /// instead of a native pointer.
+    /// </summary>
+    public const int PointerBankBase = 0x39;
+
     /// <summary>gGameSession (D_8009FA94) integer bank.</summary>
     public int[] GameSession { get; }
 
     /// <summary>
     /// Dereferenced targets of the pointer bank <c>*(s32 *)(gGameSession[a + 0x39])</c>
-    /// (<c>80069D68.c:222-224,234-236</c>).
+    /// (<c>80069D68.c:222-224,234-236</c>), indexed by slot. The address words themselves are the
+    /// session words at <see cref="PointerBankBase"/> + slot.
     /// </summary>
     public int[] SessionPointerBank { get; }
 
@@ -128,6 +151,12 @@ public sealed class RpnsVmState
 
     /// <summary>gVmCountdowns (D_8009F9A4) bank; stored pre-multiplied by 5 (<c>80069D68.c:226,238</c>).</summary>
     public int[] Countdowns { get; }
+
+    /// <summary>
+    /// gRandomTable (D_800A8540), cleared on mission module initialization (80024A24.c:152-159).
+    /// The 128-byte array models the cleared region; outside indices throw instead of reading PS1 RAM.
+    /// </summary>
+    public sbyte[] MissionTable { get; } = new sbyte[128];
 
     /// <summary>gOpcodeTable (D_8009F9F8) 32-entry table indexed by op 11 for non-negative operands (<c>80069D68.c:298-300</c>).</summary>
     public int[] OpcodeTable { get; }
@@ -138,11 +167,23 @@ public sealed class RpnsVmState
     /// <summary>gScriptVmDisabled (D_8009F840): when true, scripts return 0 immediately (<c>80069D68.c:166</c>).</summary>
     public bool Disabled { get; set; }
 
+    /// <summary>Invoked by op 59 (<c>func_8004F0F0</c>, <c>80069D68.c:392-394</c>): (loadSlot, mode, entry).</summary>
+    public Action<int, int, int>? OnSetPathNodeBlocked { get; set; }
+
     /// <summary>Invoked by op 60 (<c>func_8006158C</c>, <c>80069D68.c:395-397</c>): (spawnerId, cmd, arg2).</summary>
     public Action<int, int, int>? OnSpawnerCommandById { get; set; }
 
     /// <summary>Invoked by op 61 (<c>gSendSpawnerCommandByGroup</c>, <c>func_80061600</c>, <c>80069D68.c:398-400</c>): (group, cmd, arg2).</summary>
     public Action<int, int, int>? OnSpawnerCommandByGroup { get; set; }
+
+    /// <summary>
+    /// Invoked by op 62 (<c>gSendSceneNodeCommandById</c>, <c>func_800841C4</c>,
+    /// <c>80069D68.c:401-403</c>): (nodeId, mode, index). The operand order is the one the retail call
+    /// site at <c>8006A4AC-0x8006A4B8</c> sets up - <c>$a0 = c</c> (the id), <c>$a1 = b</c> (the mode)
+    /// and <c>$a2 = a</c> (the index) - the same <c>(c, b, a)</c> order the read-only decompilation
+    /// prints at <c>gInterpretEntityScript.c:402</c>.
+    /// </summary>
+    public Action<int, int, int>? OnSceneNodeCommandById { get; set; }
 
     /// <summary>
     /// Invoked by op 56 when <c>c == 0</c> (<c>gSendEntityCommand(ent, b, a, 1)</c>,
@@ -154,21 +195,58 @@ public sealed class RpnsVmState
     /// <summary>Invoked by op 56 when <c>c != 0</c> (<c>func_8004DC64</c>, <c>80069D68.c:382-384</c>): (tag, op, arg).</summary>
     public Action<int, int, int>? OnCommandByTag { get; set; }
 
+    /// <summary>
+    /// Invoked by op 47 when <c>b == 0</c> (<c>ent-&gt;update(0xC, ent, a, 0)</c>,
+    /// <c>80069D68.c:373-374</c>): (script-owning entity, argument). The answer is pushed as the
+    /// signed result of the query. <c>entity</c> is null where the caller has no entity to ask.
+    /// </summary>
+    public Func<LiveEntity?, int, int>? OnSelfMessageQuery { get; set; }
+
+    /// <summary>
+    /// Invoked by op 47 when <c>b != 0</c> (<c>gSendMessageByTag(b, a)</c>, <c>func_8004DE80</c>,
+    /// <c>80069D68.c:375-377</c>): (tag, argument). The answer of the first matching entity is pushed;
+    /// a tag without a match answers 0. Distinct from <see cref="OnCommandByTag"/>, which queues a
+    /// command instead of returning a value.
+    /// </summary>
+    public Func<int, int, int>? OnQueryMessageByTag { get; set; }
+
     /// <summary>Invoked by op 57 (<c>func_8004DD68</c>, <c>80069D68.c:389-391</c>): (group, op, arg).</summary>
     public Action<int, int, int>? OnCommandByGroup { get; set; }
 
-    /// <summary>Invoked by op 12 (<c>gAppendScriptEvent</c>, <c>func_800298EC</c>, <c>80069D68.c:317-319</c>): (eventId).</summary>
+    /// <summary>
+    /// Invoked by op 58 (<c>gSendCommandByTeam</c>, <c>func_8004DDF4</c>, <c>80069D68.c:386-388</c>):
+    /// (team, kind, value). The host wires this to <see cref="EntityCommandDispatch.SendCommandByTeam"/>.
+    /// </summary>
+    public Action<int, int, int>? OnCommandByTeam { get; set; }
+
+    /// <summary>
+    /// Script event ring <c>D_800A0BC0</c> written by op 12 (<c>gAppendScriptEvent</c>,
+    /// <c>func_800298EC</c>), op 13 (<c>gQueueScriptEvent</c>, <c>func_80029974</c>) and ops 14/15
+    /// (<c>gQueueEntityStreamRequest</c>, <c>func_80029A60</c>). The default
+    /// instance keeps both retail gates closed (screen state 0, voice volume 0) until a host
+    /// injects live probes.
+    /// </summary>
+    public ScriptEventRing EventRing { get; set; } = new(() => 0u, () => 0);
+
+    /// <summary>
+    /// Observer invoked by op 12 after the ring producer (<c>gAppendScriptEvent</c>,
+    /// <c>func_800298EC</c>, <c>80069D68.c:317-319</c>): (eventId).
+    /// </summary>
     public Action<int>? OnAppendEvent { get; set; }
 
-    /// <summary>Invoked by op 13 (<c>gQueueScriptEvent</c>, <c>func_80029974</c>, <c>80069D68.c:314-316</c>): (eventId).</summary>
+    /// <summary>
+    /// Observer invoked by op 13 after the ring producer (<c>gQueueScriptEvent</c>,
+    /// <c>func_80029974</c>, <c>80069D68.c:314-316</c>): (eventId).
+    /// </summary>
     public Action<int>? OnQueueEvent { get; set; }
 
     /// <summary>Invoked by op 30 (<c>80069D68.c:234-236</c>): (slot, value).</summary>
     public Action<int, int>? OnSessionPointerWrite { get; set; }
 
-    public RpnsVmState(int sessionSize = 64, int pointerBankSize = 16, int varsSize = 64, int countdownsSize = 32)
+    public RpnsVmState(int sessionSize = 64, int pointerBankSize = 16, int varsSize = 100, int countdownsSize = 32)
     {
-        GameSession = new int[sessionSize];
+        // The session window also has to hold the pointer bank's address words at +0x39 + slot.
+        GameSession = new int[Math.Max(sessionSize, PointerBankBase + pointerBankSize)];
         SessionPointerBank = new int[pointerBankSize];
         ScriptVars = new int[varsSize];
         Countdowns = new int[countdownsSize];
@@ -215,8 +293,13 @@ public static class RpnsScriptVm
     /// <param name="state">Mutable VM variable banks and engine callbacks.</param>
     /// <param name="arg1">Caller operand exposed via opcode 5 (<c>80069D68.c:216-218</c>).</param>
     /// <param name="arg2">Optional initial stack value pushed when &gt;= 0 (<c>80069D68.c:172-175</c>).</param>
+    /// <param name="entity">
+    /// Script-owning entity <c>ent</c> (<c>80069D68.c:159</c>); ops 14/15 tag their stream request
+    /// with it (<c>:308-313</c>) and op 47 asks it the zero-tag message-12 query (<c>:373-374</c>).
+    /// Null when the caller has no entity to tag or query.
+    /// </param>
     /// <returns>1 for an empty script, 0 when disabled, or the final top-of-stack word.</returns>
-    public static int Execute(ReadOnlySpan<byte> script, RpnsVmState state, int arg1 = 0, int arg2 = -1)
+    public static int Execute(ReadOnlySpan<byte> script, RpnsVmState state, int arg1 = 0, int arg2 = -1, object? entity = null)
     {
         ArgumentNullException.ThrowIfNull(state);
         if (script.IsEmpty || script[0] == 0)
@@ -283,7 +366,8 @@ public static class RpnsScriptVm
                 // Unary logic (80069D68.c:291-293)
                 case 9: a = a == 0 ? 1 : 0; push = true; break;
 
-                // Random / gOpcodeTable lookup (80069D68.c:297-307)
+                // Mission byte table and PRNG / gOpcodeTable (80069D68.c:294-307)
+                case 10: a = state.MissionTable[a]; push = true; break;
                 case 11:
                     if (a >= 0)
                     {
@@ -300,8 +384,24 @@ public static class RpnsScriptVm
                     break;
 
                 // Engine events (80069D68.c:314-319)
-                case 12: state.OnAppendEvent?.Invoke(a); break; // gAppendScriptEvent (func_800298EC)
-                case 13: state.OnQueueEvent?.Invoke(a); break;  // gQueueScriptEvent (func_80029974)
+                case 12:
+                    state.EventRing.Append(a); // gAppendScriptEvent (func_800298EC) -> D_800A0BC0
+                    state.OnAppendEvent?.Invoke(a);
+                    break;
+                case 13:
+                    state.EventRing.Queue(a); // gQueueScriptEvent (func_80029974) -> D_800A0BC0
+                    state.OnQueueEvent?.Invoke(a);
+                    break;
+
+                // Entity stream requests (80069D68.c:308-313): both push the retail 0/1 result.
+                case 15:
+                    a = state.EventRing.QueueEntityStreamRequest(a, entity, priority: true); // func_80029A60
+                    push = true;
+                    break;
+                case 14:
+                    a = state.EventRing.QueueEntityStreamRequest(a, entity, priority: false); // func_80029A60
+                    push = true;
+                    break;
 
                 // Variable loads (80069D68.c:219-230)
                 case 16: a = state.GameSession[a]; push = true; break;
@@ -320,14 +420,25 @@ public static class RpnsScriptVm
 
                 // Variable inc/dec — note 80069D68.c:243-266 pushes index `a` back on stack
                 case 21: state.GameSession[a]++; push = true; break;
+                // 22/26 move the slot's session address word, never the word it points at.
+                case 22: state.GameSession[RpnsVmState.PointerBankBase + a]++; push = true; break;
+                case 23: state.Countdowns[a] = unchecked(state.Countdowns[a] + 5); push = true; break;
                 case 24: state.ScriptVars[a]++; push = true; break;
                 case 25: state.GameSession[a]--; push = true; break;
+                case 26: state.GameSession[RpnsVmState.PointerBankBase + a]--; push = true; break;
+                case 27: state.Countdowns[a] = unchecked(state.Countdowns[a] - 5); push = true; break;
                 case 28: state.ScriptVars[a]--; push = true; break;
 
                 // Variable add/sub assign — note 80069D68.c:267-290 pushes index `a` back on stack
                 case 48: state.GameSession[a] += b; push = true; break;
+                case 49: state.GameSession[RpnsVmState.PointerBankBase + a] =
+                    unchecked(state.GameSession[RpnsVmState.PointerBankBase + a] + b); push = true; break;
+                case 50: state.Countdowns[a] = unchecked(state.Countdowns[a] + b * 5); push = true; break;
                 case 51: state.ScriptVars[a] += b; push = true; break;
                 case 52: state.GameSession[a] -= b; push = true; break;
+                case 53: state.GameSession[RpnsVmState.PointerBankBase + a] =
+                    unchecked(state.GameSession[RpnsVmState.PointerBankBase + a] - b); push = true; break;
+                case 54: state.Countdowns[a] = unchecked(state.Countdowns[a] - b * 5); push = true; break;
                 case 55: state.ScriptVars[a] -= b; push = true; break;
 
                 // Comparisons, arithmetic, boolean (80069D68.c:328-366)
@@ -357,14 +468,25 @@ public static class RpnsScriptVm
                         state.OnCommandByTag?.Invoke(c, b, a);   // 80069D68.c:382-384: gSendCommandByTag(c, b, a)
                     break;
                 case 57: state.OnCommandByGroup?.Invoke(c, b, a); break;
+                case 58: state.OnCommandByTeam?.Invoke(c, b, a); break; // 80069D68.c:386-388: gSendCommandByTeam(c, b, a)
+                case 59: state.OnSetPathNodeBlocked?.Invoke(c, b, a); break; // 80069D68.c:392-394
                 case 60: state.OnSpawnerCommandById?.Invoke(c, b, a); break;
                 case 61: state.OnSpawnerCommandByGroup?.Invoke(c, b, a); break; // 80069D68.c:398-400: gSendSpawnerCommandByGroup
+                case 62: state.OnSceneNodeCommandById?.Invoke(c, b, a); break; // 80069D68.c:401-403: gSendSceneNodeCommandById
 
-                // Remaining unimplemented opcodes (not wired to a managed subsystem yet):
-                // 10 (gRandomTable), 14/15 (gQueueEntityStreamRequest),
-                // 22/23/26/27/49/50/53/54 (ptr/cd arithmetic),
-                // 47 (entity/tag query msg 0xC), 58 (cmd by team), 59 (path block),
-                // 62 (scene node cmd).
+                // Entity message query (80069D68.c:372-378): with b == 0 the script-owning entity
+                // answers <c>ent-&gt;update(0xC, ent, a, 0)</c>, otherwise the first D_8009FA40 entry
+                // whose +0x14 tag matches answers through gSendMessageByTag(b, a) (func_8004DE80).
+                // Both push the signed callback result, so a miss pushes 0 rather than a queued command.
+                case 47:
+                    if (b == 0)
+                        a = state.OnSelfMessageQuery?.Invoke(entity as LiveEntity, a) ?? 0;
+                    else
+                        a = state.OnQueryMessageByTag?.Invoke(b, a) ?? 0;
+                    push = true;
+                    break;
+
+                // All opcodes of 80069D68.c are now mapped; unknown bytes still fall through.
                 default:
                     break;
             }

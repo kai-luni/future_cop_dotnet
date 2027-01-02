@@ -40,7 +40,10 @@ header), index u32, data[length-12]}` (decomp ref: `func_80012E48`).
 ```bash
 dotnet run --project tools/FcAssetTool -- list build/disc/files/CW/M1A1.MIS
 dotnet run --project tools/FcAssetTool -- dump build/disc/files/CW/M1A1.MIS 11
+dotnet run -c Release --project tools/FcLevelBench -- --frames 400
 ```
+
+`tools/FcLevelBench` benchmarks the headless `MenuFlow` -> `LevelScene` simulation, software rasterizer, HUD, and BGRX blit path with deterministic input (`--zone 0|1|2|3|4|all`, `--mode play|combat|idle`, `--frames`, `--warmup`, `--no-render`, `--no-blit`).
 
 ### Main menu prototype (Linux/X11)
 
@@ -52,8 +55,12 @@ loadout; accepting the loadout opens the selected zone's retail map
 to navigate and Enter to accept. In the level, hold Up/Down to move forward/back
 and Left/Right to turn, and press Space to jump. Escape goes back to the loadout,
 and Q quits (except while entering a name). `FC_MENU_SCENE=wireframe` opens the
-earlier mech-only preview with weapon test fire instead. Other main menu actions and briefing movies are not
-implemented. The menu's key handling lives in
+earlier mech-only preview with weapon test fire instead. The hub's Save row writes a
+profile to a raw 128 KiB memory card image, `card1.mcr` in the user's local
+application data under `future_cop_dotnet`; the game asks before it formats a new
+card. `FC_MEMORY_CARD=<file>` selects another image and an empty value removes the
+card. The hub's Load row restores a saved profile from the selected card image.
+Other main menu actions and briefing movies are not implemented. The menu's key handling lives in
 `tools/FcMainMenu/MenuFlow.cs` and is tested in `tests/FutureCop.Assets.Tests/MenuFlowTests.cs`.
 
 The Linux level uses the limited single-player WALK port on static terrain and
