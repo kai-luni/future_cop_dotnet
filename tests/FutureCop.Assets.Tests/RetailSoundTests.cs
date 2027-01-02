@@ -240,4 +240,75 @@ public class RetailSoundTests
         mono.CvkSystemActive = false;
         Assert.Equal(0, mono.InitializeVagmAudioStream());
     }
+
+    [Fact]
+    public void VagmVolumeSetterRefreshesLiveChannelMixes()
+    {
+        // Todo 371: gSetVagmVolumeSetting (func_80045238) forwards the stored value to
+        // gSetVagmAudioStreamVolume (func_80024730), which refreshes both channel mixes on the
+        // same mixer while the command state is nonzero. One mixer throughout; the stream is
+        // primed only through the production start/queue path, never by writing state by hand.
+        var mixer = new SoundMixer();
+
+        // Command state zero: the setter changes the clamped setting only
+        // (gSetVagmAudioStreamVolume.c:32 skips the mode query and both mixes).
+        Assert.Equal(0, mixer.VagmCommandState);
+        mixer.SetVagmVolumeSetting(0x80);
+        Assert.Equal(0x7F, mixer.VagmVolumeSetting);   // gSetVagmVolumeSetting.c:42-54 clamp
+        Assert.Equal((0, 0), mixer.VagmChannelMix0);
+        Assert.Equal((0, 0), mixer.VagmChannelMix1);
+
+        // Prime at volume 0x40: the start plus two queued blocks run the initialize
+        // (gParseStreamedModuleChunks.c:134-157 -> gInitializeVagmAudioStream, func_800244A4).
+        mixer.SetVagmVolumeSetting(0x40);
+        Assert.True(mixer.StartVagmAudioStream(1, true, true, false));
+        Assert.True(mixer.QueueVagmBlock());
+        Assert.True(mixer.QueueVagmBlock());
+        Assert.Equal(1, mixer.VagmCommandState);       // gInitializeVagmAudioStream.c:64
+        Assert.True(mixer.VagmStreamStarted);
+        Assert.Equal((0x40, 0), mixer.VagmChannelMix0);    // stereo priming pans (:77-79)
+        Assert.Equal((0x40, 0x7F), mixer.VagmChannelMix1);
+
+        // Live refresh in stereo: channel 0 pan 0, channel 1 pan 0x7F
+        // (gSetVagmAudioStreamVolume.c:34-35), level/pan stored via gStoreStreamChannelMix
+        // (func_800227BC, independent 0..0x7F clamps). Inputs mirror leaf_flow_harness.c
+        // test_vagm_volume (-1, 0x40, 0x80, 0x7F).
+        mixer.SetVagmVolumeSetting(-1);
+        Assert.Equal(0, mixer.VagmVolumeSetting);
+        Assert.Equal((0, 0), mixer.VagmChannelMix0);
+        Assert.Equal((0, 0x7F), mixer.VagmChannelMix1);
+
+        mixer.SetVagmVolumeSetting(0x40);
+        Assert.Equal(0x40, mixer.VagmVolumeSetting);
+        Assert.Equal((0x40, 0), mixer.VagmChannelMix0);
+        Assert.Equal((0x40, 0x7F), mixer.VagmChannelMix1);
+
+        mixer.SetVagmVolumeSetting(0x80);
+        Assert.Equal(0x7F, mixer.VagmVolumeSetting);
+        Assert.Equal((0x7F, 0), mixer.VagmChannelMix0);
+        Assert.Equal((0x7F, 0x7F), mixer.VagmChannelMix1);
+
+        // Switch to mono between the last two requests: 0x80 and 0x7F both clamp to 0x7F,
+        // but the second request must still refresh the pans to 0x40/0x40
+        // (gSetVagmAudioStreamVolume.c:38-39 reads the selector on every call).
+        mixer.SetStereoSoundMode(0);
+        mixer.SetVagmVolumeSetting(0x7F);
+        Assert.Equal(0x7F, mixer.VagmVolumeSetting);
+        Assert.Equal((0x7F, 0x40), mixer.VagmChannelMix0);
+        Assert.Equal((0x7F, 0x40), mixer.VagmChannelMix1);
+
+        // The refresh never resets the ring, the call gate or the running stream.
+        Assert.Equal(1, mixer.VagmCommandState);
+        Assert.Equal(1, mixer.VagmCallGate);
+        Assert.Equal(2, mixer.VagmPrimeBlockCount);
+        Assert.True(mixer.VagmStreamConfigured);
+        Assert.True(mixer.VagmStreamStarted);
+        // Ring occupancy is untouched: the initialize took one of the two primed blocks, so
+        // three more fit before the write slot is occupied again (same walk as the priming test).
+        Assert.True(mixer.QueueVagmBlock());
+        Assert.True(mixer.QueueVagmBlock());
+        Assert.True(mixer.QueueVagmBlock());
+        Assert.False(mixer.QueueVagmBlock());
+        Assert.Equal(2, mixer.VagmPrimeBlockCount);    // gate 1 queues never re-prime
+    }
 }
