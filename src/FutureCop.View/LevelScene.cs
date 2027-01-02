@@ -209,6 +209,7 @@ public sealed partial class LevelScene
                 _spawnFactory.OnGlowActorSpawned = RegisterGlowActor;
                 _spawnFactory.OnChildDomeSpawned = RegisterChildDome;
                 _spawnFactory.OnMeshFractureSpawned = RegisterMeshFracture;
+                _spawnFactory.OnDistanceFlash = SetPlayerFadeTimersByDistance;
                 // gSpawnObjectFromTable.c:411-413: the record's +0x2E strength and +0x30 radius start
                 // a func_800410BC blast at the spawn point with D_8009F374 (_spawnMotionContext) as the
                 // source record (0/null outside gSpawnBeamContactImpact / gSweepBeamSegments).
@@ -2246,6 +2247,8 @@ public sealed partial class LevelScene
         // refills the players' actor buckets, and the projectile pairs leave their shot list here.
         RunPairSweep();
         DeliverShotContactsPhase();
+        // 800271A4:195 / 80027510:255,292: one transition tick per view, before the late spawners.
+        TickPlayerTransitionFades(dt, secondFlags.HasValue ? 2 : 1);
         // :209 func_80026D1C -> gDispatchEntityMsg0D (func_8004EC74), before the spawners of :210.
         DispatchClosestMessages();
         // :210 gUpdateRegisteredSpawners: a due unit spawns before the sweep sees the list.
@@ -3424,16 +3427,30 @@ public sealed partial class LevelScene
     }
 
     /// <summary>
-    /// Node state of the scene node whose record id is <paramref name="id"/>, or null when the mission
-    /// has no such node. <c>gSendSceneNodeCommandById</c> resolves its target the same way, by the
-    /// id at <c>node +0x54</c>; it walks the cell buckets from the last one backwards, while this
-    /// walks the registry in load order, so the two only differ if a mission ships a duplicate id.
+    /// Node state of the first live matching id in descending bucket order, or null if none exists.
+    /// <c>gSendSceneNodeCommandById</c> (<c>func_800841C4</c>) scans buckets backwards and each list
+    /// forwards; <c>gSpawnSceneNode.c:429-439</c> appends static nodes within their bucket.
     /// </summary>
     internal SceneNodeState? SceneNodeStateOf(int id)
     {
+        // gInitMapFromGrdb.c:168-175 allocates the bucket grid one cell smaller per axis.
+        int width = Map.Header.Width - 1;
+        int height = Map.Header.Height - 1;
+        if (width <= 0 || height <= 0) return null;
+        int count = width * height;
+        int bestBucket = -1;
+        SceneNodeState? best = null;
         foreach (var prop in ObjectRegistry.SceneProps)
-            if (prop.Id == id && NodeState(prop) is { Retired: false } node) return node;
-        return null;
+        {
+            if (prop.Id != id) continue;
+            int bucket = prop.Column + width * prop.Row;
+            if ((uint)bucket >= (uint)count || bucket <= bestBucket) continue;
+            var node = NodeState(prop);
+            if (node.Retired) continue;
+            bestBucket = bucket;
+            best = node;
+        }
+        return best;
     }
 
     /// <summary>
@@ -5635,6 +5652,7 @@ public sealed partial class LevelScene
         try
         {
             int queued = RenderPassBody(camera, pickupField, pass, chase);
+            DrawPlayerTransitionFade(pass);
             if (split)
                 _splitPasses[pass.Player] = new SplitPassStats(pass, Eye, LastView!.Value, _passCellOrigin, _passWindow!,
                     DrawnSections, _passTerrainPackets!, VisibleCells, TilePackets, MechFaces,
@@ -5863,7 +5881,7 @@ public sealed partial class LevelScene
                         queued = true;
                         // gDrawCellWindowModels.c:236-237: assign or refresh positional voice when node +0x57 != 0.
                         if (prop is SceneProp voiced && voiced.Voice != 0)
-                            AssignSceneSoundVoice(voiced);
+                            AssignSceneSoundVoice(voiced, frame, propBasis);
                     }
                 }
                 if (queued) drawnProps++;

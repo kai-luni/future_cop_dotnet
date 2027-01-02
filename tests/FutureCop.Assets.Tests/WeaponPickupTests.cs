@@ -538,6 +538,202 @@ public class WeaponPickupTests
         Assert.Equal(1, field.Items[0].Accumulator);
     }
 
+    // ---- func_8002FF6C signed minimum delta (TODO 392) ------------------------------------
+
+    /// <summary>
+    /// The host box of leaf_entity_r8_harness.c:357-384: prop (1000,2000,3000) with half
+    /// extents (10,20,30); place(9,-19,29) is inside and a delta equal to the extent misses.
+    /// </summary>
+    [Fact]
+    public void TheHostBoxReplayIsInsideAtNineMinusNineteenTwentyNine()
+    {
+        var pickup = new WeaponPickup { X = 1000, Y = 2000, Z = 3000, HalfX = 10, HalfY = 20, HalfZ = 30 };
+        // place(9,-19,29): target = prop - delta = (991, 2019, 2971).
+        Assert.True(WeaponPickups.Overlaps(pickup, 991, 2019, 2971));
+        // Equality on any axis misses, on either side; the harness checks +10, -10, +20, -30.
+        Assert.False(WeaponPickups.Overlaps(pickup, 1010, 2000, 3000));
+        Assert.False(WeaponPickups.Overlaps(pickup, 990, 2000, 3000));
+        Assert.False(WeaponPickups.Overlaps(pickup, 1000, 2020, 3000));
+        Assert.False(WeaponPickups.Overlaps(pickup, 1000, 1980, 3000));
+        Assert.False(WeaponPickups.Overlaps(pickup, 1000, 2000, 3030));
+        Assert.False(WeaponPickups.Overlaps(pickup, 1000, 2000, 2970));
+    }
+
+    /// <summary>
+    /// The harness type gate and proxy controls at the same box geometry. The original
+    /// harness only records the resupply call (leaf_entity_r8_harness.c:386-400); here the
+    /// slot counter proves the actual payout.
+    /// </summary>
+    [Fact]
+    public void TheHostBoxControlsKeepTheTypeGateProxyAndRealPayout()
+    {
+        var (field, player, slots) = Field(WeaponPickups.Instant | WeaponPickups.SelfRetire | 0x0001);
+        var item = field.Items[0];
+        (item.X, item.Y, item.Z) = (1000, 2000, 3000);
+        (item.HalfX, item.HalfY, item.HalfZ) = (10, 20, 30);
+        slots.Ammo[0] = 0;
+
+        // Harness control: B(target,0x16) = 2 is ignored even at distance 0.
+        player.EntityType = 2;
+        Assert.Equal(0, field.Update(ResupplyContext.Solo(player, 5), 1000, 2000, 3000));
+        Assert.False(item.Collected);
+        Assert.Equal(0, slots.Ammo[0]);
+
+        // A type-0x12 proxy stands in for the player; the inside hit pays out for real and
+        // the 0x02000000 flag retires the prop, exactly like the harness proxy case.
+        player.EntityType = 1;
+        var proxy = new PlayerResupplyState { EntityType = 0x12, ProxyTarget = player };
+        var ctx = new ResupplyContext(proxy, new PlayerResupplyState?[] { player }, CoOpSharing.Solo, 5);
+        Assert.Equal(1, field.Update(ctx, 991, 2019, 2971));
+        Assert.Equal(600, slots.Ammo[0]);          // id 0x00 limit, negative amount -> max
+        Assert.True(item.Collected);
+        Assert.Equal(1, field.CollectedCount);
+        Assert.Equal(0, field.RemainingCount);
+        Assert.Equal(0, field.Update(ctx, 991, 2019, 2971));
+    }
+
+    /// <summary>
+    /// The retail fold at SLUS_007.39 0x8002FFB8..0x80030008 (subu, then sra/addu/xor and a
+    /// signed slt per axis) maps 0x80000000 back to itself, still below a positive extent,
+    /// while both adjacent words fold to 0x7FFFFFFF and miss. Synthetic coordinate case,
+    /// not a retail map playtest.
+    /// </summary>
+    [Fact]
+    public void TheSignFoldKeepsTheMinimumWordAndRejectsItsNeighbours()
+    {
+        var pickup = new WeaponPickup { HalfX = 10, HalfY = 20, HalfZ = 30 };
+        Assert.True(WeaponPickups.Overlaps(pickup, int.MinValue, 0, 0));
+        Assert.True(WeaponPickups.Overlaps(pickup, 0, int.MinValue, 0));
+        Assert.True(WeaponPickups.Overlaps(pickup, 0, 0, int.MinValue));
+        foreach (int word in new[] { 0x7FFFFFFF, unchecked((int)0x80000001) })
+        {
+            Assert.False(WeaponPickups.Overlaps(pickup, word, 0, 0));
+            Assert.False(WeaponPickups.Overlaps(pickup, 0, word, 0));
+            Assert.False(WeaponPickups.Overlaps(pickup, 0, 0, word));
+        }
+        // A minimum X cannot override a failing Y, adjacent word or equality alike.
+        Assert.False(WeaponPickups.Overlaps(pickup, int.MinValue, 0x7FFFFFFF, 0));
+        Assert.False(WeaponPickups.Overlaps(pickup, int.MinValue, 20, 0));
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    public void MinimumDeltaWordPaysOnceAndRetiresThroughPickupItems(int axis)
+    {
+        // The origin field fixture: positive extents, depleted slot 0, instant slot-0
+        // refill, self-retirement; a fresh field per axis case.
+        var (field, player, slots) = Field(WeaponPickups.Instant | WeaponPickups.SelfRetire | 0x0001);
+        slots.Ammo[0] = 0;
+        var items = new PickupItems(field, player);
+        int x = axis == 0 ? int.MinValue : 0;
+        int y = axis == 1 ? int.MinValue : 0;
+        int z = axis == 2 ? int.MinValue : 0;
+
+        Assert.Equal(1, items.Update(x, y, z));
+        Assert.Equal(600, slots.Ammo[0]);          // one real payout to the id 0x00 limit
+        Assert.Equal(1, items.Payouts);
+        Assert.Equal(1, items.CollectedCount);     // one retirement
+        Assert.Equal(0, items.RemainingCount);
+
+        Array.Clear(slots.Ammo);
+        Assert.Equal(0, items.Update(0, 0, 0));    // no second payout after retirement
+        Assert.Equal(0, slots.Ammo[0]);
+        Assert.Equal(1, items.Payouts);
+    }
+
+    [Theory]
+    [InlineData(0, 0x7FFFFFFF)]
+    [InlineData(1, 0x7FFFFFFF)]
+    [InlineData(2, 0x7FFFFFFF)]
+    [InlineData(0, unchecked((int)0x80000001))]
+    [InlineData(1, unchecked((int)0x80000001))]
+    [InlineData(2, unchecked((int)0x80000001))]
+    public void AdjacentDeltaWordsNeitherPayNorRetireThroughPickupItems(int axis, int word)
+    {
+        var (field, player, slots) = Field(WeaponPickups.Instant | WeaponPickups.SelfRetire | 0x0001);
+        slots.Ammo[0] = 0;
+        var items = new PickupItems(field, player);
+        int x = axis == 0 ? word : 0;
+        int y = axis == 1 ? word : 0;
+        int z = axis == 2 ? word : 0;
+
+        Assert.Equal(0, items.Update(x, y, z));
+        Assert.Equal(0, slots.Ammo[0]);
+        Assert.Equal(0, items.Payouts);
+        Assert.Equal(0, items.CollectedCount);
+        Assert.Equal(1, items.RemainingCount);
+        Assert.False(items.Items[0].Collected);
+    }
+
+    [Fact]
+    public void MinimumXCannotOverrideAFailingYThroughPickupItems()
+    {
+        var (field, player, slots) = Field(WeaponPickups.Instant | WeaponPickups.SelfRetire | 0x0001);
+        slots.Ammo[0] = 0;
+        var items = new PickupItems(field, player);
+
+        Assert.Equal(0, items.Update(int.MinValue, 0x7FFFFFFF, 0));
+        Assert.Equal(0, items.Update(int.MinValue, 1000, 0));   // Y equal to the extent misses
+        Assert.Equal(0, slots.Ammo[0]);
+        Assert.Equal(0, items.Payouts);
+        Assert.Equal(0, items.CollectedCount);
+
+        // Contrast: with Y also at the minimum word both axes fold inside and it pays once.
+        Assert.Equal(1, items.Update(int.MinValue, int.MinValue, 0));
+        Assert.Equal(600, slots.Ammo[0]);
+        Assert.Equal(1, items.Payouts);
+    }
+
+    private static byte[]? LoadSlus()
+    {
+        var candidates = new[]
+        {
+            Environment.GetEnvironmentVariable("FUTURECOP_SLUS"),
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+                "git", "future-cop-lapd-ps1", "baseroms", "us", "SLUS_007.39"),
+        };
+        foreach (var c in candidates)
+            if (!string.IsNullOrEmpty(c) && File.Exists(c)) return File.ReadAllBytes(c);
+        return null;
+    }
+
+    /// <summary>
+    /// Instruction words of the retail box fold, read from SLUS_007.39 with objdump:
+    /// subu wraps each delta in one word, sra/addu/xor folds the sign, signed slt compares
+    /// against the half extent. The port must mirror this sequence, not a widened abs.
+    /// </summary>
+    [RetailFact]
+    public void RetailBoxFoldUsesUncheckedWordArithmetic()
+    {
+        var exe = LoadSlus();
+        Assert.NotNull(exe);
+        var words = new (uint Address, uint Word)[]
+        {
+            (0x8002FFB8, 0x00431023),  // subu v0,v0,v1   (X delta)
+            (0x8002FFCC, 0x00021FC3),  // sra  v1,v0,31
+            (0x8002FFD0, 0x00621021),  // addu v0,v1,v0
+            (0x8002FFD4, 0x00431026),  // xor  v0,v0,v1
+            (0x8002FFD8, 0x0044102A),  // slt  v0,v0,a0   (signed, against HalfX)
+            (0x8002FFBC, 0x00C43023),  // subu a2,a2,a0   (Y delta)
+            (0x8002FFE0, 0x000617C3),  // sra  v0,a2,31
+            (0x8002FFE4, 0x00461821),  // addu v1,v0,a2
+            (0x8002FFEC, 0x00621826),  // xor  v1,v1,v0
+            (0x8002FFF0, 0x0064182A),  // slt  v1,v1,a0
+            (0x8002FFC8, 0x00A32823),  // subu a1,a1,v1   (Z delta)
+            (0x8002FFF8, 0x000517C3),  // sra  v0,a1,31
+            (0x8002FFFC, 0x00451821),  // addu v1,v0,a1
+            (0x80030004, 0x00621826),  // xor  v1,v1,v0
+            (0x80030008, 0x0064182A),  // slt  v1,v1,a0
+        };
+        foreach (var (address, word) in words)
+        {
+            int offset = (int)(address - 0x80010000u + 0x800u);
+            Assert.Equal(word, BinaryPrimitives.ReadUInt32LittleEndian(exe!.AsSpan(offset, 4)));
+        }
+    }
+
     // ---- placement from the archive ---------------------------------------------------------
 
     [Fact]

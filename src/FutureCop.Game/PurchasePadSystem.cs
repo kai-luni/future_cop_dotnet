@@ -502,7 +502,11 @@ public sealed class PurchasePadSystem
         {
             if (op == 0x7C)
                 ApplyMapZoneCommand(tag, arg);
-            else if (op is not (0x7E or 0x69))
+            else if (op == 0x7E)
+                // gSendCommandByTag.c:50-52: kind 0x7E forwards (arg0, 0x7E, value) straight to
+                // gSetScriptTimerCount (func_8004953C), never to the entity list.
+                SetScriptTimerCount(tag, op, arg);
+            else if (op != 0x69)
             {
                 // Scripts can run during dispatch; keep the iteration stable across callbacks.
                 foreach (var entity in entityWorld.Units.ToArray())
@@ -579,6 +583,22 @@ public sealed class PurchasePadSystem
             }
             return;
         }
+    }
+
+    /// <summary>
+    /// gSetScriptTimerCount (func_8004953C, <c>gSetScriptTimerCount.c:34-41</c>): only the exact
+    /// kind 0x7E writes the addressed timer's repeat count, storing the full signed value and
+    /// leaving every other field of the entry untouched. The PS1 original performs no index
+    /// bounds check; the port addresses only valid entries of the live table and does not infer
+    /// out-of-bounds behaviour.
+    /// </summary>
+    internal void SetScriptTimerCount(int index, int kind, int value)
+    {
+        if (kind != 0x7E) // gSetScriptTimerCount.c:39
+            return;
+        if ((uint)index >= (uint)_timers.Count)
+            return;
+        _timers[index].Count = value; // gSetScriptTimerCount.c:40
     }
 
     /// <summary>Unlinks the indexed MapZone, retaining its mission record and last observation.</summary>
@@ -704,6 +724,14 @@ public sealed class PurchasePadSystem
                 }
                 if (tfun >= 0 && text >= 0)
                 {
+                    // gLoadScriptTimers (80049420.c:79-81) overwrites gScriptTimerTicks and
+                    // gScriptTimerCount (D_8009F770/D_8009F774) before scaling entries: every
+                    // accepted Cfun load publishes its own entry table together with its tEXT
+                    // buffer, replacing the previous request's publication instead of appending
+                    // to it. gTickScriptTimers (80049564.c:44-45) reads only that pair. The walk
+                    // and the random draws above still run for superseded requests.
+                    timers.Clear();
+                    timerBytecode = Array.Empty<byte>();
                     int fsize = (int)BinaryPrimitives.ReadUInt32LittleEndian(missionBytes[(tfun + 4)..]);
                     int tsize = (int)BinaryPrimitives.ReadUInt32LittleEndian(missionBytes[(text + 4)..]);
                     if (text + 12 <= missionBytes.Length && tsize >= 12 && text + tsize <= missionBytes.Length)

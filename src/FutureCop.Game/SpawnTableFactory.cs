@@ -197,6 +197,9 @@ public sealed class SpawnTableFactory
     /// </summary>
     public Action<(int X, int Y, int Z), int, int>? OnRadialContact { get; set; }
 
+    /// <summary>Flag 0x20's successful-spawn fade request (gSpawnObjectFromTable.c:408-410).</summary>
+    public Action<(int X, int Y, int Z)>? OnDistanceFlash { get; set; }
+
     /// <summary>D_800A7040[<paramref name="row"/>][<paramref name="column"/>] as installed, or null.</summary>
     public SpawnRecordCell? GetCell(int row, byte column) => _table.GetSpawnRecordCell(row, column);
 
@@ -631,6 +634,7 @@ public sealed class SpawnTableFactory
                 ParticlePoolState, EmitterMemory?.IsLowDetail() == 1);
             if (meshFracture is null) return false;
         }
+        if ((Flags32(source) & 0x20) != 0) OnDistanceFlash?.Invoke(resolved); // :408-410
         var spawned = new SpawnedTableObject(type, row, source, depth, periodicEmitter, nodeWidth, glowActor)
         {
             Placement = placement, Position = resolved, MeshFracture = meshFracture,

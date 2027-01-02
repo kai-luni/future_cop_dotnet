@@ -195,10 +195,10 @@ internal sealed class ScenePropVoiceNode : ISceneSoundNode
     public int SoundX => _soundX;
     public int SoundZ => _soundZ;
 
-    public void UpdatePosition(int frameTime)
+    public void UpdatePosition(int frame, int[] drawnBasis)
     {
         if (_prop.Spin != 0)
-            (_soundX, _soundZ) = _prop.SoundPosition(frameTime);
+            (_soundX, _soundZ) = _prop.SoundPosition(frame, drawnBasis);
     }
 }
 
@@ -233,14 +233,14 @@ public sealed partial class LevelScene
             },
             stopChannel: (_, voice) => SfxMixer?.StopPositionalChannel(voice));
 
-    private void AssignSceneSoundVoice(SceneProp prop)
+    private void AssignSceneSoundVoice(SceneProp prop, int frame, int[] drawnBasis)
     {
         if (!_scenePropVoiceNodes.TryGetValue(prop, out var node))
         {
             node = new ScenePropVoiceNode(prop);
             _scenePropVoiceNodes[prop] = node;
         }
-        node.UpdatePosition(_purchaseFrameTime);
+        node.UpdatePosition(frame, drawnBasis);
         SceneSoundVoices.Assign(node);
     }
 
