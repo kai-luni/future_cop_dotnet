@@ -173,11 +173,37 @@ public sealed class CfunTimerTableReplacementTests
         Assert.Equal(1, sys.VmState.ScriptVars[7]); // untouched by the timer walk
     }
 
+    [Fact]
+    public void TruncatedSecondTextDoesNotReuseFirstBytecode()
+    {
+        // The second request is accepted with a valid tFUN and a tEXT tag/id, but its
+        // declared size is shorter than the 12-byte header. This is a synthetic malformed
+        // input; unlike the retail gLoadScriptTimers, the port guards the bytecode slice.
+        var truncated = RequestB with { DeclaredTextSize = 8 };
+        var sys = PurchasePadSystem.LoadFromMission(BuildMission(RequestA, truncated),
+            random: new RetailRandom(0x457))!;
+        var timer = Assert.Single(sys.Timers);
+        Assert.Equal(1, timer.Count);
+        Assert.Equal(5, timer.Period);
+        Assert.Equal((0, 2), (timer.TriggerOffset, timer.ActionOffset));
+        int remaining = timer.Remaining;
+        Assert.InRange(remaining, 0, 4);
+
+        Assert.Equal(0, sys.TickScriptTimers(remaining + 1));
+        Assert.Equal(1, timer.Count);
+        Assert.Equal(remaining, timer.Remaining); // no bytecode: no timer walk
+        Assert.Equal(0, sys.VmState.ScriptVars[0]);
+        Assert.Equal(0, sys.VmState.ScriptVars[1]);
+        Assert.Equal(0, sys.VmState.ScriptVars[2]); // A's action must not run
+        Assert.Equal(0, sys.VmState.ScriptVars[3]);
+    }
+
     private sealed record CfunRequest(
         uint ReqId,
         (int Count, int Period, int RawRem, int Trig, int Act)[] Timers,
         byte[] Bytecode,
-        byte[]? FirstLoadScript = null);
+        byte[]? FirstLoadScript = null,
+        int? DeclaredTextSize = null);
 
     /// <summary>
     /// The single-load synthetic shape of <see cref="PurchasePathTests.BuildSyntheticCfunMission"/>
@@ -233,7 +259,7 @@ public sealed class CfunTimerTableReplacementTests
             {
                 bw.Write(t.Count); bw.Write(t.Period); bw.Write(t.RawRem); bw.Write(t.Trig); bw.Write(t.Act);
             }
-            bw.Write(0x74455854u); bw.Write((uint)textSize); bw.Write(r.ReqId);
+            bw.Write(0x74455854u); bw.Write((uint)(r.DeclaredTextSize ?? textSize)); bw.Write(r.ReqId);
             bw.Write(r.Bytecode);
             for (int i = r.Bytecode.Length; i < paddedText; i++) bw.Write((byte)0);
         }

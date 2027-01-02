@@ -731,6 +731,7 @@ public sealed class PurchasePadSystem
                     // to it. gTickScriptTimers (80049564.c:44-45) reads only that pair. The walk
                     // and the random draws above still run for superseded requests.
                     timers.Clear();
+                    timerBytecode = Array.Empty<byte>();
                     int fsize = (int)BinaryPrimitives.ReadUInt32LittleEndian(missionBytes[(tfun + 4)..]);
                     int tsize = (int)BinaryPrimitives.ReadUInt32LittleEndian(missionBytes[(text + 4)..]);
                     if (text + 12 <= missionBytes.Length && tsize >= 12 && text + tsize <= missionBytes.Length)
