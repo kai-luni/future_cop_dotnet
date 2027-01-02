@@ -48,8 +48,9 @@ public sealed class EaseAngleShortestTests
 
     // Normal StepTransform witness (gUpdateChaseCamera.c:438-450, 478-490): PlaceAtSpawn at
     // heading zero leaves state 0, slot 1 (PresetIndices[0][1] -> ViewPresetTable[0], yaw offset 0,
-    // ChaseCameraState.cs:81,105,310-324) with CameraYaw 0 and no locks or map override. The frame
-    // speed is (elapsed + saved half tick) >> 1, so the first one-tick update eases with speed 0
+    // ChaseCameraState.cs:81,105,310-324) with CameraYaw 0 and no locks or map override; state 0
+    // and slot 1 are asserted again after the two updates. The frame speed is
+    // (elapsed + saved half tick) >> 1, so the first one-tick update eases with speed 0
     // (the zero-step control above returns the start word) and banks the half tick; the second
     // update eases with speed 1, where the stall fallback of gEaseAngleShortest.c:72-82 moves
     // 0 -> 1 against target heading 10. Both results sit inside the yaw rate limit
@@ -60,6 +61,7 @@ public sealed class EaseAngleShortestTests
         var camera = new ChaseCameraState();
         camera.PlaceAtSpawn(0, 0, 0, 0);
         Assert.Equal(0, camera.State);
+        Assert.Equal(1, camera.CurrentSlot);
         Assert.Equal(0, camera.CameraYaw);
         Assert.True(camera.HasCamera);
 
@@ -68,5 +70,7 @@ public sealed class EaseAngleShortestTests
 
         camera.StepTransform(0, 0, 0, (0, 0, 0), heading: 10, elapsed: 1);
         Assert.Equal(1, camera.CameraYaw);
+        Assert.Equal(0, camera.State);
+        Assert.Equal(1, camera.CurrentSlot);
     }
 }
