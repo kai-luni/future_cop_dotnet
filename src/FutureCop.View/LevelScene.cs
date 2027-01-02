@@ -209,6 +209,7 @@ public sealed partial class LevelScene
                 _spawnFactory.OnGlowActorSpawned = RegisterGlowActor;
                 _spawnFactory.OnChildDomeSpawned = RegisterChildDome;
                 _spawnFactory.OnMeshFractureSpawned = RegisterMeshFracture;
+                _spawnFactory.OnDistanceFlash = SetPlayerFadeTimersByDistance;
                 // gSpawnObjectFromTable.c:411-413: the record's +0x2E strength and +0x30 radius start
                 // a func_800410BC blast at the spawn point with D_8009F374 (_spawnMotionContext) as the
                 // source record (0/null outside gSpawnBeamContactImpact / gSweepBeamSegments).
@@ -2246,6 +2247,8 @@ public sealed partial class LevelScene
         // refills the players' actor buckets, and the projectile pairs leave their shot list here.
         RunPairSweep();
         DeliverShotContactsPhase();
+        // 800271A4:195 / 80027510:255,292: one transition tick per view, before the late spawners.
+        TickPlayerTransitionFades(dt, secondFlags.HasValue ? 2 : 1);
         // :209 func_80026D1C -> gDispatchEntityMsg0D (func_8004EC74), before the spawners of :210.
         DispatchClosestMessages();
         // :210 gUpdateRegisteredSpawners: a due unit spawns before the sweep sees the list.
@@ -5635,6 +5638,7 @@ public sealed partial class LevelScene
         try
         {
             int queued = RenderPassBody(camera, pickupField, pass, chase);
+            DrawPlayerTransitionFade(pass);
             if (split)
                 _splitPasses[pass.Player] = new SplitPassStats(pass, Eye, LastView!.Value, _passCellOrigin, _passWindow!,
                     DrawnSections, _passTerrainPackets!, VisibleCells, TilePackets, MechFaces,
