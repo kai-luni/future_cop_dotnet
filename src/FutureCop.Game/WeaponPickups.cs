@@ -662,9 +662,28 @@ public sealed class WeaponPickups
     public static bool Overlaps(WeaponPickup self, int x, int y, int z)
     {
         ArgumentNullException.ThrowIfNull(self);
-        return Math.Abs(self.X - x) < self.HalfX
-            && Math.Abs(self.Y - y) < self.HalfY
-            && Math.Abs(self.Z - z) < self.HalfZ;
+        // SLUS_007.39 0x8002FFB8..0x80030008: subu wraps each delta in one word, then
+        // sra/addu/xor folds the sign and a signed slt compares against the half extent.
+        // The minimum word 0x80000000 folds back to itself and stays below a positive
+        // extent; Math.Abs(int) would throw on it instead of matching the instruction.
+        unchecked
+        {
+            return Fold(self.X - x) < self.HalfX
+                && Fold(self.Y - y) < self.HalfY
+                && Fold(self.Z - z) < self.HalfZ;
+        }
+    }
+
+    /// <summary>
+    /// The ABS macro of gApplyRotatingPropProximityEffect.c:4, (d + (d >> 31)) ^ (d >> 31),
+    /// in unchecked 32-bit arithmetic: the sra/addu/xor fold at 0x8002FFCC..0x8002FFD4 (X),
+    /// 0x8002FFE0..0x8002FFEC (Y) and 0x8002FFF8..0x80030004 (Z). No widening, no saturation:
+    /// 0x80000000 maps to itself, 0x80000001 and 0x7FFFFFFF map to 0x7FFFFFFF.
+    /// </summary>
+    private static int Fold(int delta)
+    {
+        int sign = delta >> 31;                    // sra ..., 31
+        return unchecked((delta + sign) ^ sign);   // addu then xor, one word
     }
 
     /// <summary>
