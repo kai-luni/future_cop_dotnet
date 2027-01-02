@@ -3427,16 +3427,27 @@ public sealed partial class LevelScene
     }
 
     /// <summary>
-    /// Node state of the scene node whose record id is <paramref name="id"/>, or null when the mission
-    /// has no such node. <c>gSendSceneNodeCommandById</c> resolves its target the same way, by the
-    /// id at <c>node +0x54</c>; it walks the cell buckets from the last one backwards, while this
-    /// walks the registry in load order, so the two only differ if a mission ships a duplicate id.
+    /// Node state of the first live matching id in descending bucket order, or null if none exists.
+    /// <c>gSendSceneNodeCommandById</c> (<c>func_800841C4</c>) scans buckets backwards and each list
+    /// forwards; <c>gSpawnSceneNode.c:429-439</c> appends static nodes within their bucket.
     /// </summary>
     internal SceneNodeState? SceneNodeStateOf(int id)
     {
+        int width = Map.Header.Width;
+        int count = width * Map.Header.Height;
+        int bestBucket = -1;
+        SceneNodeState? best = null;
         foreach (var prop in ObjectRegistry.SceneProps)
-            if (prop.Id == id && NodeState(prop) is { Retired: false } node) return node;
-        return null;
+        {
+            if (prop.Id != id) continue;
+            int bucket = prop.Column + width * prop.Row;
+            if ((uint)bucket >= (uint)count || bucket <= bestBucket) continue;
+            var node = NodeState(prop);
+            if (node.Retired) continue;
+            bestBucket = bucket;
+            best = node;
+        }
+        return best;
     }
 
     /// <summary>
