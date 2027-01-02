@@ -3433,8 +3433,11 @@ public sealed partial class LevelScene
     /// </summary>
     internal SceneNodeState? SceneNodeStateOf(int id)
     {
-        int width = Map.Header.Width;
-        int count = width * Map.Header.Height;
+        // gInitMapFromGrdb.c:168-175 allocates the bucket grid one cell smaller per axis.
+        int width = Map.Header.Width - 1;
+        int height = Map.Header.Height - 1;
+        if (width <= 0 || height <= 0) return null;
+        int count = width * height;
         int bestBucket = -1;
         SceneNodeState? best = null;
         foreach (var prop in ObjectRegistry.SceneProps)
