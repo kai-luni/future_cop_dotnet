@@ -81,7 +81,21 @@ public class EnemyFireSceneTests
         Assert.Equal(shooterBefore, shooter.Health);
         Assert.Equal(matchBefore, ownerRecordMatch.Health);
         Assert.Equal(playerBefore, scene.PlayerUnit.Health);
+        // Retail retires a contact-dead direct shot on the NEXT frame, not in the contact tick:
+        // the pair sweep that exchanges message 11 runs after this frame's deferred message-4
+        // pass (gRunSoloSessionFrame.c:180-183; gRunSessionFrame.c:228-231), so the unk1C = -1
+        // the contact writes (gHandleDirectShotProjectile.c:144-155) is only processed by the
+        // following frame's gProcessDeferredEntityUpdates (gProcessDeferredEntityUpdates.c:59-60,
+        // message 4 -> gRetireEntityBase.c:141), ahead of that frame's grid pass
+        // (gBuildSingleViewObjectGrid.c:99). The shot is still in flight after the contact tick...
+        Assert.Equal(1, scene.EnemyFire!.ShotCount);
+        // ...and retired by the following advance, which delivers no further contact.
+        TickDirectContacts(scene, playerTeam);
         Assert.Equal(0, scene.EnemyFire!.ShotCount);
+        Assert.Equal(targetBefore - 50, target.Health);
+        Assert.Equal(shooterBefore, shooter.Health);
+        Assert.Equal(matchBefore, ownerRecordMatch.Health);
+        Assert.Equal(playerBefore, scene.PlayerUnit.Health);
     }
 
     [ConftFact]
@@ -207,7 +221,12 @@ public class EnemyFireSceneTests
 
         // Acceptance 2: retail retires at health < 0 (8004CE04.c:59-60 -> message 4), not at zero.
         frames = 0;
-        while (!player.Dead && frames++ < 2000) Frame();
+        bool sawLethalHealth = false;
+        while (!player.Dead && frames++ < 2000)
+        {
+            Frame();
+            if (!player.Dead && player.Health < 0) sawLethalHealth = true;
+        }
         Assert.True(player.Dead,
             $"survived: health={player.Health} hits={scene.EnemyFire!.HitsDelivered} " +
             $"shots={scene.EnemyFire.ShotCount} armed={scene.EnemyFire.ArmedUnitCount} " +
@@ -215,7 +234,11 @@ public class EnemyFireSceneTests
             $"slot: burst={unit.AttackSlot!.Burst26} acc={unit.AttackSlot.FrameAcc24} " +
             $"playing={unit.AttackSlot.Playing22} target={(unit.AttackSlot.Target18 is null ? "null" : "set")} " +
             $"retry={unit.AttackSlot.Retry16} ammo={unit.AttackSlot.AmmoGate20}");
-        Assert.True(player.Health < 0);
+        // The lethal health is visible before deferred message 4; retirement refills both hulls
+        // from +0x1E (gRetirePlayerUnit.c:110-112).
+        Assert.True(sawLethalHealth);
+        Assert.Equal(player.MaxHealth, player.Health);
+        Assert.Equal(player.MaxHealth, player.ChildDC!.Health);
         Assert.True(player.RespawnTimer318 > 0);
         Assert.Equal(player.MaxHealth, walker.Health);   // +0x1E is still the fall-damage scale
 

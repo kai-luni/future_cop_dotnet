@@ -221,14 +221,19 @@ public class RetailSoundTests
         Assert.Equal(0x1C2, priming.VagmDeficitScale);     // :65
         Assert.Equal((0x40, 0), priming.VagmChannelMix0);   // stereo mode on from gInitSoundState (:77-79)
         Assert.Equal((0x40, 0x7F), priming.VagmChannelMix1);
-        // The four-slot ring refuses a block whose write slot is still occupied.
+        // The initialize took the first block (gReplaceVagmAudioStreamBuffer.c:47), so three of the
+        // four slots are free again; the ring then refuses a block whose write slot is still occupied.
+        Assert.True(priming.QueueVagmBlock());
         Assert.True(priming.QueueVagmBlock());
         Assert.True(priming.QueueVagmBlock());
         Assert.False(priming.QueueVagmBlock());
         // Mono mode centers both channel pans (:81-82).
         var mono = new SoundMixer();
         mono.SetStereoSoundMode(0);
-        Assert.True(mono.InitializeVagmAudioStream() != 0);
+        Assert.True(mono.StartVagmAudioStream(1, true, true, false));
+        Assert.True(mono.QueueVagmBlock());
+        Assert.True(mono.QueueVagmBlock());
+        Assert.True(mono.VagmStreamStarted);
         Assert.Equal((0x40, 0x40), mono.VagmChannelMix0);
         Assert.Equal((0x40, 0x40), mono.VagmChannelMix1);
         // No CVK enable: the initialize returns 0 (gInitializeVagmAudioStream.c:56).

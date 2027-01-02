@@ -226,6 +226,7 @@ public sealed class WeaponRegistryScalingTests
         while (weapons.Slots.CounterOf(0, out _) == ammo - 1 && frames < 400)
         {
             Frame(scene, PrimaryPad);
+            Assert.False(scene.PlayerUnit!.Dead, $"unexpected death during cadence fixture: frame={frames} timer={weapons.Slots.Timers[0]}");
             frames++;
         }
         Assert.Equal(121, frames);

@@ -639,6 +639,8 @@ public sealed class ProjectileContact : LiveEntity
     private readonly int _recordId;
     private readonly int _y;
     private readonly (int X, int Z) _position;
+    private readonly int _blastSourceId;
+    private LiveEntity? BlastSource { get; set; }
 
     /// <param name="shooterRecordId">The firing entity's +0x14: args.flags = ent-&gt;unk14 | 0x8000 (8005E47C.c:73), stored to +0x14 by 8002A5F4.c:119.</param>
     /// <param name="damage">Weapon obj+0x00: args.unk1A (8005E47C.c:101), copied to +0x1A by 8002A5F4.c:131 and again by 80035904.c:209.</param>
@@ -650,10 +652,20 @@ public sealed class ProjectileContact : LiveEntity
     /// <param name="flightAxis">The normalized 16.16 flight direction (obj+0x78/+0x7C/+0x80) the shot
     /// flies along; gInitKind15Projectile.c:147-152 stores it to unk78. The retire record lends these
     /// words (8002A810.c:118-124). Null leaves them zero.</param>
+    /// <param name="fromCompanion">
+    /// True when the firing entity is a type-0x12 companion (<c>gWeaponFireDispatch.c:231</c> passes
+    /// <c>owner-&gt;unkDC</c>): <c>gSpawnDirectShot.c:73-74</c> sets bit <c>0x4000</c> alongside
+    /// <c>0x8000</c> on <c>+0x14</c> (<c>&amp; 0x3FFF</c> still equals the owner tag).
+    /// </param>
+    /// <param name="blastSource">Spawn-time +0xC8 linked source, if represented.</param>
+    /// <param name="blastSourceId">Its +0xCC runtime-id snapshot from projectile creation.</param>
     public ProjectileContact(int shooterRecordId, short damage, byte slotIndex, int x, int z,
-        int y = 0, ProjectileBlast blast = default, int[]? flightAxis = null)
+        int y = 0, ProjectileBlast blast = default, int[]? flightAxis = null, bool fromCompanion = false,
+        LiveEntity? blastSource = null, int blastSourceId = 0)
     {
-        _recordId = (shooterRecordId | 0x8000) & 0xFFFF;
+        BlastSource = blastSource;
+        _blastSourceId = blastSourceId;
+        _recordId = (shooterRecordId | 0x8000 | (fromCompanion ? 0x4000 : 0)) & 0xFFFF;
         Word1A = damage;
         SlotIndex = slotIndex;
         Health = MaxHealth = SpawnHealth;
@@ -728,6 +740,10 @@ public sealed class ProjectileContact : LiveEntity
     {
         switch (message)
         {
+            case 6:
+                // gGuidedProjectileUpdate.c:348-351 clears a recycled +0xC8 link before message 4.
+                if (BlastSource is { } source && source.RuntimeId != _blastSourceId) BlastSource = null;
+                return BaseHandler(message, this, world, data);
             case 11:
                 Health = -1;
                 return 0;
@@ -749,10 +765,8 @@ public sealed class ProjectileContact : LiveEntity
     /// gApplyRadialContactDamage at the projectile position with <c>+0xD0 &lt;&lt; 8</c> as the radius.
     /// </summary>
     /// <remarks>
-    /// arg3 (<c>+0xC8</c>) is the shooter entity in retail; the port has no live entity for the
-    /// player's weapon object, so the record is null and the message's source word is this projectile's
-    /// own <c>+0x14</c> - the word 8005E47C.c:73 formed from the shooter id, which message 9 strips
-    /// with 0x7FFF like every other area hit.
+    /// arg3 (<c>+0xC8</c>) is the spawn-time shooter, cleared by the message-6 id check;
+    /// func_800410BC uses its own <c>+0x14</c> when present and 0 when null.
     /// </remarks>
     private void FireBlast(EntityWorld world)
     {
@@ -773,7 +787,7 @@ public sealed class ProjectileContact : LiveEntity
         }
         if (amount > 0)                                                       // :173-174
             RadialContactDamage.Apply(world, new[] { Position.X, Position.Y, Position.Z }, amount,
-                unchecked(Blast.RadiusWord << 8), (uint)RecordId, null);
+                unchecked(Blast.RadiusWord << 8), unchecked((uint)(BlastSource?.RecordId ?? 0)), BlastSource);
     }
 }
 
@@ -805,6 +819,9 @@ public sealed class EntityWorld
     /// never spawned into the list), so the radial walk gates only their +0x24 flag word.
     /// </summary>
     public List<LiveEntity> ExtraRadialRecipients { get; } = new();
+
+    /// <summary>The scene's player slots, which retail's culled radial list also includes.</summary>
+    public IReadOnlyList<PlayerUnit?>? RadialPlayerSlots { get; set; }
 
     /// <summary>D_8009F7A0: the last runtime id handed out.</summary>
     public int IdCounter { get; private set; }
@@ -928,6 +945,14 @@ public sealed class EntityWorld
     /// <summary>gFindUnitById (8004D664.c:36-46): the first entity whose runtime id is <paramref name="id"/>.</summary>
     public LiveEntity? FindUnitById(int id)
     {
+        // Player companions and players are outside _units in the port, but retail's
+        // gFindUnitById.c:36-46 walks them in D_8009FA40 as well.
+        if (id != 0 && RadialPlayerSlots is { } players)
+            foreach (var player in players)
+            {
+                if (player?.ChildDC is { } companion && companion.RuntimeId == id) return companion;
+                if (player is not null && player.RuntimeId == id) return player;
+            }
         foreach (var entity in _units)
             if (entity.RuntimeId == id) return entity;
         return null;

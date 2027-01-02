@@ -97,8 +97,9 @@ public sealed class AlignedMultilineText
         if (oldFont != -1) _fonts.Select(oldFont);                                  // :143-145
     }
 
-    // gMeasureTextExtent.c:41-64: bytes below 0x20 are skipped, both outputs are 0 without a font.
-    private (int Width, int Height) Measure(ReadOnlySpan<byte> text)
+    /// <summary>gMeasureTextExtent.c:41-64 with the selected bank: bytes below 0x20 are skipped, both
+    /// outputs are 0 without a font.</summary>
+    public (int Width, int Height) Measure(ReadOnlySpan<byte> text)
     {
         if (_fonts.CurrentFont is not { } font) return (0, 0);
         int width = 0;
@@ -107,8 +108,9 @@ public sealed class AlignedMultilineText
         return (width, LineHeight(font));
     }
 
-    // gDrawAlignedString.c:42-65: nothing without a loaded font; bytes 10..0x1F switch the colour.
-    private void DrawString(ReadOnlySpan<byte> text, int x, int y, int colour)
+    /// <summary>gDrawAlignedString.c:42-65 with the selected bank: nothing without a loaded font; bytes
+    /// 10..0x1F switch the colour.</summary>
+    public void DrawString(ReadOnlySpan<byte> text, int x, int y, int colour)
     {
         if (_fonts.CurrentFont is not { } font) return;
         foreach (byte character in text)

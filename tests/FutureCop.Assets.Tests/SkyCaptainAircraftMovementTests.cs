@@ -353,6 +353,74 @@ public sealed class SkyCaptainAircraftMovementTests
         Assert.Equal((cx1, cz1), (csacUnit.X, csacUnit.Z));
     }
 
+    /// <summary>
+    /// The unchanged MIPS mover supplies both trace rows. The locked record is a synthetic
+    /// variant of the three-node CONFT 75 fixture; only tuning +0 differs.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void RailCurveYawLockPreservesPositionCorrection(bool locked)
+    {
+        var rows = File.ReadAllLines(Path.Combine(AppContext.BaseDirectory, "portable", "rail-curve.vectors"))
+            .Select(line => line.Split(' ', StringSplitOptions.RemoveEmptyEntries))
+            .ToDictionary(parts => parts[0], parts => parts[1..]
+                .Select(value => int.Parse(value, CultureInfo.InvariantCulture)).ToArray());
+        string prefix = locked ? "rail_curve_locked_" : "rail_curve_unlocked_";
+        var registry = new MapObjectRegistry();
+        registry.InitMissionSpawnState();
+        registry.LiveObjects.Allocate();
+        var spawner = new CsacUnitSpawner(registry, new RetailRandom(0x457));
+        spawner.PathNetworks[1] = new PathNetwork(1, new[]
+        {
+            new PathNode { Neighbor0 = 1, X = 0x8D3, Y = 0x10, Z = 0xE18 },
+            new PathNode { Neighbor0 = 2, X = 0x8D3, Y = 0x18, Z = 0xD2A },
+            new PathNode { X = 0x903, Y = 0x20, Z = 0xCF6 },
+        });
+        var record = MakeRailRecord(75, BuildOrderSpawner.TankEntityType, team: 1, modelId: 30, cnetId: 1,
+            0x8D300, 0, 0xE1800, flagsLo: locked ? (ushort)0x1000 : (ushort)0, modeHi: 0x04,
+            speedRaw: 1024, headOffset: 0x0133, turnFactor: 0x1000, accelRaw: 1228,
+            decelRaw: 614, unk0C: 0x0666, unk0E: 0x2000, unk10: 0x0002);
+        var slot = Assert.IsType<CsacSpawnerSlot>(spawner.Register(record, new CsacSpawnerParameters(-10, 4, 1, 4)));
+        var unit = Assert.IsType<SpawnedCsacUnit>(spawner.TrySpawn(slot, 1));
+        var mover = Assert.IsType<RailPathMover>(unit.RailMover);
+        for (int t = 0; t < 124; t++) registry.BroadcastMessage6(8);
+
+        int[] Snapshot() => new[]
+        {
+            (int)mover.Flags, mover.SegLength, mover.Progress, mover.CurveStep, mover.YawDelta,
+            mover.CurveVx, mover.CurveVy, mover.CurveVz, mover.Yaw, mover.OldYaw,
+            unit.X, unit.Y, unit.Z,
+        };
+        void Check(string phase, int[] actual)
+        {
+            var expected = rows[prefix + phase];
+            Assert.Equal(expected[..8], actual[..8]);
+            Assert.Equal(expected[10..13], actual[10..13]);
+            Assert.Equal(expected[8..10], actual[8..10]);
+        }
+
+        var before = Snapshot();
+        Assert.Equal(124, unit.Message6Count);
+        Assert.Equal(1u, (mover.Flags >> 28) & 3);
+        Assert.Equal(0u, mover.Flags & 0x800);
+        Assert.Equal(locked ? 0x1000u : 0u, mover.Flags & 0x1000);
+        Assert.NotEqual(0, mover.YawDelta);
+        int yawBefore = mover.OldYaw;
+        registry.BroadcastMessage6(8);
+        Assert.Equal(125, unit.Message6Count);
+        Assert.Equal(1, mover.CurIndex); // still on the first segment
+        int remaining = (mover.SegLength << 8) - mover.Progress;
+        Assert.InRange(remaining, 1, (mover.CurveStep << 8) - 1);
+        Assert.Equal(0u, mover.Flags & 0x800);
+        Assert.NotEqual(0, mover.YawDelta);
+        Check("post", Snapshot());
+        Check("pre", before);
+        Assert.NotEqual(0x8D300, unit.X); // linear interpolation's X is the constant start X
+        if (locked) Assert.Equal(yawBefore, mover.OldYaw);
+        else Assert.NotEqual(yawBefore, mover.OldYaw);
+    }
+
     [Fact]
     public void RetailUnitMovers_MatchUnchangedMipsGoldenVectors()
     {

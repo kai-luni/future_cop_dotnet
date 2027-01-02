@@ -19,19 +19,11 @@ namespace FutureCop.Assets.Tests;
 /// reads as <c>lh +0x14 &lt;&lt; 4</c> into the instance radius. The flight runs
 /// gStepBurstProjectileMotion (gravity at :136-138, step arg1 * 218 at :143, floor-testing ray that
 /// keeps the pre-step position on a hit at :144-149), and the shot retires past the 0x58000 planar
-/// leash from the firer (gHandleProjectileMsg.c:158-160, func_8001A750). Its damage is the message-6
-/// tick: gRunSoloSessionFrame:180 broadcasts message 6 once per frame, the kind-7 handler forwards it
-/// to gUpdateLinkedDamageSource, which with a positive radius word calls
-/// gApplyRadialContactDamage(position, +0x1A, +0xB0, +0xC0) (gUpdateLinkedDamageSource.c:62-64),
-/// where +0x1A = def + 0x0C and +0xB0 = def + 0x0E &lt;&lt; 4 (gSpawnLobShot.c:93/:97 -&gt;
-/// gInitLinkedProjectile.c:132/:134). Message 6 arrives before the world tick that moves the entity
-/// (gRunSoloSessionFrame:180 vs :183), so a blast always uses the position the shot still holds from
-/// the previous step, never the position that step sweeps it to. Because the floor-ray end keeps the
-/// pre-step position (:144-149), the frame that retires the shot blasts from the very position it
-/// held while flying, and the retirement position appended to the recorded flight duplicates that
-/// last blast centre instead of adding one. These tests drive the production fire path (pad -&gt;
-/// LevelScene.AdvanceSoloFrame -&gt; LevelWeapons) and assert the retail lift, launch, landing and
-/// blast cadence.
+/// leash from the firer (gHandleProjectileMsg.c:158-160, func_8001A750). The assembly jump table
+/// jtbl_80011380 maps message 6 to motion and message 4 to gUpdateLinkedDamageSource; its positive
+/// radius calls gApplyRadialContactDamage (gUpdateLinkedDamageSource.c:62-64). The floor ray keeps
+/// the pre-step position on impact. These tests drive the production fire path (pad -&gt;
+/// LevelScene.AdvanceSoloFrame -&gt; LevelWeapons) and assert lift, flight and blast timing.
 /// </summary>
 public sealed class GrenadeSlot3Tests
 {
@@ -65,8 +57,7 @@ public sealed class GrenadeSlot3Tests
 
     /// <summary>
     /// Fires slot 3 through the pad path and flies the shot to retirement. <paramref name="positions"/>
-    /// holds the position the shot occupies at the start of every advance call - the position retail's
-    /// message 6 blasts from - followed by the position it retires at, which message 6 never reaches.
+    /// holds each pre-step position followed by the retirement position.
     /// </summary>
     private static Shot FireSlot3AndFly(LevelScene scene, LevelWeapons weapons, MechBody walker,
         out (int X, int Y, int Z) firer, out bool kind15AtSpawn, out int[] directionAtSpawn,
@@ -92,6 +83,27 @@ public sealed class GrenadeSlot3Tests
         }
         positions.Add((shot.X, shot.Y, shot.Z));
         return shot;
+    }
+
+    [ConftFact]
+    public void Slot3GrenadeDoesNotBlastOrKillShooterDuringFlight()
+    {
+        // jtbl_80011380: message 6 moves the kind-7 projectile; message 4 carries its blast.
+        var scene = NewScene(out var weapons, out _);
+        var player = scene.PlayerUnit!;
+        int health = player.Health, deaths = player.DeathCount;
+        scene.HeldPadWord = FireSlot3;
+        for (int frame = 0; frame < 10 && weapons.Shots.Count == 0; frame++)
+            scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital);
+        var shot = Assert.Single(weapons.Shots);
+        scene.HeldPadWord = 0;
+        for (int frame = 0; frame < 10; frame++)
+        {
+            scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital);
+            Assert.Contains(shot, weapons.Shots);
+            Assert.Equal(health, player.Health);
+            Assert.Equal(deaths, player.DeathCount);
+        }
     }
 
     [ConftFact]
@@ -164,77 +176,79 @@ public sealed class GrenadeSlot3Tests
     }
 
     [ConftFact]
-    public void Slot3LobShotBlastsOnEveryHeldFlightFrameAndNeverAtTheSweptPosition()
+    public void Slot3LobClearsStaleCompanionBeforeImpact()
     {
-        // Pass 1: fly the production shot once and record the position of every frame plus the
-        // retirement position (FireSlot3AndFly).
+        var control = NewScene(out var controlWeapons, out var controlWalker);
+        FireSlot3AndFly(control, controlWeapons, controlWalker, out _, out _, out _, out var flight);
+        var impact = flight[^1];
+        var scene = NewScene(out var weapons, out _);
+        scene.HeldPadWord = FireSlot3;
+        for (int i = 0; i < 10 && weapons.Shots.Count == 0; i++)
+            scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital);
+        var shot = Assert.Single(weapons.Shots);
+        scene.HeldPadWord = 0;
+        var oldCompanion = scene.PlayerUnit!.ChildDC!;
+        int oldId = oldCompanion.RuntimeId;
+        scene.Entities!.AssignRuntimeId(oldCompanion); // simulate a recycled link: 80036BD4:131-133
+        Assert.NotEqual(oldId, oldCompanion.RuntimeId);
+        var probe = new BlastProbe(0x3FE0, impact.X, impact.Z, y: impact.Y);
+        scene.Entities.ExtraRadialRecipients.Add(probe);
+        for (int i = 0; i < 400 && weapons.Shots.Contains(shot); i++)
+            scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital);
+        Assert.DoesNotContain(shot, weapons.Shots);
+        var area = Assert.Single(probe.AreaHits);
+        Assert.Null(area.Source);
+        Assert.Equal(0u, area.SourceWord);
+    }
+
+    [ConftFact]
+    public void Slot3LobLeashExitDoesNotBlast()
+    {
+        var scene = NewScene(out var weapons, out _);
+        scene.HeldPadWord = FireSlot3;
+        for (int i = 0; i < 10 && weapons.Shots.Count == 0; i++)
+            scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital);
+        var shot = Assert.Single(weapons.Shots);
+        scene.HeldPadWord = 0;
+        // 0x80036F58 directly retires beyond 0x58000, even when the flight step has a map hit.
+        shot.Position[0] += LobShotLeash + 0x10000;
+        var probe = new BlastProbe(0x3FE0, shot.X, shot.Z, y: shot.Y);
+        scene.Entities!.ExtraRadialRecipients.Add(probe);
+        scene.AdvanceSoloFrame(RetailClock.TicksPerFrame, 1, 0, AnalogPad.Digital);
+        Assert.DoesNotContain(shot, weapons.Shots);
+        Assert.Empty(probe.AreaHits);
+    }
+
+    [ConftFact]
+    public void Slot3LobShotBlastsOnceAtMapImpactNotDuringFlight()
+    {
+        // jtbl_80011380 maps message 6 to motion, message 4 to func_80036AB4.
         var probe = NewScene(out var probeWeapons, out var probeWalker);
-        var probeHalf = probeWeapons.RecordOf(WeaponSlots.TertiarySlot)!.HalfA;
-        var probeShot = FireSlot3AndFly(probe, probeWeapons, probeWalker, out _, out _, out _,
-            out var positions);
+        var probeShot = FireSlot3AndFly(probe, probeWeapons, probeWalker, out _, out _, out _, out var positions);
         Assert.DoesNotContain(probeShot, probeWeapons.Shots);
-        Assert.True(positions.Count >= 3, "one blast cannot show a cadence: " + positions.Count);
+        Assert.Equal(positions[^2], positions[^1]); // floor ray keeps the pre-step position
         var launch = positions[0];
-        var second = positions[1];
-        var retirement = positions[^1];
-        Assert.NotEqual(launch, second); // the shot really moves between the two blasts
-
-        // Pass 2: same deterministic flight, with recipients on the world's radial list (the same
-        // list the scene puts the Sky Captain target on) at the launch point, one step later, at the
-        // retirement point and at the two falloff probes around the launch point.
-        int radius = probeHalf.DamageWord << 4; // def + 0x0E << 4 -> +0xB0 (gSpawnLobShot.c:97)
-        Assert.True(0x1000 < radius, "falloff probe inside the blast radius: " + radius);
+        var impact = positions[^1];
+        int radius = probeShot.Definition.DamageWord << 4;
+        Assert.True(EnemyMath.ApproxDistanceXz(new[] { launch.X, launch.Y, launch.Z },
+            new[] { impact.X, impact.Y, impact.Z }) > radius);
         var scene = NewScene(out var weapons, out var walker);
-        var world = scene.Entities!;
         var atLaunch = new GrenadeTargetEntity(9101, launch.X, launch.Y, launch.Z);
-        var atSecond = new GrenadeTargetEntity(9102, second.X, second.Y, second.Z);
-        var atRetirement = new GrenadeTargetEntity(9103, retirement.X, retirement.Y, retirement.Z);
-        var inside = new GrenadeTargetEntity(9104, launch.X + 0x1000, launch.Y, launch.Z);
-        var beyond = new GrenadeTargetEntity(9105, launch.X + radius + 0x2000, launch.Y, launch.Z);
-        foreach (var target in new[] { atLaunch, atSecond, atRetirement, inside, beyond })
-            world.ExtraRadialRecipients.Add(target);
-
+        var atImpact = new GrenadeTargetEntity(9102, impact.X, impact.Y, impact.Z);
+        var inside = new GrenadeTargetEntity(9103, impact.X + 0x1000, impact.Y, impact.Z);
+        var beyond = new GrenadeTargetEntity(9104, impact.X + radius + 0x2000, impact.Y, impact.Z);
+        foreach (var target in new[] { atLaunch, atImpact, inside, beyond })
+            scene.Entities!.ExtraRadialRecipients.Add(target);
         var shot = FireSlot3AndFly(scene, weapons, walker, out _, out _, out _, out var flight);
         Assert.DoesNotContain(shot, weapons.Shots);
-        Assert.Equal(positions, flight); // same deterministic flight
-        // The blast centres are the positions message 6 sees: every frame position, not the
-        // retirement position the shot is swept at.
-        var blastCentres = flight.Take(flight.Count - 1).ToArray();
-
-        // Message 9 goes to everything inside the radius of each of those centres, once per frame
-        // (gUpdateLinkedDamageSource.c:62-64), which is what makes the launch frame a blast frame.
-        AssertBlasts(atLaunch);
-        AssertBlasts(atSecond);
-        AssertBlasts(atRetirement);
-        AssertBlasts(inside);
-        AssertBlasts(beyond);
-        // The exact counts above are the cadence: one blast per held frame, none for the retirement
-        // position. The steep retail lob climbs almost in place, so the launch point stays inside
-        // the radius for many frames; the shot ends on the floor ray holding its pre-step position,
-        // so the retirement point is a held position too and gets exactly its held-frame blasts -
-        // a blast at the swept/retirement position would add one more hit there.
-        Assert.True(atLaunch.Hits.Count > 1, "the launch point is blasted only once");
-        Assert.Equal(flight[^2], flight[^1]);
-        Assert.NotEmpty(inside.Hits);
-
-        // Linear falloff of func_800410BC on the launch frame (the first hit of both targets):
-        // 0x1000 off the centre is weaker than the centre itself.
-        var hit = atLaunch.Hits[0];
-        var innerHit = inside.Hits[0];
-        Assert.True(hit.Amount > 0);
-        Assert.Equal(unchecked((short)(atLaunch.MaxHealth - atLaunch.Hits.Sum(h => h.Amount))),
-            atLaunch.Health);
-        Assert.Equal(weapons.BeamSourceWord & 0xFFFFu, hit.SourceWord);
-        Assert.True(innerHit.Amount > 0 && innerHit.Amount < hit.Amount,
-            $"falloff broken: d=0 -> {hit.Amount}, d=0x1000 -> {innerHit.Amount}");
-
-        // func_800410BC:167-168 skips every recipient at or beyond the radius of the frame centre.
-        void AssertBlasts(GrenadeTargetEntity target)
-        {
-            int modelled = blastCentres.Count(p => EnemyMath.ApproxDistanceXz(
-                new[] { p.X, p.Y, p.Z }, new[] { target.X, 0, target.Z }) < radius);
-            Assert.Equal(modelled, target.Hits.Count);
-        }
+        Assert.Equal(positions, flight);
+        Assert.Empty(atLaunch.Hits);
+        var hit = Assert.Single(atImpact.Hits);
+        var inner = Assert.Single(inside.Hits);
+        Assert.Empty(beyond.Hits);
+        Assert.True(inner.Amount > 0 && inner.Amount < hit.Amount);
+        Assert.Same(scene.PlayerUnit!.ChildDC, hit.Source);
+        Assert.Equal((uint)scene.PlayerUnit.RecordId, hit.SourceWord);
     }
 
     private sealed class GrenadeTargetEntity : LiveEntity

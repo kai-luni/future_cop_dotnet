@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using FutureCop.Assets;
+using FutureCop.Game;
 using FutureCop.Game.Mech;
 
 namespace FcMainMenu;
@@ -112,8 +113,23 @@ public sealed class TvLevelControl
     public double LastAdvanceSeconds { get; private set; }
 
     /// <summary>The TV menu flow: Precinct Assault level scene with walker movement, as on Linux.</summary>
-    public static MenuFlow CreateFlow(string frontEndPath, string missionDirectory, TextWriter output, TextWriter error) =>
-        new MenuFlow(frontEndPath, SceneKind.Level, output, error, missionDirectory, enableLevelMovement: true);
+    public static MenuFlow CreateFlow(string frontEndPath, string missionDirectory, TextWriter output, TextWriter error,
+        string? memoryCardPath = null) =>
+        new MenuFlow(frontEndPath, SceneKind.Level, output, error, missionDirectory, enableLevelMovement: true,
+            memoryCard: MemoryCardImage.Open(memoryCardPath, error));
+
+    /// <summary>
+    /// The TV application start: <see cref="CreateFlow"/>, then the boot profile transfer of
+    /// gGameMain.c:222-235 (<see cref="MenuFlow.RunBootProfileTransfer"/>). Retail plays the two boot
+    /// movies next (:237-240); this host has no movie player and goes on to the front end.
+    /// </summary>
+    public static MenuFlow StartFlow(string frontEndPath, string missionDirectory, TextWriter output, TextWriter error,
+        string? memoryCardPath = null)
+    {
+        var flow = CreateFlow(frontEndPath, missionDirectory, output, error, memoryCardPath);
+        flow.RunBootProfileTransfer();
+        return flow;
+    }
 
     /// <summary>Records an OpenGL ES initialization/draw fault for display on the Loadout panel.</summary>
     public void RecordGraphicsFault() => _hasGraphicsFault = true;

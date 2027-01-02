@@ -1,6 +1,6 @@
-Status: OPEN — pkg 1227 delivered partial scope (CVK bank registration and polling in CvkBankServices.cs, but no production caller: no production code constructs CvkBankServices or sets SoundMixer.CvkServices; task/1227-338, merge 887cfcb); the Acceptance items not named above stay open.
+Status: PARTIAL — pkg 1227 delivered `CvkBankServices.cs` (task/1227-338, merge 887cfcb); pkg 1230 (task/1230) connected the production caller: `SoundMixer.cs:411` constructs `CvkServices` and `SoundMixer.cs:418` registers every loaded CVK chunk through `RegisterCvkChunk`, `SoundMixer.cs:1350` runs `ServiceAudioStreamStop` on the frame tick, `SoundMixer.cs:1611-1663` drives configure/prime/start/stop, and `FrontEndModuleStream.cs:49` binds the stop observer. Open: the streamed `VAGM` block producer with its start-request adapter (`SoundMixer.RequestVagmStreamStart` is still unassigned at the hosts; the detail is under TODO 322 Open) and Kai's listening check.
 
-## Status (pkg 1227)
+## Historical delivery (pkg 1227, superseded)
 
 Delivered on `task/1227-338` (merge `887cfcb`): CVK bank registration and polling
 (`CvkBankServices.cs`) — partial scope, missing production caller. No production code constructs

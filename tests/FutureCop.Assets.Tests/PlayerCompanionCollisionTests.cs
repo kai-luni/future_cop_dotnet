@@ -104,7 +104,8 @@ public sealed class PlayerCompanionCollisionTests
 
     /// <summary>
     /// Message 11 through func_80059ABC on the retail rows of func_800584BC: the player takes the partner's
-    /// words exactly as from its own message 11 and the companion keeps its health.
+    /// words exactly as from its own message 11 and gApplyPlayerHealthDamage.c:102 mirrors the new health
+    /// to the companion at +0xDC.
     /// </summary>
     [Fact]
     public void Message11HurtsThePlayerWithThePartnersWords()
@@ -124,20 +125,21 @@ public sealed class PlayerCompanionCollisionTests
             bool hit = row[1][1] == "1";
             Assert.True(1000 - long.Parse(row[1][2]) == player.Health, $"health {player.Health}; {at}");
             Assert.True(long.Parse(row[1][4]) == player.Flags19, $"flags19 {player.Flags19}; {at}");
-            Assert.Equal((1000, 0), (companion.Health, companion.Flags19));
+            Assert.Equal((player.Health, 0), (companion.Health, companion.Flags19));
             // gApplyPlayerHitDamage.c:89-90 marks both.
             Assert.Equal(hit, (player.Flags & LiveEntity.DamagedFlag) != 0);
             Assert.Equal(hit, (companion.Flags & LiveEntity.DamagedFlag) != 0);
             player.Health = 0;
             companion.HandleMessage(11, world, partner);
             Assert.True(long.Parse(row[1][3]) == player.SourceUnitWord, $"source {player.SourceUnitWord}; {at}");
+            if (hit) Assert.Equal(player.Health, companion.Health);
             applied += hit ? 1 : 0;
             rows++;
         }
         Assert.True(rows >= 45 && applied > 10 && applied < rows, $"{rows} rows, {applied} applied");
     }
 
-    /// <summary>Message 14 reaches the player with its record, the kind-0x10 effect included.</summary>
+    /// <summary>Message 14 reaches the player with its record, the kind-0x10 effect included, and mirrors health to the companion.</summary>
     [Fact]
     public void Message14HurtsThePlayer()
     {
@@ -147,12 +149,12 @@ public sealed class PlayerCompanionCollisionTests
         player.Flags19 = 5;
 
         Assert.Equal(0, companion.HandleMessage(14, world, new DirectHit(77, 25, 5, null)));
-        Assert.Equal((975, 1000, 37, 0), (player.Health, companion.Health, player.Flags19, player.HitFlash31A));
+        Assert.Equal((975, 975, 37, 0), (player.Health, companion.Health, player.Flags19, player.HitFlash31A));
         Assert.Empty(effects);
 
         player.Flags19 = 5;
         Assert.Equal(0, companion.HandleMessage(14, world, new DirectHit(77, 25, 0x10, null)));
-        Assert.Equal((950, 133, 600), (player.Health, player.Flags19, player.HitFlash31A));
+        Assert.Equal((950, 950, 133, 600), (player.Health, companion.Health, player.Flags19, player.HitFlash31A));
         Assert.Equal(new[] { (player, 0xCD) }, effects);
     }
 
@@ -174,27 +176,183 @@ public sealed class PlayerCompanionCollisionTests
     }
 
     /// <summary>
-    /// A death takes the companion out of the sweep with the player and the respawn brings it back: flags
-    /// 0xA5 and id bit 0x800000 (gRetirePlayerUnit.c:103, :107), cleared by gUpdatePlayerEntity.c:233 and
-    /// gRespawnPlayerEntity.c:132, :163.
+    /// A death takes both player and companion out of the sweep and the respawn brings both back:
+    /// gRetirePlayerUnit.c:102-107 sets 0x800000 on both +0x08 runtime ids and 0xA5 on both +0x24 flags;
+    /// gUpdatePlayerEntity.c:232-233 clears -0xA6 (~0xA5, clearing bit 0 and preserving bit 1);
+    /// gRespawnPlayerEntity.c:129-132 clears 0x800000 on both +0x08 runtime ids without stripping
+    /// <see cref="LiveEntity.PairGateFlag"/> (0x800000) from +0x24 flags.
     /// </summary>
     [Fact]
     public void CompanionLeavesAndReentersTheSweepWithItsPlayer()
     {
         var world = new EntityWorld();
         var (player, companion) = Pair(world);
-        int id = companion.RuntimeId;
-        uint flags = companion.Flags;
+        player.Flags |= 0x2u;                                                     // bit 1 must survive ~0xA5 (-0xA6)
+        int playerId = player.RuntimeId;
+        int companionId = companion.RuntimeId;
+        uint playerFlags = player.Flags;
+        uint companionFlags = companion.Flags;
         companion.HandleMessage(11, world, new Partner { Word1A = 3 });
+        Assert.Equal((997, 997), (player.Health, companion.Health));
 
         Assert.Equal(1, player.HandleMessage(4, world, null));
-        Assert.Equal(flags | LiveEntity.DamagedFlag | 0xA5u, companion.Flags);
-        Assert.Equal(id | 0x800000, companion.RuntimeId);
+        // gRetirePlayerUnit.c:110-112 copies the player's max to both health words.
+        Assert.Equal(1000, player.Health);
+        Assert.Equal(1000, companion.Health);
+        Assert.Equal(playerFlags | LiveEntity.DamagedFlag | LiveEntity.RetireFlags | 0xA5u, player.Flags);
+        Assert.Equal(playerId | PlayerUnit.DeadIdBit, player.RuntimeId);
+        Assert.Equal(companionFlags | LiveEntity.DamagedFlag | 0xA5u, companion.Flags);
+        Assert.Equal(companionId | PlayerUnit.DeadIdBit, companion.RuntimeId);
+
         player.Tick(PlayerUnit.RespawnTicks - 1);
-        Assert.Equal(id | 0x800000, companion.RuntimeId);
+        Assert.Equal(playerId | PlayerUnit.DeadIdBit, player.RuntimeId);
+        Assert.Equal(companionId | PlayerUnit.DeadIdBit, companion.RuntimeId);
+
         player.Tick(1);
-        Assert.Equal(flags, companion.Flags);
-        Assert.Equal(id, companion.RuntimeId);
+        Assert.Equal(playerFlags, player.Flags);                                  // PairGateFlag + bit 1 preserved, bit 0 cleared
+        Assert.NotEqual(0u, player.Flags & LiveEntity.PairGateFlag);
+        Assert.Equal(0u, player.Flags & 1u);
+        Assert.Equal(2u, player.Flags & 2u);
+        Assert.Equal(playerId, player.RuntimeId);
+        Assert.Equal(companionFlags, companion.Flags);
+        Assert.Equal(companionId, companion.RuntimeId);
+    }
+
+    /// <summary>
+    /// Non-session retirement (<c>gGameSession-&gt;active != 1</c>, gRetirePlayerUnit.c:132-137):
+    /// sets 0x800000 on both +0x08 runtime ids, skips 0xA5 dead flags, respawn timer, sound 0x41 and
+    /// kill credit, runs FirstTeamRetirement, and installs gHandleRetiredPlayer /
+    /// gDispatchRetiredPlayerChildMessage so message 12 (and 4/10/11) answer 0 on both entities.
+    /// </summary>
+    [Fact]
+    public void NonSessionRetireInstallsRetiredHandlersAndSkipsSessionRespawnAndCredit()
+    {
+        var world = new EntityWorld();
+        int horns = 0, sounds = 0, credits = 0;
+        var skyCaptain = new OpponentEntity(287);
+        var player = new PlayerUnit(12, 0, 0, 0, 1000, new PlayerUnitHooks
+        {
+            SessionActive = () => false,
+            SinglePlayerOpponent = () => skyCaptain,
+            FirstTeamRetirement = _ => horns++,
+            Sound = (_, _) => sounds++,
+            KillCredit = (_, _, _) => credits++,
+        });
+        player.InitializeRecordFlags(0x80000);
+        world.AssignRuntimeId(player);
+        var companion = player.SpawnCompanion(world);
+        var shot = world.Spawn(new ProjectileContact(287, 1005, 0, 0, 0));
+        int playerId = player.RuntimeId;
+        int companionId = companion.RuntimeId;
+
+        player.HandleMessage(11, world, shot);
+        Assert.Equal(-5, player.Health);
+        Assert.Equal(-5, companion.Health);
+
+        Assert.Equal(1, player.HandleMessage(4, world, null));
+        Assert.Equal(1, horns);
+        Assert.Equal(0, sounds);
+        Assert.Equal(0, credits);
+        Assert.Equal(0, player.RespawnTimer318);
+        Assert.False(player.Dead);
+        Assert.Equal(0u, player.Flags & PlayerUnit.DeadFlags);
+        Assert.Equal(0u, companion.Flags & PlayerUnit.DeadFlags);
+        Assert.Equal(playerId | PlayerUnit.DeadIdBit, player.RuntimeId);
+        Assert.Equal(companionId | PlayerUnit.DeadIdBit, companion.RuntimeId);
+        Assert.True(player.RetiredHandlerActive);
+        Assert.True(companion.RetiredHandlerActive);
+
+        // gHandleRetiredPlayerMsg / gDispatchRetiredPlayerChildMessage answer 0 to message 12, 10, 4, 5.
+        foreach (int msg in new[] { 4, 5, 10, 12 })
+        {
+            Assert.Equal(0, player.HandleMessage(msg, world, 0));
+            Assert.Equal(0, companion.HandleMessage(msg, world, 0));
+        }
+    }
+
+    /// <summary>
+    /// gRetirePlayerUnit.c:117-130 kill credit inside <c>gGameSession-&gt;active == 1</c>:
+    /// solo (<c>gPlayerCount == 1</c>) credits <c>D_8009F9EC</c> (the type-37 Sky Captain drone,
+    /// gInitStrategicDrone.c:243) and NEVER credits solo self-kill; 2P (<c>gPlayerCount == 2</c>)
+    /// credits <c>D_8009FA58[SlotC1 ^ 1]</c> and skips when the killer tag does not match.
+    /// </summary>
+    [Fact]
+    public void KillCreditTargetsSkyCaptainInSoloAndRivalInTwoPlayer()
+    {
+        // Solo: killer matches D_8009F9EC (Sky Captain record 287), NOT local player record 12.
+        var soloWorld = new EntityWorld();
+        var skyCaptain = new OpponentEntity(287);
+        var soloCredits = new List<(PlayerUnit Victim, LiveEntity Killer, LiveEntity Credited)>();
+        var soloPlayer = new PlayerUnit(12, 0, 0, 0, 100, new PlayerUnitHooks
+        {
+            SessionActive = () => true,
+            Sharing = () => new CoOpSharing(1, true),
+            SinglePlayerOpponent = () => skyCaptain,
+            KillCredit = (v, k, c) => soloCredits.Add((v, k, c)),
+        });
+        soloWorld.AssignRuntimeId(soloPlayer);
+        soloPlayer.SpawnCompanion(soloWorld);
+
+        // Self-tagged killer must NOT earn solo kill credit.
+        var selfShot = soloWorld.Spawn(new ProjectileContact(12, 150, 0, 0, 0, fromCompanion: true));
+        Assert.Equal(12 | 0xC000, selfShot.RecordId);
+        soloPlayer.HandleMessage(11, soloWorld, selfShot);
+        Assert.Equal((uint)selfShot.RuntimeId, soloPlayer.SourceUnitWord);
+        Assert.Equal(1, soloPlayer.HandleMessage(4, soloWorld, null));
+        Assert.Empty(soloCredits);
+
+        // Sky Captain killer DOES earn solo kill credit.
+        soloPlayer.Respawn();
+        var captainShot = soloWorld.Spawn(new ProjectileContact(287, 150, 0, 0, 0));
+        soloPlayer.HandleMessage(11, soloWorld, captainShot);
+        Assert.Equal((uint)captainShot.RuntimeId, soloPlayer.SourceUnitWord);
+        Assert.Equal(1, soloPlayer.HandleMessage(4, soloWorld, null));
+        var credit = Assert.Single(soloCredits);
+        Assert.Same(soloPlayer, credit.Victim);
+        Assert.Same(captainShot, credit.Killer);
+        Assert.Same(skyCaptain, credit.Credited);
+
+        // Two-player: victim is slot 1, killer tag matches slot 0 (1 ^ 1 = 0).
+        var coopWorld = new EntityWorld();
+        var slots = new PlayerUnit?[2];
+        var p2Credits = new List<(PlayerUnit Victim, LiveEntity Killer, LiveEntity Credited)>();
+        var p1 = new PlayerUnit(12, 0, 0, 0, 100, new PlayerUnitHooks
+        {
+            SessionActive = () => true,
+            Sharing = () => new CoOpSharing(2, true),
+            PlayerEntities = slots,
+        }) { SlotC1 = 0 };
+        var p2 = new PlayerUnit(13, 0, 0, 0, 100, new PlayerUnitHooks
+        {
+            SessionActive = () => true,
+            Sharing = () => new CoOpSharing(2, true),
+            PlayerEntities = slots,
+            KillCredit = (v, k, c) => p2Credits.Add((v, k, c)),
+        }) { SlotC1 = 1 };
+        slots[0] = p1;
+        slots[1] = p2;
+        coopWorld.AssignRuntimeId(p1);
+        p1.SpawnCompanion(coopWorld);
+        coopWorld.AssignRuntimeId(p2);
+        p2.SpawnCompanion(coopWorld);
+
+        var p1Shot = coopWorld.Spawn(new ProjectileContact(12, 150, 0, 0, 0, fromCompanion: true));
+        p2.HandleMessage(11, coopWorld, p1Shot);
+        Assert.Equal(1, p2.HandleMessage(4, coopWorld, null));
+        var rivalCredit = Assert.Single(p2Credits);
+        Assert.Same(p2, rivalCredit.Victim);
+        Assert.Same(p1Shot, rivalCredit.Killer);
+        Assert.Same(p1, rivalCredit.Credited);
+    }
+
+    private sealed class OpponentEntity : LiveEntity
+    {
+        private readonly int _recordId;
+        public OpponentEntity(int recordId) => _recordId = recordId;
+        public override int RecordId => _recordId;
+        public override int DispatchType => 37;
+        public override (int X, int Z) GroundPosition => (0, 0);
+        public override int HandleMessage(int message, EntityWorld world, object? data) => 0;
     }
 
     private static LevelScene Scene(bool split)

@@ -1,3 +1,4 @@
+using FutureCop.Game.Mech;
 using FutureCop.View;
 using Xunit;
 
@@ -46,6 +47,31 @@ public sealed class HudRadarDrawVectorTests
 
         HudDraw.Draw(device, game, new HudSession(), globals);
         Assert.Equal(ReadPackets(scenario), device.Packets);
+    }
+
+    [Theory]
+    [InlineData("heading000", 0x000)]
+    [InlineData("heading100", 0x100)]
+    [InlineData("heading500", 0x500)]
+    [InlineData("heading900", 0x900)]
+    [InlineData("headingd00", 0xd00)]
+    public void HeadingPacketsMatchOriginalDraw(string scenario, int heading)
+    {
+        var (sin, cos) = MechMath.SinCos(heading);
+        var game = new HudGameBlock
+        {
+            Health = 100, MaxHealth = 100,
+            Radar = new RadarReference(0, 0, (short)heading),
+            RadarFrame = new RadarHudFrame(sin, cos)
+            {
+                Entities = new[] { new RadarEntityBlip(0x10000, 0, 9) },
+            },
+        };
+        var device = new Recorder();
+        HudDraw.Draw(device, game, new HudSession(), new HudGlobals { EnvMapTexpageWord = 0x7f58069e });
+        var expected = ReadPackets(scenario).ToArray();
+        Assert.Equal(5, expected.Length);
+        Assert.Equal(expected, device.Packets);
     }
 
     internal static IEnumerable<string> ReadPackets(string scenario)

@@ -60,10 +60,12 @@ public sealed class SkyCaptainRadialDamageTests
     }
 
     /// <summary>A production projectile (func_80036624) whose message 4 runs its blast.</summary>
-    private static ProjectileContact ProjectileAt(EntityWorld world, int shooterRecordId, int x, int z)
+    private static ProjectileContact ProjectileAt(EntityWorld world, int shooterRecordId, int x, int z,
+        LiveEntity? source = null)
     {
         var projectile = new ProjectileContact(shooterRecordId, Strength, 0, x, z, 0,
-            new ProjectileBlast(RadiusWord, 0, false, 0, 0, 0));
+            new ProjectileBlast(RadiusWord, 0, false, 0, 0, 0),
+            blastSource: source, blastSourceId: source?.RuntimeId ?? 0);
         world.Spawn(projectile);
         return projectile;
     }
@@ -268,11 +270,13 @@ public sealed class SkyCaptainRadialDamageTests
         Assert.Equal(0, scene.SkyCaptain!.Economy.FE0);
         var (dx, dz) = captain.GroundPosition;
 
-        var projectile = ProjectileAt(world, scene.Actor.Id, dx + InsideDistance, dz);
+        var companion = Assert.IsType<PlayerCompanionEntity>(scene.PlayerUnit!.ChildDC);
+        Assert.Equal(scene.Actor.Id, companion.RecordId);
+        var projectile = ProjectileAt(world, scene.Actor.Id, dx + InsideDistance, dz, companion);
         projectile.HandleMessage(4, world, null);
 
-        // The projectile's source word is the shooter id | 0x8000 (8005E47C.c:73); the drone's
-        // message-9 latch strips it and matches the local player (800357C0.c:163-170).
+        // func_80036624:173 forwards the saved companion; gHandleStrategicDroneMessage:163-170
+        // compares that entity's +0x14 to the local player.
         Assert.Equal(1, nines());
         Assert.Equal(5, scene.SkyCaptain.Economy.FE0);              // gGameSession +0xE0 = 5
         Assert.True(captain.Health < captain.MaxHealth);            // the damage still lands
@@ -285,12 +289,31 @@ public sealed class SkyCaptainRadialDamageTests
         int before = scene.SkyCaptain!.Economy.FE0;
         var (dx, dz) = captain.GroundPosition;
 
-        var projectile = ProjectileAt(world, scene.Actor.Id + 1, dx + InsideDistance, dz);
+        var source = new BlastSource(scene.Actor.Id + 1);
+        Assert.NotEqual(scene.Actor.Id, source.RecordId);
+        var projectile = ProjectileAt(world, scene.Actor.Id + 1, dx + InsideDistance, dz, source);
         projectile.HandleMessage(4, world, null);
 
         Assert.Equal(1, nines());
         Assert.Equal(before, scene.SkyCaptain.Economy.FE0);         // latch is player-only
         Assert.True(captain.Health < captain.MaxHealth);            // ... but the damage is not
+    }
+
+    [ConftFact]
+    public void NullSourcedRadialHitDoesNotSetTheStrategicReaction()
+    {
+        var (scene, world, captain, nines) = LoadScene();
+        Assert.Equal(0, scene.SkyCaptain!.Economy.FE0);
+        var (dx, dz) = captain.GroundPosition;
+
+        // The projectile record still matches the player, but C checks the radial source pointer,
+        // not the projectile tag (gHandleStrategicDroneMessage.c:163-170).
+        var projectile = ProjectileAt(world, scene.Actor.Id, dx + InsideDistance, dz);
+        projectile.HandleMessage(4, world, null);
+
+        Assert.Equal(1, nines());
+        Assert.Equal(0, scene.SkyCaptain.Economy.FE0);
+        Assert.True(captain.Health < captain.MaxHealth);
     }
 
     [ConftFact]

@@ -625,7 +625,12 @@ public sealed class LevelWeapons
                     }
                     shot = new Shot(half, model, muzzle.X, muzzle.Y, muzzle.Z, 1.0, 0.0,
                         direction: direction, positionDivisor: 1,
-                        pursuitState: locked && action != 1 ? 1 : 0);
+                        pursuitState: locked && action != 1 ? 1 : 0)
+                    {
+                        LastOlderId = BeamHitWorld?.IdCounter,
+                    };
+                    // gWeaponFireDispatch.c:230-232 passes the firing companion to the spawner.
+                    shot.SetDirectSource((OwnerOfBody?.Invoke(body) as PlayerUnit)?.ChildDC);
                     // unkC4 is the spawn-time target block; the mover keeps reading its +0x5C while
                     // the stored serial matches (func_80035B7C:471-473), whichever entity the
                     // player control's +0x6C handle points at later.
@@ -858,9 +863,8 @@ public sealed class LevelWeapons
                     : ((int)(Random() & 7) == 7 ? 0x12C : 0))                                  // :356-361
                 : unchecked((short)block.Damage);                                              // :364
         send:
-            // :350-368: msg.c = 8, msg.b = the damage word, msg.a = the owner's +0x14 and msg.d =
-            // the owner block. The port has no live entity for the player's weapon, so the attack
-            // stays null like the beam callbacks (LevelScene hands it out for both).
+            // gUpdateDomeFieldEffect.c:350-368: the hit record carries the owner's +0x14
+            // and the owner entity, wired by the scene for this weapon block.
             candidate.HandleMessage(14, world, new DirectHit(BeamSourceWord, damage, 8, BeamAttacker));
         check:
             // :370-377: the first candidate of the frame takes one sprite per armed lobe (the
@@ -1567,9 +1571,18 @@ public sealed class LevelWeapons
         // proximity) and the kind-7 lob spawner of actions 4/0x14 has no proximity stage at all
         // because its mover gStepBurstProjectileMotion.c:121-178 never tests a radius.
         int proximity = half.Action == 5 ? ReadHalfWord(half, 0x10) : 0;
-        var shot = new Shot(half, model, origin[0], origin[1], origin[2], direction: direction, positionDivisor: 1);
+        var shot = new Shot(half, model, origin[0], origin[1], origin[2], direction: direction, positionDivisor: 1)
+        {
+            LastOlderId = BeamHitWorld?.IdCounter,
+        };
+        // gInitKind15Projectile.c:146-155 builds +0x2C once at spawn for kind-0xF projectiles
+        // (actions 5 and 9) and gStepProjectileMotion.c:215-217 only rebuilds it when control
+        // bit 1 (spin) is set. Kind-7 lob shots (actions 4/0x14) rebuild +0x2C every frame in
+        // gHandleProjectileMsg.c:146-157, so their LaunchBasis stays null.
+        int[]? launchBasis = lobShot ? null : ShotMotion.FlightBasis(direction);
         _kind15.Add(shot, new Kind15Motion(velocity, lob ? half.ArcWord << 4 : 0x10000, lifetime,
-            lobShot ? new[] { body.X, body.Y, body.Z } : null, proximity));
+            lobShot ? new[] { body.X, body.Y, body.Z } : null, proximity, launchBasis,
+            (OwnerOfBody?.Invoke(body) as PlayerUnit)?.ChildDC));
         Shots.Add(shot);
         return shot;
     }
@@ -1601,8 +1614,17 @@ public sealed class LevelWeapons
         internal int Gravity;
         internal int Remaining;
         internal bool Stop;
+        // Pair contact marks health negative after the deferred pass; message 6 still moves
+        // kind-7 once before message 4 (jtbl_80011380; gProcessDeferredEntityUpdates).
+        internal bool ContactPending;
+        internal bool DeferredBlastPending;
         /// <summary>Launch-side home of a kind-7 lob shot for the 0x58000 leash, else null.</summary>
         internal readonly int[]? LeashHome;
+        // The player spawners pass owner->unkDC (gWeaponFireDispatch.c:241-258).
+        // Kind-7 snapshots +0xC0/+0xC4 (gInitLinkedProjectile.c:137-139); kind-0xF
+        // snapshots +0xC8/+0xCC (gInitKind15Projectile.c:131-140).
+        internal LiveEntity? LobSource;
+        internal readonly int LobSourceId;
         /// <summary>
         /// <c>+0xD2</c>: the proximity blast radius of gStepProjectileMotion.c:168-207, zero when the
         /// spawner wrote none. Cleared by the contact itself (:198).
@@ -1621,19 +1643,28 @@ public sealed class LevelWeapons
         /// <summary><c>+0xD1</c>: the spin angle <c>unkD1 += step</c> advances (:216) and the contact clears (:202).</summary>
         internal int Spin;
         /// <summary>
+        /// The instance matrix <c>+0x2C</c> built once at spawn for kind-0xF shots (actions 5 and 9,
+        /// gInitKind15Projectile.c:146-155); null for kind-7 lob shots (actions 4/0x14), which
+        /// rebuild +0x2C from live direction every frame (gHandleProjectileMsg.c:146-157).
+        /// </summary>
+        internal readonly int[]? LaunchBasis;
+        /// <summary>
         /// The instance matrix <c>+0x2C</c> once the spin pass of :215-217 has rebuilt it, else null.
-        /// Until the first rebuild the entity keeps the basis func_800193F8 built at spawn
-        /// (gInitKind15Projectile.c:155), which the viewer draws as <see cref="ShotMotion.FlightBasis"/>.
+        /// Until the first rebuild a kind-0xF entity keeps <see cref="LaunchBasis"/>.
         /// </summary>
         internal int[]? SpinBasis;
 
-        internal Kind15Motion(int[] velocity, int gravity, int remaining, int[]? leashHome, int radius)
+        internal Kind15Motion(int[] velocity, int gravity, int remaining, int[]? leashHome, int radius,
+            int[]? launchBasis, LiveEntity? lobSource)
         {
+            LobSource = lobSource;
+            LobSourceId = lobSource?.RuntimeId ?? 0;
             Velocity = velocity;
             Gravity = gravity;
             Remaining = remaining;
             LeashHome = leashHome;
             Radius = radius;
+            LaunchBasis = launchBasis;
         }
     }
 
@@ -1649,13 +1680,19 @@ public sealed class LevelWeapons
             ? (motion.Velocity[0], motion.Velocity[1], motion.Velocity[2]) : null;
 
     /// <summary>
-    /// The instance matrix the projectile draw has to load for <paramref name="shot"/> - the
-    /// <c>+0x2C</c> matrix gHandleProjectileMessage.c:72 hands to gGteLoadMatrix right after the
-    /// mover tick - or null while the shot still holds the basis its spawner wrote
-    /// (gInitKind15Projectile.c:155). Only the spin pass of gStepProjectileMotion.c:215-217 rebuilds
-    /// it, and that pass runs only while control bit 1 is set, i.e. after a proximity contact.
+    /// The spinning instance matrix <c>+0x2C</c> rebuilt by gStepProjectileMotion.c:215-217 once a
+    /// proximity contact set control bit 1, or null while the shot is not spinning.
     /// </summary>
     internal int[]? ShotBasis(Shot shot) => _kind15.TryGetValue(shot, out var motion) ? motion.SpinBasis : null;
+
+    /// <summary>
+    /// The live <c>+0x2C</c> instance matrix of a kind-0xF projectile (actions 5 and 9): the spin
+    /// matrix once spinning (gStepProjectileMotion.c:215-217), else the launch matrix retained from
+    /// spawn (gInitKind15Projectile.c:146-155). Returns null for kind-7 (actions 4/0x14) and kind-2
+    /// direct shots, which rebuild +0x2C from their live flight direction every frame.
+    /// </summary>
+    internal int[]? RetainedOrSpinBasis(Shot shot) =>
+        _kind15.TryGetValue(shot, out var motion) ? motion.SpinBasis ?? motion.LaunchBasis : null;
 
     /// <summary>
     /// The kind-0xF lifetime countdown <c>+0xC4</c> of a live shot (gStepProjectileMotion.c:267-268):
@@ -1667,7 +1704,11 @@ public sealed class LevelWeapons
 
     internal void RetireKind15(Shot shot)
     {
-        if (_kind15.TryGetValue(shot, out var motion)) motion.Stop = true;
+        if (_kind15.TryGetValue(shot, out var motion))
+        {
+            if (motion.LeashHome is not null) motion.ContactPending = true;
+            else motion.Stop = true;
+        }
     }
 
     /// <summary>
@@ -1678,17 +1719,10 @@ public sealed class LevelWeapons
     /// <em>no</em> ground clamp and no descent clamp (gravity :136-138), steps <c>arg1 * 218</c>
     /// (:143) and stops on a ray that also tests floor tiles (:144, flag 1 where the kind-0xF
     /// ray :257 passes 0) without snapping to the hit point (:144-149 keeps the position).
-    /// The kind-7 shot's blast is message 6 (gHandleProjectileMsg.c:185-187) running
-    /// gUpdateLinkedDamageSource (func_80036AB4), which with a positive radius word calls
-    /// gApplyRadialContactDamage(position, +0x1A, +0xB0, +0xC0) (gUpdateLinkedDamageSource.c:62-64)
-    /// - +0x1A = def + 0x0C (gSpawnLobShot.c:93 args.unk1A -> gInitLinkedProjectile.c:132) and
-    /// +0xB0 = def + 0x0E &lt;&lt; 4 (gSpawnLobShot.c:97 sub.unk10 at template + 0x38 ->
-    /// gInitLinkedProjectile.c:134). Retail
-    /// broadcasts message 6 to every active entity each frame (gBroadcastEntityMessage.c:41-54),
-    /// so the blast runs on every frame of the flight, at the position the shot still holds from the
-    /// previous step - the launch point included - and never at the position it is swept to; the port
-    /// applies the same words and falloff on every one of those frames. The kind-7 shot also retires
-    /// past the 0x58000 planar leash from the firer (gHandleProjectileMsg.c:158-160, func_8001A750).
+    /// The kind-7 jump table jtbl_80011380 maps message 6 to motion (0x80036EE0) and
+    /// message 4 to gUpdateLinkedDamageSource (0x80036FCC), which calls
+    /// gApplyRadialContactDamage(position, +0x1A, +0xB0, +0xC0) when +0xB0 is positive
+    /// (gUpdateLinkedDamageSource.c:62-64). A leash exit retires directly, without message 4.
     /// </summary>
     internal void AdvanceKind15(int delta)
     {
@@ -1707,19 +1741,9 @@ public sealed class LevelWeapons
             // LeashHome is set exactly for the kind-7 lob shot, whose mover is
             // gStepBurstProjectileMotion.c; the kind-0xF halves run gStepProjectileMotion.c.
             bool lobShot = motion.LeashHome is not null;
-            // gHandleProjectileMsg.c:185-187 sends every message 6 to gUpdateLinkedDamageSource,
-            // which with a positive radius word (+0xB0 = def + 0x0E << 4) runs the radial blast at
-            // the entity's *current* position and returns (gUpdateLinkedDamageSource.c:62-64).
-            // Retail broadcasts message 6 once per frame (gRunSoloSessionFrame.c:180) before the
-            // world tick that moves the entity (gRunSoloSessionFrame.c:183), so a kind-7 shot
-            // blasts on every frame of its flight, starting on the frame after the spawn, at the
-            // position it still holds from the previous step. gApplyRadialContactDamage
-            // (func_800410BC) itself has no contact/landing gate: the walk is over the live object
-            // list with the falloff radius only. There is no single blast at the retirement point.
-            if (lobShot && shot.Definition.DamageWord > 0 && BeamHitWorld is { } blastWorld)
-                RadialContactDamage.Apply(blastWorld, new[] { shot.X, shot.Y, shot.Z },
-                    shot.Definition.ObjWord00, shot.Definition.DamageWord << 4, BeamSourceWord,
-                    BeamAttacker);
+            // func_80036BD4:131-133 and gStepProjectileMotion.c:165-167 clear stale links.
+            if (motion.LobSource is { } savedSource && savedSource.RuntimeId != motion.LobSourceId)
+                motion.LobSource = null;
             // gStepProjectileMotion.c:168-207: the proximity blast, once per frame before the motion
             // gate and only for a shot whose radius word +0xD2 is set.
             if (motion.Radius != 0) DetonateOnProximity(shot, motion);
@@ -1802,20 +1826,37 @@ public sealed class LevelWeapons
                     MechMath.Normalize(shot.Direction);
                 }
             }
-            // gHandleProjectileMsg.c:158-160: retire the kind-7 shot once it is more than 0x58000
-            // (planar, func_8001A750) from the firer's position at spawn.
-            if (motion.LeashHome is { } home &&
-                EnemyMath.ApproxDistanceXz(new[] { shot.X, shot.Y, shot.Z }, home) > 0x58000)
-                motion.Stop = true;
+            // 0x80036F58: leash retirement is direct, including a simultaneous map hit.
+            bool leashExpired = motion.LeashHome is { } home &&
+                EnemyMath.ApproxDistanceXz(new[] { shot.X, shot.Y, shot.Z }, home) > 0x58000;
             motion.Remaining -= delta;
-            if (!motion.Stop && motion.Remaining > 0) continue;
-            // The kind-0xF message-4 blast of gHandleProjectileMessage.c:89-90 runs once when the
-            // shot retires. The kind-7 half has no message-4 blast: its blast is the message-6 one
-            // already applied for this frame above, and retail sweeps the entity in the frame that
-            // stops it, so the final blast lands on the pre-step position exactly once.
-            if (!lobShot && BeamHitWorld is { } world)
-                RadialContactDamage.Apply(world, position, shot.Definition.ObjWord00,
-                    shot.Definition.DamageWord << 4, BeamSourceWord, BeamAttacker);
+            if (!leashExpired && !motion.Stop && !motion.ContactPending && motion.Remaining > 0) continue;
+            if (leashExpired)
+            {
+                Shots.Remove(shot);
+                _kind15.Remove(shot);
+                continue;
+            }
+            // LevelScene drains these after the separately represented player slots, but not in
+            // the shared retail entity-list order (gProcessDeferredEntityUpdates; TODO 377).
+            motion.DeferredBlastPending = true;
+        }
+    }
+
+    internal void RetireDeferredKind15()
+    {
+        foreach (var (shot, motion) in _kind15.ToArray())
+        {
+            if (!motion.DeferredBlastPending) continue;
+            bool lobShot = motion.LeashHome is not null;
+            // Kind-7 message 4 (jtbl_80011380 -> 0x80036FCC) and kind-0xF message 4
+            // (gHandleProjectileMessage.c:89-90) each blast once on deferred retirement.
+            if (BeamHitWorld is { } world && (!lobShot || shot.Definition.DamageWord > 0))
+            {
+                var source = motion.LobSource;
+                RadialContactDamage.Apply(world, shot.Position, shot.Definition.ObjWord00,
+                    shot.Definition.DamageWord << 4, unchecked((uint)(source?.RecordId ?? 0)), source);
+            }
             Shots.Remove(shot);
             _kind15.Remove(shot);
         }
@@ -3227,9 +3268,8 @@ public sealed class LevelWeapons
     public uint BeamSourceWord { get; set; }
 
     /// <summary>
-    /// The attacking entity of a beam hit, <c>cb.unk08 = self</c> (func_8006B23C:200). The port has no
-    /// live entity for the player's weapon object, so this stays null by default; message 14 then
-    /// leaves the wounded entity's SourceUnitWord unchanged (the 8002AA1C.c:116 guard).
+    /// The attacking entity of a beam hit, <c>cb.unk08 = self</c> (func_8006B23C:200,358,363).
+    /// The scene assigns the corresponding firing player; standalone weapon blocks default to null.
     /// </summary>
     public LiveEntity? BeamAttacker { get; set; }
 

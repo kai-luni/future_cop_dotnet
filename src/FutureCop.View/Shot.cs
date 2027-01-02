@@ -73,6 +73,23 @@ public sealed class Shot
     public ShotDefinition Definition { get; }
     public Model Model { get; }
 
+    /// <summary>
+    /// Entity-world counter at projectile creation. gSpawnQueuedEntity.c:57-59 appends each
+    /// numbered entity, so later runtime ids identify entries newer than this shot.
+    /// Null for viewer shots created without an entity world.
+    /// </summary>
+    internal int? LastOlderId { get; set; }
+
+    // gProjectileInit.c:225-231 snapshots the firing companion and its positive runtime id.
+    internal FutureCop.Game.LiveEntity? DirectSource { get; private set; }
+    internal int DirectSourceId { get; private set; }
+
+    internal void SetDirectSource(FutureCop.Game.LiveEntity? source)
+    {
+        DirectSource = source is { RuntimeId: > 0 } ? source : null;
+        DirectSourceId = DirectSource?.RuntimeId ?? 0;
+    }
+
     /// <summary>Viewer cadence multiplier of the retail step; 1 is the plain reading of the mover.</summary>
     public double SpeedMultiplier { get; }
 
@@ -112,9 +129,10 @@ public sealed class Shot
     /// The guard of gGuidedProjectileUpdate.c:482-485: a type-1 target whose info block (+0xAC)
     /// holds a positive +0x324 word, or a type-0x12 target whose owner (+0xB4) does. The +0x324
     /// word is the 0x34BC countdown gApplyPlayerResupply.c:179 writes and gUpdatePlayerEntity.c:294-296
-    /// steps (<see cref="FutureCop.Game.PlayerUnit.DamageTimer324"/>). The type-0x12 companion is not
-    /// a port entity and is never a player lock (its +0x24 carries 0x20000, gInitCompanionEntity.c:99,
-    /// which gFindNearestOpposingEntity.c:79 rejects), so only the type-1 arm has a block to read.
+    /// steps (<see cref="FutureCop.Game.PlayerUnit.DamageTimer324"/>). The type-0x12 companion is
+    /// never a player lock (its +0x24 carries 0x20000, gInitCompanionEntity.c:99, which
+    /// gFindNearestOpposingEntity.c:79 rejects), so the type-0x12 arm is unreachable from the lock
+    /// search and only the type-1 arm has a block to read.
     /// </summary>
     private static bool TargetComplete(FutureCop.Game.LiveEntity? target) =>
         target is FutureCop.Game.PlayerUnit { DispatchType: 1 } player && player.DamageTimer324 > 0;
@@ -150,6 +168,8 @@ public sealed class Shot
     /// <summary>Advances the shot by <paramref name="delta"/> retail ticks through func_8001ACA4.</summary>
     public void Tick(int delta = RetailClock.TicksPerFrame)
     {
+        // gGuidedProjectileUpdate.c:348-351 validates the spawn-time +0xC8 link even when dead.
+        if (DirectSource is { } source && source.RuntimeId != DirectSourceId) DirectSource = null;
         // func_80035B7C:436: the movement block only runs while unk1C >= 0.
         if (_stopped) return;
         // func_80035B7C:437-449 accelerates unk84 toward unkD4 << 4 before the integrator runs:

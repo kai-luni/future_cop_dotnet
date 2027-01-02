@@ -8,7 +8,8 @@ const int width = 640, height = 480;
 // Scene, labels and audio share one validated archive resolution (MenuArchive.PrepareLaunch), so an
 // explicit PA/CONFT.MIS or corrupt local file falls through to CW/FE.MIS consistently for all three.
 var launch = MenuArchive.PrepareLaunch(args.FirstOrDefault(), Environment.GetEnvironmentVariable("FC_MENU_SCENE"),
-    AppContext.BaseDirectory, Console.Out, Console.Error);
+    AppContext.BaseDirectory, Console.Out, Console.Error,
+    memoryCardPath: MenuArchive.MemoryCardPath(Environment.GetEnvironmentVariable("FC_MEMORY_CARD")));
 var labels = launch.Labels;
 var flow = launch.Flow;
 var menu = flow.Menu;
@@ -31,6 +32,9 @@ FrontEndBackdrop? PanelBackdrop(int descriptor)
 }
 using var window = MenuWindow.Open(width, height);
 if (window == null) { Console.Error.WriteLine("Cannot open X11 display."); return; }
+// gGameMain.c:222-235: pump the boot profile transfer on the slot-1 card before the intro movies
+// and front-end loop so saved global audio/stereo/preset options apply to MenuAudio once started.
+flow.RunBootProfileTransfer();
 // gGameMain.c:237-240: after the profile transfer the boot shows the EA logo and then
 // Movies\Intro.wve (mode 4, y 0 and y 0x18) before the front-end loop starts (gGameMain.c:248).
 // The boot reads the same validated FE.MIS as the backdrop above; its disc root is one directory
@@ -262,16 +266,15 @@ sealed class MenuAudio : IDisposable
 {
     private const int ChunkFrames = 285; // ~20 ms at 14260 Hz
     private readonly Process process;
-    private readonly short[] musicSamples;
+    private readonly MenuMusicLoop music;
     private readonly SoundMixer? sfxMixer;
     private readonly CancellationTokenSource cts = new();
     private readonly Task writer;
-    private volatile bool _playbackEnabled = true;
 
     private MenuAudio(Process process, short[] musicSamples, SoundMixer? sfxMixer)
     {
         this.process = process;
-        this.musicSamples = musicSamples;
+        this.music = new MenuMusicLoop(musicSamples, sfxMixer);
         this.sfxMixer = sfxMixer;
         this.writer = Task.Run(WriteLoop);
     }
@@ -323,35 +326,17 @@ sealed class MenuAudio : IDisposable
     /// resumes at its current position - the C evidence does not show a rewind - and the pipe keeps
     /// receiving silence while halted, like the SPU outputs silence with its voices keyed off.
     /// </summary>
-    public void SetPlaybackEnabled(bool enabled) => _playbackEnabled = enabled;
+    public void SetPlaybackEnabled(bool enabled) => music.Enabled = enabled;
 
     private void WriteLoop()
     {
         var pcm = new short[ChunkFrames * 2];
         var bytes = new byte[pcm.Length * 2];
-        int musicPos = 0;
         try
         {
             while (!cts.IsCancellationRequested && !process.HasExited)
             {
-                if (_playbackEnabled && musicSamples.Length >= 2)
-                {
-                    int remaining = pcm.Length;
-                    int dst = 0;
-                    while (remaining > 0)
-                    {
-                        int avail = Math.Min(remaining, musicSamples.Length - musicPos);
-                        Array.Copy(musicSamples, musicPos, pcm, dst, avail);
-                        dst += avail;
-                        remaining -= avail;
-                        musicPos += avail;
-                        if (musicPos >= musicSamples.Length) musicPos = 0;
-                    }
-                }
-                else
-                {
-                    Array.Clear(pcm, 0, pcm.Length);
-                }
+                music.Fill(pcm);
                 sfxMixer?.MixAdditive(pcm);
                 Buffer.BlockCopy(pcm, 0, bytes, 0, bytes.Length);
                 process.StandardInput.BaseStream.Write(bytes);
@@ -778,10 +763,12 @@ sealed class MenuWindow : IDisposable
         // Retail panel backdrop (todo 275): the composed descriptor picture over the flat fill;
         // RenderMenuFrame keeps the 0x10182e flat fill when no backdrop is available.
         DrawMenuBackground(backdrop, panel);
-        Text(panel.Heading, 50, 0x73c5ff);
-        if (panel.Round is { } round) Text(round, 68, 0xffffff);
-        foreach (var row in X11PanelLayout.Rows(panel.Entries, panel.Selected, width, MeasureText))
-            TextAt(row.Text, row.X, row.Y, row.Color);
+        if (!panel.RetailFrame) {
+            Text(panel.Heading, 50, 0x73c5ff);
+            if (panel.Round is { } round) Text(round, 68, 0xffffff);
+            foreach (var row in X11PanelLayout.Rows(panel.Entries, panel.Selected, width, MeasureText))
+                TextAt(row.Text, row.X, row.Y, row.Color);
+        }
         Text(panel.Hint, 218, 0xc0c0c0);
         DrawFileNotice(unavailableArchive, 4);
         DrawFileNotice(failedMission, 155);

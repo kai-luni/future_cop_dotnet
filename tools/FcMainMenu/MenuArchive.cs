@@ -1,5 +1,6 @@
 using System.Text;
 using FutureCop.Assets;
+using FutureCop.Game;
 
 namespace FcMainMenu;
 
@@ -18,6 +19,11 @@ internal sealed record MenuLaunch(MenuLabels Labels, MenuFlow Flow, string? Audi
 /// </summary>
 internal static class MenuArchive
 {
+    /// <summary>The card image of the desktop host: FC_MEMORY_CARD (empty for no card), otherwise
+    /// card1.mcr in the user's local application data. The file is created by the first card write.</summary>
+    public static string MemoryCardPath(string? variable) => variable ?? Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "future_cop_dotnet", "card1.mcr");
+
     /// <summary>Default archive, relative to the working directory and to the program directory.</summary>
     public const string DefaultPath = "build/disc/files/CW/FE.MIS";
 
@@ -98,11 +104,13 @@ internal static class MenuArchive
         string programDirectory,
         TextWriter output,
         TextWriter error,
-        string? workingDirectory = null)
+        string? workingDirectory = null,
+        string? memoryCardPath = null)
     {
         var labels = MenuLabels.Load(path, programDirectory, error, workingDirectory);
         var flow = new MenuFlow(labels.ArchivePath, MenuFlow.SceneKindFrom(sceneKindEnv),
-            output, error, enableLevelMovement: true);
+            output, error, enableLevelMovement: true,
+            memoryCard: MemoryCardImage.Open(memoryCardPath, error));
         string? audioArchivePath = labels.UnavailablePath == null ? labels.ArchivePath : null;
         return new MenuLaunch(labels, flow, audioArchivePath);
     }

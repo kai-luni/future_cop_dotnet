@@ -8,10 +8,11 @@ namespace FutureCop.Assets.Tests;
 /// pkg-1229 production-reach census. Retail's callers of gDecodeCodeDisplay (func_8007F128) are the
 /// command-0 draw of gUpdatePasswordScreen (func_8007F1F8, gUpdatePasswordScreen.c:193), ported and
 /// reached from the hub's Password row, and gDrawProfileDetailScreen (func_80080038, st944 gate,
-/// gDrawProfileDetailScreen.c:378), which needs the unported card transfer. The ten packed bytes at
-/// D_800A3938 have one writer, gPackInputRecord through gPackCurrentProgressPassword;
-/// gApplyPasswordUnlocks (func_8007EA78) encodes into a local buffer and is not ported. The pixels and
-/// producer values are covered by CodeDisplayScreenProductionTests.
+/// gDrawProfileDetailScreen.c:378), ported as ProfileSaveSystem.Draw behind the Save row. The ten packed bytes at
+/// D_800A3938 have one writer, gPackInputRecord through gPackCurrentProgressPassword.
+/// gApplyPasswordUnlocks (func_8007EA78) is ported as PrecinctAssaultFrontEnd.ApplyPasswordUnlocks and
+/// reached from the commit state of HandlePasswordScreenInput. The pixels and producer values are covered by CodeDisplayScreenProductionTests, the
+/// entry and commit by PasswordEntryScreenTests.
 /// </summary>
 public sealed class CodeDisplayProductionCallerTests
 {
@@ -59,19 +60,24 @@ public sealed class CodeDisplayProductionCallerTests
         Assert.DoesNotContain("Not implemented", output.ToString());
     }
 
-    // The Save row (row 3, text id 0x0bcc) stays a label-only stub: no profile detail screen
-    // (func_80080038) with its gSaveProfileImage st944 gate exists behind it either.
+    // The Save row (D_8009BE28 row 3, text id 0x0bcc) has no handler and D_800A36B8 as its next pointer:
+    // accepting it opens the profile panel. The code display behind its st944 gate is compared with the
+    // machine code in ProfileSaveFlowTests, scenario "overwrite-declined".
     [RetailFact]
-    public void SaveRowAcceptStaysOnTheHubWithoutAProfileDetailScreen()
+    public void SaveRowAcceptOpensTheProfilePanel()
     {
         using var output = new StringWriter();
         var flow = StartHub(output);
         for (int i = 0; i < 3; i++) flow.HandleKey(Right);
         Assert.Equal(3, flow.HubRow);
         flow.HandleKey(Enter);
-        Assert.Equal(MenuScreen.Hub, flow.Screen);
-        Assert.Equal(3, flow.HubRow);
-        Assert.Contains("Not implemented: Save", output.ToString());
+        Assert.Equal(MenuScreen.Save, flow.Screen);
+        Assert.Equal(PrecinctAssaultMenus.ProfileSave, flow.FrontEnd.ActiveMenu);
+        Assert.DoesNotContain("Not implemented", output.ToString());
+        flow.AdvanceFrontEnd(1 / 60.0);
+        Assert.NotEmpty(flow.Panel((_, fallback) => fallback)!.TextSprites);
+        flow.HandleKey(9); // Escape is refused while the card is checked
+        Assert.Equal(MenuScreen.Save, flow.Screen);
     }
 
     internal static string RepoRoot()
@@ -94,18 +100,20 @@ public sealed class CodeDisplayProductionCallerTests
             .ToArray();
     }
 
-    // Source census across every .cs file of src and tools: one decoder caller, one packer caller, one
-    // screen caller and the two hosts that rasterise the sprites. The commit stays unported.
+    // Source census across every .cs file of src and tools: both retail decoder callers, one packer caller, one
+    // screen caller, host dispatch and the two hosts that rasterise the sprites.
     [Fact]
     public void ProductionCodeCallsTheCodeDisplayDecoderThroughThePasswordScreen()
     {
         const string decoder = "src/FutureCop.Game/CodeDisplayDecoder.cs";
         const string frontEnd = "src/FutureCop.Game/PrecinctAssaultFrontEnd.cs";
-        Assert.Equal(new[] { decoder, frontEnd }, ProductionFilesContaining("DrawCodeDisplay("));
+        Assert.Equal(new[] { decoder, frontEnd, "src/FutureCop.Game/ProfileSaveSystem.cs" },
+            ProductionFilesContaining("DrawCodeDisplay("));
         Assert.Equal(new[] { decoder, frontEnd }, ProductionFilesContaining("PackInputRecord("));
         Assert.Equal(new[] { frontEnd, "tools/FcMainMenu/MenuFlow.cs" }, ProductionFilesContaining("DrawPasswordScreen("));
         Assert.Equal(new[] { "tools/FcMainMenu.Tizen/BitmapPanel.cs", "tools/FcMainMenu/X11PanelLayout.cs" },
             ProductionFilesContaining("TextGlyphRaster.Draw("));
-        Assert.Empty(ProductionFilesContaining("ApplyPasswordUnlocks("));
+        Assert.Equal(new[] { frontEnd }, ProductionFilesContaining("ApplyPasswordUnlocks("));
+        Assert.Equal(new[] { frontEnd, "tools/FcMainMenu/MenuFlow.cs" }, ProductionFilesContaining("HandlePasswordScreenInput("));
     }
 }

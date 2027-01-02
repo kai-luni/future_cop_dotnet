@@ -31,6 +31,9 @@
     <ProjectReference Include="../../src/FutureCop.View/FutureCop.View.csproj" />
   </ItemGroup>
   <ItemGroup>
+    <None Include="../golden/profile-save.vectors" CopyToOutputDirectory="PreserveNewest" Link="golden/profile-save.vectors" />
+    <None Include="../golden/menu-draw.vectors" CopyToOutputDirectory="PreserveNewest" Link="golden/menu-draw.vectors" />
+    <None Include="../golden/profile-save-disc.vectors" CopyToOutputDirectory="PreserveNewest" Link="golden/profile-save-disc.vectors" />
     <None Include="../golden/drone-position.vectors" CopyToOutputDirectory="PreserveNewest" Link="golden/drone-position.vectors" />
     <None Include="../golden/mech-input.vectors" CopyToOutputDirectory="PreserveNewest" Link="golden/mech-input.vectors" />
     <None Include="../golden/mech-walk.vectors" CopyToOutputDirectory="PreserveNewest" Link="golden/mech-walk.vectors" />
@@ -77,5 +80,6 @@
     <None Include="../golden/radial-blast.vectors" CopyToOutputDirectory="PreserveNewest" Link="golden/radial-blast.vectors" />
     <None Include="../golden/turret-math.vectors" CopyToOutputDirectory="PreserveNewest" Link="golden/turret-math.vectors" />
     <None Include="../golden/unit-movers.vectors" CopyToOutputDirectory="PreserveNewest" Link="golden/unit-movers.vectors" />
+    <None Include="../portable/rail-curve.vectors" CopyToOutputDirectory="PreserveNewest" Link="portable/rail-curve.vectors" />
   </ItemGroup>
 </Project>

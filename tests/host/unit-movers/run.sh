@@ -71,6 +71,11 @@ test -s "$OUT/actual"
 if [ "${1:-}" = print ]; then
     cat "$OUT/actual"
 else
-    diff -u "${UNIT_MOVER_VECTORS:-$DOTNET/tests/golden/unit-movers.vectors}" "$OUT/actual"
+    # The original retail rows stay intact; the paired synthetic lock rows follow them.
+    python3 - "$DOTNET/tests/golden/unit-movers.vectors" "$DOTNET/tests/portable/rail-curve.vectors" "$OUT/expected" <<'PY'
+import pathlib, sys
+pathlib.Path(sys.argv[3]).write_bytes(pathlib.Path(sys.argv[1]).read_bytes() + pathlib.Path(sys.argv[2]).read_bytes())
+PY
+    diff -u "${UNIT_MOVER_VECTORS:-$OUT/expected}" "$OUT/actual"
     printf 'unit-movers: golden vectors PASS (%d retail-identical units, qemu-mipsel)\n' "$(grep -c 'retail-identical' "$OUT/units.log")"
 fi
