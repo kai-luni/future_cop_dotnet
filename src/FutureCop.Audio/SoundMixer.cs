@@ -310,10 +310,17 @@ public sealed class SoundMixer
     /// <summary>func_800451F8 gSetSfxVolume: clamps to 0..0x7F and stores D_8009F330.</summary>
     public void SetSfxVolume(int volume) => MusicVolume = ClampVolume(volume);
 
-    /// <summary>func_80045238 gSetVagmVolumeSetting: clamps to 0..0x7F, stores D_8009F334 and
-    /// hands it to the SPU mixer entry func_80024730 (a hardware register write without a port
-    /// counterpart).</summary>
-    public void SetVagmVolumeSetting(int volume) => VagmVolumeSetting = ClampVolume(volume);
+    /// <summary>func_80045238 gSetVagmVolumeSetting (gSetVagmVolumeSetting.c:42-54): clamps to
+    /// 0..0x7F, stores D_8009F334 and forwards the stored value to func_80024730, which refreshes
+    /// both VAGM channel mixes on this mixer while the stream command state is nonzero.</summary>
+    public void SetVagmVolumeSetting(int volume)
+    {
+        lock (_gate)
+        {
+            VagmVolumeSetting = ClampVolume(volume);
+            SetVagmAudioStreamVolume(VagmVolumeSetting);              // :53 func_80024730
+        }
+    }
 
     /// <summary>func_80045294 gSetVoiceVolume: clamps to 0..0x7F and stores D_8009F338.</summary>
     public void SetVoiceVolume(int volume) => VoiceVolumeBase = ClampVolume(volume);
@@ -1517,6 +1524,52 @@ public sealed class SoundMixer
     /// <summary>The second channel's mix (<c>gInitializeVagmAudioStream.c:77-82</c>).</summary>
     public (int Volume, int Pan) VagmChannelMix1 { get; private set; }
 
+    /// <summary>func_80024730 gSetVagmAudioStreamVolume (gSetVagmAudioStreamVolume.c:31-42):
+    /// with D_8009F648 nonzero, queries the stereo selector (func_800451E0) and mixes channel 0
+    /// then channel 1 - pans 0/0x7F in stereo (:35-36), 0x40/0x40 in mono (:38-39). A zero
+    /// command state skips the query and both mixes (:33). The volume is forwarded unchanged;
+    /// the store below clamps it (the raw forwarding probes of leaf_vsound_r5_harness.c
+    /// test_set_vagm_volume sit below the public setter's clamp).</summary>
+    private void SetVagmAudioStreamVolume(int volume)
+    {
+        if (VagmCommandState == 0) return;                            // :33
+        if (StereoSoundMode)                                          // :34 func_800451E0 != 0
+        {
+            ApplyStreamChannelMix(0, volume, 0);                      // :35
+            ApplyStreamChannelMix(1, volume, 0x7F);                   // :36
+        }
+        else
+        {
+            ApplyStreamChannelMix(0, volume, 0x40);                   // :38
+            ApplyStreamChannelMix(1, volume, 0x40);                   // :39
+        }
+    }
+
+    /// <summary>func_8002283C gApplyStreamChannelMix (gApplyStreamChannelMix.c:68-96): stores
+    /// the channel mix via func_800227BC before the active/voice checks (:84-90), then applies
+    /// the stored pan/level to a bound voice and submits the SPU mix with pitch -1 (:92-96).
+    /// The store is the whole modeled effect: the active-voice SPU submission tail has no port
+    /// counterpart (no SPU emulation; C-only coverage in leaf_entity_harness.c test_stream_mix,
+    /// @leaf 8002283C). The C channel clamp to 0..2 (:70-80) spans a third gMixerState record
+    /// the port does not model; the setter chain and the initialize only select channels 0/1.</summary>
+    private void ApplyStreamChannelMix(int channel, int left, int right)
+    {
+        StoreStreamChannelMix(channel, left, right);                  // :84, before the active/voice checks
+    }
+
+    /// <summary>func_800227BC gStoreStreamChannelMix (gStoreStreamChannelMix.c:60-101): clamps
+    /// level and pan independently to 0..0x7F (:66-86) and writes the selected channel record
+    /// (mixer offsets +0x2C/+0x30, 0x24-byte stride, :99-100). Both the initialize
+    /// (gInitializeVagmAudioStream.c:78-82) and the live setter chain store through here.</summary>
+    private void StoreStreamChannelMix(int channel, int left, int right)
+    {
+        var mix = (ClampVolume(left), ClampVolume(right));            // :66-86, the same asymmetric clamp
+        if (channel == 0)
+            VagmChannelMix0 = mix;
+        else if (channel == 1)
+            VagmChannelMix1 = mix;
+    }
+
     private readonly bool[] _vagmRing = new bool[4];   // D_800A0C50 gVagmRing, occupancy only
     private int _vagmWriteIndex;                        // D_8009F6D4 gVagmWriteIndex
     private int _vagmReadIndex;                         // D_8009F6CC gVagmReadIndex
@@ -1619,13 +1672,13 @@ public sealed class SoundMixer
             int volume = VagmVolumeSetting;                           // func_80045288
             if (StereoSoundMode)                                      // :77-79 func_800451E0 != 0
             {
-                VagmChannelMix0 = (volume, 0);
-                VagmChannelMix1 = (volume, 0x7F);
+                StoreStreamChannelMix(0, volume, 0);                  // :78 func_800227BC
+                StoreStreamChannelMix(1, volume, 0x7F);               // :79
             }
             else                                                      // :81-82
             {
-                VagmChannelMix0 = (volume, 0x40);
-                VagmChannelMix1 = (volume, 0x40);
+                StoreStreamChannelMix(0, volume, 0x40);               // :81
+                StoreStreamChannelMix(1, volume, 0x40);               // :82
             }
             CvkServices.StartAudioStreamChannels();                   // :84, result not read
             return 1;                                                 // the nonzero dequeued block
