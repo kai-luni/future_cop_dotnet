@@ -724,6 +724,13 @@ public sealed class PurchasePadSystem
                 }
                 if (tfun >= 0 && text >= 0)
                 {
+                    // gLoadScriptTimers (80049420.c:79-81) overwrites gScriptTimerTicks and
+                    // gScriptTimerCount (D_8009F770/D_8009F774) before scaling entries: every
+                    // accepted Cfun load publishes its own entry table together with its tEXT
+                    // buffer, replacing the previous request's publication instead of appending
+                    // to it. gTickScriptTimers (80049564.c:44-45) reads only that pair. The walk
+                    // and the random draws above still run for superseded requests.
+                    timers.Clear();
                     int fsize = (int)BinaryPrimitives.ReadUInt32LittleEndian(missionBytes[(tfun + 4)..]);
                     int tsize = (int)BinaryPrimitives.ReadUInt32LittleEndian(missionBytes[(text + 4)..]);
                     if (text + 12 <= missionBytes.Length && tsize >= 12 && text + tsize <= missionBytes.Length)
