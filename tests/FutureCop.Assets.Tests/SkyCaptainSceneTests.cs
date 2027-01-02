@@ -126,6 +126,102 @@ public class SkyCaptainSceneTests
         Assert.Equal(0x00100000, distance);                          // x 0x100000, z 0: x + z - min/2
     }
 
+    /// <summary>
+    /// Ranking regression through SpawnFromRecords: the C leaf fixture
+    /// (tests/host/leaf_final_harness.c:96-141, @leaf 80035184) transferred to ordered records.
+    /// From origin (-50,100) the eligible offsets (-5,+7) high-Y and (+7,-5) both score 10;
+    /// the (10,4) control scores 12. gFindNearestFlaggedType16Unit.c:49-71 subtracts min/2 and
+    /// replaces only on strict improvement, so the first listed of the tied pair wins.
+    /// </summary>
+    [Fact]
+    public void FindNearestType16_OrderedRecords_FirstWinsOnTie_LeafFixture()
+    {
+        var sys = new SkyCaptainSystem { Random = new RetailRandom(0x457) };
+        sys.SpawnFromRecords(new[]
+        {
+            Record(0x24, -50, 20, 100),          // non-type-16 decoy at zero distance
+            Record(0x25, -50, 20, 100),          // drone body: the search origin
+            Record(0x10, -40, 20, 104),          // control: (+10,+4) -> 10+4-2 = 12
+            Record(0x10, -55, 100000, 107),      // tie A: (-5,+7) high Y -> 5+7-2 = 10, listed first
+            Record(0x10, -43, 20, 95),           // tie B: (+7,-5) opposite octant -> 7+5-2 = 10
+        }, (0, 0, 0), Flat);
+
+        // The non-type-16 decoy never enters the search list (PrepareFromRecords :294-297).
+        Assert.Equal(3, sys.Type16Units.Count);
+
+        var nearest = sys.FindNearestType16(out int distance);
+        Assert.Equal(10, distance);              // C: odd minimum halved with truncation
+        Assert.Equal(-55, nearest!.Pos[0]);      // first listed of the tied pair wins
+        Assert.Equal(107, nearest.Pos[2]);
+        Assert.Equal(100000, nearest.Pos[1]);    // height does not contribute
+
+        // Reverse the tied records: the new first identity wins (strict < keeps the first).
+        var sys2 = new SkyCaptainSystem { Random = new RetailRandom(0x457) };
+        sys2.SpawnFromRecords(new[]
+        {
+            Record(0x24, -50, 20, 100),
+            Record(0x25, -50, 20, 100),
+            Record(0x10, -40, 20, 104),
+            Record(0x10, -43, 20, 95),           // tie B now listed first
+            Record(0x10, -55, 100000, 107),      // tie A second
+        }, (0, 0, 0), Flat);
+
+        var nearest2 = sys2.FindNearestType16(out int distance2);
+        Assert.Equal(10, distance2);
+        Assert.Equal(-43, nearest2!.Pos[0]);     // new first identity
+        Assert.Equal(95, nearest2.Pos[2]);
+    }
+
+    /// <summary>
+    /// Advance through the real TickWorld with a C-checked larger tie (scratch harness
+    /// leaf_370_test.sh, @leaf 80035184): body (0x10000,0x10000), AI destination at 0x8000
+    /// (>= 0x4000 gate), tied pair at 0x3800 from opposite octants, control at 0x5000.
+    /// 0x1000 &lt;= 0x3800 &lt; 0x8000 selects the CopyUnitPos branch, not the close-range reset.
+    /// The chosen XYZ must reach Body.DC through PushToBody (LevelSceneSkyCaptain.cs:847-851,
+    /// 1123-1127); the hover tick in state 1 steers toward DC without rewriting it.
+    /// </summary>
+    [Fact]
+    public void Advance_State1_LargerTie_CopiesWinnerToBodyDC()
+    {
+        const int bx = 0x10000, bz = 0x10000;
+        var sys = new SkyCaptainSystem { Random = new RetailRandom(0x457) };
+        sys.SpawnFromRecords(new[]
+        {
+            Record(0x25, bx, 0, bz),                    // drone body
+            Record(0x10, bx + 0x3000, 0, bz + 0x1000),  // tie A: 0x3000+0x1000-0x800 = 0x3800, first
+            Record(0x10, bx + 0x1000, 0, bz + 0x3000),  // tie B: 0x1000+0x3000-0x800 = 0x3800, opposite
+            Record(0x10, bx + 0x4000, 0, bz + 0x2000),  // control: 0x4000+0x2000-0x1000 = 0x5000
+        }, (0, 0, 0), Flat);
+        var drone = Assert.IsType<StrategicDrone>(sys.Drone);
+
+        // C-checked: tie A wins the 0x3800 tie as the first listed record.
+        var nearest = sys.FindNearestType16(out int d);
+        Assert.Equal(0x3800, d);
+        Assert.Equal(bx + 0x3000, nearest!.Pos[0]);
+        Assert.Equal(bz + 0x1000, nearest.Pos[2]);
+
+        // The AI destination starts at the body (LevelSceneSkyCaptain.cs:527); move it out to
+        // 0x8000 so the 0x4000 approach gate passes, enter state 1, and drop live health below
+        // the mode-adjusted limit (mode 0: no halving).
+        drone.Ai.Pos[0] = bx + 0x8000;
+        drone.Ai.Pos[1] = 0;
+        drone.Ai.Pos[2] = bz;
+        drone.Ai.Mode = 0;
+        drone.Ai.Limit = 0x100;
+        drone.Body.FA = 1;
+        sys.Target!.Health = 0x80;
+
+        sys.Advance(1, Flat);
+
+        // CopyUnitPos -> PushToBody wrote the winner's XYZ into Body.DC; the close-range reset
+        // (d < 0x1000) was not taken: FA stays 1 and health is not restored to F1E.
+        Assert.Equal(1, drone.Body.FA);
+        Assert.Equal(bx + 0x3000, drone.Body.DC[0]);
+        Assert.Equal(0, drone.Body.DC[1]);
+        Assert.Equal(bz + 0x1000, drone.Body.DC[2]);
+        Assert.NotEqual((short)drone.Body.F1E, drone.Body.F1C);
+    }
+
     [Fact]
     public void Visible_False_WhileState5()
     {
