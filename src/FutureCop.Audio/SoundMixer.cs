@@ -117,8 +117,19 @@ public sealed class SoundMixer
         /// <summary>Bank slot +0x00 of the voice; <see cref="AnyBankSlot"/> for a voice no bank
         /// record owns (gAllocPrioritySoundVoice.c:91).</summary>
         public byte BankIndex;
-        /// <summary>Volume arg0 of the request, stored at +0x04 (gAllocPrioritySoundVoice.c:92).</summary>
+        /// <summary>Volume byte +0x04: the request arg0 at allocation (gAllocPrioritySoundVoice.c:92),
+        /// then the effective volume the last gSetSoundVoiceMixParameters adopted - the requested
+        /// base halved while D_8009F738 is set (gSetSoundVoiceMixParameters.c:38-42).</summary>
         public int Volume;
+        /// <summary>Saved base volume byte +0x05 (the baseVolume of gSetSoundVoiceMixParameters.c:38):
+        /// the volume the last mix request asked for, before the D_8009F738 half-volume shift.
+        /// gAllocPrioritySoundVoice sets it to -1 (voice->unk5 = -1), which is also the skip value
+        /// of gUpdateSoundVoiceListMix (gUpdateSoundVoiceListMix.c:38).</summary>
+        public int BaseVolume = -1;
+        /// <summary>Mix pan byte +0x06 (the pan of gSetSoundVoiceMixParameters.c:43): the pan the last
+        /// mix adopted, which gUpdateSoundVoiceListMix forwards back on a list refresh
+        /// (gUpdateSoundVoiceListMix.c:39).</summary>
+        public int MixPan;
         /// <summary>Voice class arg2, stored in the +0x0C byte whose value selects the active list
         /// (gLinkActiveSoundVoice.c:68-108): 0 and 2 keep their own list, every other value uses the
         /// priority list. The same byte gates the bank-head steal (node->pan == 1, :81).</summary>
@@ -149,15 +160,22 @@ public sealed class SoundMixer
         public int? PositionalChannelIndex;
     }
 
-    /// <summary>One active voice as gAllocPrioritySoundVoice (func_80046B04) left it.</summary>
+    /// <summary>One active voice as gAllocPrioritySoundVoice (func_80046B04) left it, with the mix
+    /// bytes gSetSoundVoiceMixParameters (func_800477D8) maintains and the gains MixAdditive consumes.</summary>
     /// <param name="BankIndex">Bank slot word +0x00 (0xFF: no bank).</param>
-    /// <param name="Volume">Volume word +0x04 (arg0 of the request).</param>
+    /// <param name="Volume">Volume byte +0x04: arg0 of the request at allocation, then the effective
+    /// volume the last mix adopted (the requested base halved while D_8009F738 is set).</param>
     /// <param name="Class">Voice class byte +0x0C (arg2 of the request).</param>
     /// <param name="Priority">Priority word +0x08 (the C's <c>time</c>).</param>
     /// <param name="Generation">Generation word +0x10 (D_8009F33C sequence).</param>
     /// <param name="OwnerChannel">The owner word +0x18: a tracked positional channel, or null.</param>
+    /// <param name="BaseVolume">Saved base byte +0x05: the volume the last mix requested before the
+    /// D_8009F738 shift; -1 until the first mix (gAllocPrioritySoundVoice.c voice->unk5 = -1).</param>
+    /// <param name="LeftGain">Left gain MixAdditive consumes for this voice.</param>
+    /// <param name="RightGain">Right gain MixAdditive consumes for this voice.</param>
     public readonly record struct ActiveVoice(
-        byte BankIndex, int Volume, int Class, int Priority, int Generation, int? OwnerChannel);
+        byte BankIndex, int Volume, int Class, int Priority, int Generation, int? OwnerChannel,
+        int BaseVolume, float LeftGain, float RightGain);
 
     /// <summary>The active voices in allocation order, oldest first.</summary>
     public IReadOnlyList<ActiveVoice> ActiveVoices
@@ -171,7 +189,7 @@ public sealed class SoundMixer
                 {
                     var v = _voices[i];
                     voices[i] = new ActiveVoice(v.BankIndex, v.Volume, v.VoiceClass, v.Priority,
-                        v.Generation, v.PositionalChannelIndex);
+                        v.Generation, v.PositionalChannelIndex, v.BaseVolume, v.LeftGain, v.RightGain);
                 }
                 return voices;
             }
@@ -598,16 +616,18 @@ public sealed class SoundMixer
             voice.Sample = sample;
             voice.Position = 0.0;
             voice.Step = sample.SampleRateHz / OutputSampleRate;
-            (voice.LeftGain, voice.RightGain) = ComputeGains(level, 0x40, sample);
+            // gPlaySoundIdOnVoice.c:78 -> gPlayNextBankSample.c:63-64 submits the adopted mix.
+            ApplyVoiceMixLocked(voice, level, 0x40);
             RecordPlay(new SoundPlay(SoundPlayKind.High, track, level, 0x40, 0, 0, true));
             return true;
         }
     }
 
     /// <summary>
-    /// func_80047800 gUpdateSoundVoiceMix (gUpdateSoundVoiceMix.c:38-42) through func_800477D8: rewrites
-    /// the volume of a live voice and recomputes its gains without reallocating it. The pan stays the
-    /// voice's own, because the C passes <c>voice-&gt;pan</c> back in; the priority word is untouched.
+    /// func_80047800 gUpdateSoundVoiceMix (gUpdateSoundVoiceMix.c:38-42) through func_800477D8: remixes
+    /// a live voice and recomputes its gains without reallocating it, applying the D_8009F738
+    /// base/effective split. The pan stays the voice's own +0x06 byte, because the C passes
+    /// <c>voice-&gt;pan</c> back in; the priority word is untouched.
     /// </summary>
     /// <param name="handle">Handle whose voice is remixed.</param>
     /// <param name="volume">New volume word.</param>
@@ -618,8 +638,7 @@ public sealed class SoundMixer
         {
             var voice = handle.Voice;
             if (!_voices.Contains(voice) || voice.Sample is null) return;
-            voice.Volume = volume;
-            (voice.LeftGain, voice.RightGain) = ComputeGains(volume, 0x40, voice.Sample);
+            ApplyVoiceMixLocked(voice, volume, voice.MixPan);
         }
     }
 
@@ -881,7 +900,9 @@ public sealed class SoundMixer
         var voice = ch.Voice;
         if (voice is not null)
         {
-            (voice.LeftGain, voice.RightGain) = ComputeGains(mix.Volume, pan, voice.Sample!);
+            // The per-frame channel remix of gUpdateSoundVoiceAssignments.c:301-302
+            // (gUpdateSoundVoiceMix with the current attenuated volume), with the D_8009F738 split.
+            ApplyVoiceMixLocked(voice, mix.Volume, pan);
             if (voice.Priority != ch.Priority)
             {
                 // gUpdateSoundVoiceAssignments.c:304-308: re-bucket in bank priority list.
@@ -992,6 +1013,7 @@ public sealed class SoundMixer
         if (voiceClass == OneShotVoiceClass)
             voice.Priority = value + ClassOnePriorityBonus; // :96-99
         voice.Generation = NextVoiceGeneration;             // :100 sw 0x10
+        voice.BaseVolume = -1;                              // voice->unk5 = -1: no saved base until the first mix
         int next = unchecked(NextVoiceGeneration + 1);      // :101-104
         NextVoiceGeneration = next == 0 ? 1 : next;
         _voices.Add(voice);                                 // :105-106 gLinkActiveSoundVoice
@@ -1087,7 +1109,8 @@ public sealed class SoundMixer
         voice.Sample = sample;
         voice.Position = 0.0;
         voice.Step = sample.SampleRateHz / OutputSampleRate;
-        (voice.LeftGain, voice.RightGain) = ComputeGains(volume, pan, sample);
+        // gPlaySpatialSoundBankSlot.c:85 -> gPlayNextBankSample.c:63-64 submits the adopted mix.
+        ApplyVoiceMixLocked(voice, volume, pan);
         return voice;
     }
 
@@ -1123,9 +1146,9 @@ public sealed class SoundMixer
                 activeLoops++;
                 if (v.BankIndex == entry.BankIndex)
                 {
-                    var (lg, rg) = ComputeGains(level, pan, v.Sample!);
-                    v.LeftGain = lg;
-                    v.RightGain = rg;
+                    // C's refresh path only resets the slot timers (gRefreshPlayerWeaponSound.c:87-95);
+                    // the port re-submits the requested level, through the same func_800477D8 split.
+                    ApplyVoiceMixLocked(v, level, pan);
                     v.TicksRemaining = WeaponLoopRefreshTicks;
                     v.GraceTick = 1;
                     return true;
@@ -1143,7 +1166,8 @@ public sealed class SoundMixer
             voice.Sample = sample;
             voice.Position = 0.0;
             voice.Step = sample.SampleRateHz / OutputSampleRate;
-            (voice.LeftGain, voice.RightGain) = ComputeGains(level, pan, sample);
+            // gRefreshPlayerWeaponSound.c:110 -> gPlaySpatialSoundBankSlot -> gPlayNextBankSample.c:63-64.
+            ApplyVoiceMixLocked(voice, level, pan);
             voice.TicksRemaining = WeaponLoopRefreshTicks;
             voice.GraceTick = 1;
             voice.IsPlayerWeaponLoop = true;
@@ -1195,7 +1219,8 @@ public sealed class SoundMixer
             voice.Sample = sample;
             voice.Position = 0.0;
             voice.Step = sample.SampleRateHz / OutputSampleRate;
-            (voice.LeftGain, voice.RightGain) = ComputeGains(level, pan, sample);
+            // func_80046E88 handle path -> gPlayNextBankSample.c:57-64 re-submits the adopted mix.
+            ApplyVoiceMixLocked(voice, level, pan);
             voice.EntityLoopTrack = track;
             voice.EntityLoopPlaying = true;
         }
@@ -1300,7 +1325,10 @@ public sealed class SoundMixer
 
                 if (ch.Voice is { } existing)
                 {
-                    (existing.LeftGain, existing.RightGain) = ComputeGains(ch.AttenuatedVolume, pan, existing.Sample!);
+                    // gUpdateSoundVoiceAssignments.c:301-302: gUpdateSoundVoiceMix(channel->voice,
+                    // channel->unk15, channel->unk14, -1) - the current attenuated volume becomes the
+                    // saved base, so a repeat frame never compounds the D_8009F738 shift.
+                    ApplyVoiceMixLocked(existing, ch.AttenuatedVolume, pan);
                     active++;
                     if (existing.Priority != ch.Priority)
                     {
@@ -1808,8 +1836,71 @@ public sealed class SoundMixer
     public bool TrackedVoiceFlag18 => _trackedFlag18;
 
     /// <summary><c>D_8009F738</c> <c>gVolumeLimitSelector</c>, set by <c>gComputeTrackedVoiceVolume</c>
-    /// and cleared by <c>gClearVolumeLimitAndRefreshVoices</c>.</summary>
+    /// through <c>gEnableHalfVolumeForSoundVoices</c> and cleared by
+    /// <c>gClearVolumeLimitAndRefreshVoices</c>; while set, every mix halves the requested base into
+    /// the effective volume (gSetSoundVoiceMixParameters.c:39-41).</summary>
     public bool HalfVolumeLimit { get; private set; }
+
+    /// <summary>func_800477D8 gSetSoundVoiceMixParameters (gSetSoundVoiceMixParameters.c:36-45) with
+    /// the adopted-value submit of gUpdateSoundVoiceMix (func_800243C4) and gPlayNextBankSample
+    /// (func_80024358) modeled as the gain recomputation: stores the requested volume as the saved
+    /// base +0x05, shifts it into the effective +0x04 while D_8009F738 is set, keeps the pan +0x06
+    /// and recomputes the gains from the adopted effective volume. Priority, bank cursor and
+    /// playback position are untouched.</summary>
+    private void ApplyVoiceMixLocked(Voice voice, int volume, int pan)
+    {
+        voice.BaseVolume = volume;                               // :38 baseVolume = volume
+        int effective = HalfVolumeLimit ? volume >> 1 : volume;   // :39-41 D_8009F738 half-volume shift
+        voice.Volume = effective;                                 // :42 volume = effective
+        voice.MixPan = pan;                                       // :43 pan
+        if (voice.Sample is { } sample)
+            (voice.LeftGain, voice.RightGain) = ComputeGains(effective, pan, sample);
+    }
+
+    /// <summary>The port's stand-in for the C class lists D_8009F74C (class 0) and D_8009F754
+    /// (class 2), which gLinkActiveSoundVoice head-inserts; the port keeps no separate lists, so the
+    /// walk filters the allocation-ordered <see cref="_voices"/>. The list refresh remixes each
+    /// voice from its own saved base, so the order difference is unobservable.</summary>
+    private List<Voice> ClassListLocked(byte voiceClass) => _voices.FindAll(v => v.VoiceClass == voiceClass);
+
+    /// <summary>func_8004530C gUpdateSoundVoiceListMix (gUpdateSoundVoiceListMix.c:35-43): walks one
+    /// active list and remixes every voice whose saved base byte +0x05 is not -1 through
+    /// gUpdateSoundVoiceMix with the voice's own pan +0x06 and saved base, so the effective volume
+    /// follows D_8009F738 from the saved base instead of compounding the shift on a repeat
+    /// refresh.</summary>
+    private void RefreshVoiceListMixLocked(List<Voice> list)
+    {
+        for (int i = 0; i < list.Count; i++)
+        {
+            var voice = list[i];
+            if (voice.BaseVolume == -1) continue;                       // :38 skip note == -1
+            ApplyVoiceMixLocked(voice, voice.BaseVolume, voice.MixPan); // :39 func_80047800(voice, +6, +5, +7)
+        }
+    }
+
+    /// <summary>func_800452D4 gEnableHalfVolumeForSoundVoices (gEnableHalfVolumeForSoundVoices.c:30-35):
+    /// sets D_8009F738 and refreshes the class-0 list D_8009F74C then the class-2 list D_8009F754.
+    /// The priority list D_8009F744 is not walked, so a class-1 one-shot already playing keeps its
+    /// current mix on entry.</summary>
+    private void EnableHalfVolumeForSoundVoicesLocked()
+    {
+        HalfVolumeLimit = true;                                           // :32 gVolumeLimitSelector = 1
+        RefreshVoiceListMixLocked(ClassListLocked(LoopVoiceClass));       // :33 gUpdateSoundVoiceListMix(gVoiceList)
+        RefreshVoiceListMixLocked(ClassListLocked(2));                    // :34 gUpdateSoundVoiceListMix(gClass2SoundVoiceList)
+    }
+
+    /// <summary>func_80045370 gClearVolumeLimitAndRefreshVoices (gClearVolumeLimitAndRefreshVoices.c:32-40):
+    /// when D_8009F738 is set, clears it and refreshes the priority list D_8009F744, the class-0 list
+    /// D_8009F74C and the class-2 list D_8009F754, restoring every saved base as the effective volume -
+    /// including a priority voice that was started under the limit.</summary>
+    private void ClearVolumeLimitAndRefreshVoicesLocked()
+    {
+        if (!HalfVolumeLimit) return;                                     // :34 the set flag gates the walk
+        HalfVolumeLimit = false;                                          // :35 gVolumeLimitSelector = 0
+        RefreshVoiceListMixLocked(_priorityList);                         // :36 gUpdateSoundVoiceListMix(gVoicePriorityList)
+        RefreshVoiceListMixLocked(ClassListLocked(LoopVoiceClass));       // :37 gUpdateSoundVoiceListMix(gVoiceList)
+        RefreshVoiceListMixLocked(ClassListLocked(2));                    // :38 gUpdateSoundVoiceListMix(gClass2SoundVoiceList)
+    }
 
     /// <summary>
     /// <c>func_80045028</c> <c>gIsTrackedSoundId</c>: the id matches <c>D_800A1800</c>
@@ -1856,8 +1947,10 @@ public sealed class SoundMixer
     private bool ValidateTrackedHandleLocked() =>
         _trackedVoice is not null && _voices.Contains(_trackedVoice) && _trackedVoice.Generation == _trackedSerial;
 
-    /// <summary><c>func_80045050</c> <c>gComputeTrackedVoiceVolume</c>: the voice volume word scaled by
-    /// 1.5 and clamped to <c>0x7F</c>, setting the half-volume limit <c>D_8009F738</c> when non-zero.</summary>
+    /// <summary><c>func_80045050</c> <c>gComputeTrackedVoiceVolume</c> (gComputeTrackedVoiceVolume.c:32-45):
+    /// the voice volume word scaled by 1.5 and clamped to <c>0x7F</c>; when non-zero it calls
+    /// <c>gEnableHalfVolumeForSoundVoices</c> (:42), which sets the half-volume limit
+    /// <c>D_8009F738</c> and refreshes the class-0 and class-2 lists.</summary>
     private int ComputeTrackedVoiceVolume()
     {
         int volume = VoiceVolumeBase;                                 // func_800452C8 reads D_8009F338
@@ -1865,7 +1958,7 @@ public sealed class SoundMixer
         {
             volume += volume >> 1;
             if (volume >= 0x80) volume = 0x7F;
-            HalfVolumeLimit = true;                                   // func_800452D4 sets D_8009F738 = 1
+            EnableHalfVolumeForSoundVoicesLocked();                   // :42 func_800452D4
         }
         return volume;
     }
@@ -1906,8 +1999,9 @@ public sealed class SoundMixer
                 {
                     // :61-62 mix[0] = gComputeTrackedVoiceVolume(), mix[1] = 0x40; the C forwards
                     // both to params.volume/params.pan (:66-67) for gAllocateSoundChannelVoice
-                    // (:68), which the port does not model - only the volume call's D_8009F738
-                    // side effect (func_800452D4) is kept, so the pan local is dropped.
+                    // (:68), which the port does not model - the volume call's func_800452D4 side
+                    // effect (D_8009F738 set plus the class-0/class-2 list refresh) is kept, so the
+                    // pan local is dropped.
                     mixVolume = ComputeTrackedVoiceVolume();               // :61 func_80045050
                 }
                 if (resource is not null)
@@ -1974,7 +2068,8 @@ public sealed class SoundMixer
     /// (<c>gStopTrackedSoundVoice.c:55-69</c>): for state 1 releases the owner's voices (modeled as the
     /// tracked voice itself - the port does not model the owner byte <c>+0x0D</c> or
     /// <c>func_80022240</c>'s owner walk), clears the state and, with flag18 clear, runs
-    /// <c>gClearVolumeLimitAndRefreshVoices</c> (modeled as clearing <see cref="HalfVolumeLimit"/>);
+    /// <c>gClearVolumeLimitAndRefreshVoices</c> (clearing <see cref="HalfVolumeLimit"/> and refreshing
+    /// the priority, class-0 and class-2 lists);
     /// then releases the validated handle, clears the deadline and - unless the caller performs the
     /// mark itself - invokes <see cref="TrackedVoiceStopped"/> for the <c>gMarkPortraitVoiceStopped</c>
     /// tail of <c>:68</c>.
@@ -1985,7 +2080,7 @@ public sealed class SoundMixer
         {
             if (_trackedVoice is not null) ReleaseVoiceLocked(_trackedVoice); // :58-59 func_80022240(owner)
             _trackedState = 0;                                                 // :61
-            if (!_trackedFlag18) HalfVolumeLimit = false;                     // :62-63 func_80045370
+            if (!_trackedFlag18) ClearVolumeLimitAndRefreshVoicesLocked();   // :62-63 func_80045370
         }
         ReleaseTrackedHandleLocked();                                          // :66 func_800474F0
         _trackedDeadline = 0;                                                  // :67 unk10 = 0
