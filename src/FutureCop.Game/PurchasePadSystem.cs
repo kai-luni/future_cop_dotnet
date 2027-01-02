@@ -502,7 +502,11 @@ public sealed class PurchasePadSystem
         {
             if (op == 0x7C)
                 ApplyMapZoneCommand(tag, arg);
-            else if (op is not (0x7E or 0x69))
+            else if (op == 0x7E)
+                // gSendCommandByTag.c:50-52: kind 0x7E forwards (arg0, 0x7E, value) straight to
+                // gSetScriptTimerCount (func_8004953C), never to the entity list.
+                SetScriptTimerCount(tag, op, arg);
+            else if (op != 0x69)
             {
                 // Scripts can run during dispatch; keep the iteration stable across callbacks.
                 foreach (var entity in entityWorld.Units.ToArray())
@@ -579,6 +583,22 @@ public sealed class PurchasePadSystem
             }
             return;
         }
+    }
+
+    /// <summary>
+    /// gSetScriptTimerCount (func_8004953C, <c>gSetScriptTimerCount.c:34-41</c>): only the exact
+    /// kind 0x7E writes the addressed timer's repeat count, storing the full signed value and
+    /// leaving every other field of the entry untouched. The PS1 original performs no index
+    /// bounds check; the port addresses only valid entries of the live table and does not infer
+    /// out-of-bounds behaviour.
+    /// </summary>
+    internal void SetScriptTimerCount(int index, int kind, int value)
+    {
+        if (kind != 0x7E) // gSetScriptTimerCount.c:39
+            return;
+        if ((uint)index >= (uint)_timers.Count)
+            return;
+        _timers[index].Count = value; // gSetScriptTimerCount.c:40
     }
 
     /// <summary>Unlinks the indexed MapZone, retaining its mission record and last observation.</summary>
