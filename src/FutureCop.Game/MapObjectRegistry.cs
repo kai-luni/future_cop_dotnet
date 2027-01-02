@@ -686,10 +686,11 @@ public sealed class SceneProp : ISceneRenderProp
 
     /// <summary>
     /// World X/Z of the node's sound emitter (<c>node +0x34 / +0x3C</c>), matching
-    /// <c>gSpawnSceneNode.c:442-451</c> and <c>gDrawCellWindowModels.c:184-233</c>: transforms the
-    /// frame-0 3DBB centre through the node matrix (with the per-frame yaw update when
-    /// <see cref="Spin"/> is nonzero), falling back to (<see cref="X"/>, <see cref="Z"/>) when no
-    /// 3DBB record is present.
+    /// <c>gSpawnSceneNode.c:442-451</c>: transforms the frame-0 3DBB centre through the node
+    /// matrix (with the per-frame yaw update when <see cref="Spin"/> is nonzero). The scene draw
+    /// instead supplies its selected frame and actual drawn basis to the overload below
+    /// (<c>gDrawCellWindowModels.c:184-233</c>). Falls back to (<see cref="X"/>, <see cref="Z"/>)
+    /// when no 3DBB record is present.
     /// </summary>
     public (int X, int Z) SoundPosition(int frameTime = 0)
     {
@@ -745,8 +746,20 @@ public sealed class SceneProp : ISceneRenderProp
             }
         }
 
-        var bounds = frames[0];
-        var (sx, _, sz) = Gte.TransformWorld(Gte.Load(new Gte.Mat(matrix, X, Y, Z)),
+        return SoundPosition(0, matrix);
+    }
+
+    /// <summary>
+    /// Sound centre of the selected first-part frame through the actual drawn node matrix
+    /// (<c>gDrawCellWindowModels.c:224-232</c>, <c>func_80084398</c>).
+    /// </summary>
+    public (int X, int Z) SoundPosition(int frame, int[] drawnBasis)
+    {
+        if (_frameBounds is not { Count: > 0 } frames || (uint)frame >= (uint)frames.Count
+            || frames[frame].Length < 3)
+            return (X, Z);
+        var bounds = frames[frame];
+        var (sx, _, sz) = Gte.TransformWorld(Gte.Load(new Gte.Mat(drawnBasis, X, Y, Z)),
             bounds[0], bounds[1], bounds[2]);
         return (sx, sz);
     }

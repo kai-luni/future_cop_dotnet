@@ -5867,7 +5867,7 @@ public sealed partial class LevelScene
                         queued = true;
                         // gDrawCellWindowModels.c:236-237: assign or refresh positional voice when node +0x57 != 0.
                         if (prop is SceneProp voiced && voiced.Voice != 0)
-                            AssignSceneSoundVoice(voiced);
+                            AssignSceneSoundVoice(voiced, frame, propBasis);
                     }
                 }
                 if (queued) drawnProps++;
